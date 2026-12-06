@@ -152,8 +152,6 @@ class SandboxController(
 
     override fun onKeyPressed(key: KeyDef) {
         when (key.kind) {
-            KeyKind.CHARACTER -> typeCharacter(key.output)
-            KeyKind.COMMA, KeyKind.PERIOD -> typePunctuation(key.output)
             KeyKind.BACKSPACE -> handleBackspace()
             else -> Unit
         }
@@ -161,6 +159,8 @@ class SandboxController(
 
     override fun onKeyReleased(key: KeyDef) {
         when (key.kind) {
+            KeyKind.CHARACTER -> typeCharacter(key.output)
+            KeyKind.COMMA, KeyKind.PERIOD -> typePunctuation(key)
             KeyKind.SPACE -> handleSpace()
             KeyKind.ENTER -> handleEnter()
             KeyKind.SHIFT -> handleShiftTap()
@@ -185,7 +185,13 @@ class SandboxController(
 
     override fun onKeyLongPressed(key: KeyDef, option: String?) {
         if (option != null) {
-            typeCharacter(option)
+            if (key.kind == KeyKind.PERIOD || key.kind == KeyKind.COMMA) {
+                if (roman.isNotEmpty()) commitRoman(corrected = null)
+                insert(option)
+                afterInsert(option)
+            } else {
+                typeCharacter(option)
+            }
             return
         }
         if (key.kind == KeyKind.SHIFT) {
@@ -253,10 +259,21 @@ class SandboxController(
         refreshCandidates()
     }
 
-    private fun typePunctuation(text: String) {
-        if (roman.isNotEmpty()) commitRoman(corrected = null)
-        insert(text)
-        afterInsert(text)
+    private fun typePunctuation(key: KeyDef) {
+        val text = key.output
+        val hadWord = roman.isNotEmpty()
+        val prevRoman = if (hadWord) roman.toString() else ""
+        val isLatin = hadWord && runtime.tlm?.keepsLatin(prevRoman) == true
+        if (hadWord) commitRoman(corrected = if (isLatin) prevRoman else null)
+        val out = if (key.kind == KeyKind.PERIOD && mode != KeyboardMode.ENGLISH) {
+            val prevChar = if (hadWord) null else buffer.substring(0, caret).lastOrNull()
+            val afterAscii = isLatin || (prevChar != null && (prevChar in '0'..'9' || prevChar in 'a'..'z' || prevChar in 'A'..'Z'))
+            if (afterAscii) "." else "\u0964"
+        } else {
+            text
+        }
+        insert(out)
+        afterInsert(out)
     }
 
     private fun handleSpace() {

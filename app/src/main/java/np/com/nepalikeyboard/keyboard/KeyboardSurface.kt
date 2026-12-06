@@ -1,10 +1,5 @@
 package np.com.nepalikeyboard.keyboard
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
@@ -13,9 +8,6 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.background
@@ -59,7 +51,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.input.pointer.pointerInput
@@ -82,7 +76,6 @@ import np.com.nepalikeyboard.R
 import np.com.nepalikeyboard.engine.unicode.Devanagari
 import np.com.nepalikeyboard.ime.ImePanel
 import np.com.nepalikeyboard.ime.KeyboardActionSink
-import np.com.nepalikeyboard.ui.theme.ExpressiveMotion
 import np.com.nepalikeyboard.ui.theme.KeyboardTokens
 import np.com.nepalikeyboard.ui.theme.LocalKeyboardTokens
 import np.com.nepalikeyboard.ui.theme.devanagariStyle
@@ -203,7 +196,9 @@ fun KeyboardSurface(
 
             val pressedIdx = interaction.pressedIndex
             val pressedKey = layout.keyAt(pressedIdx)
-            if (pressedKey != null && pressedKey.kind == KeyKind.CHARACTER && pressedKey.label.isNotEmpty() &&
+            if (pressedKey != null &&
+                (pressedKey.kind == KeyKind.CHARACTER || pressedKey.kind == KeyKind.PERIOD || pressedKey.kind == KeyKind.COMMA) &&
+                pressedKey.label.isNotEmpty() &&
                 interaction.longPressKey == null
             ) {
                 KeyPreviewBubble(
@@ -327,19 +322,11 @@ private fun KeyCap(
     actionLabel: String,
     scriptLabel: String,
 ) {
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) tokens.keyPressedScale else 1f,
-        animationSpec = ExpressiveMotion.keyPressSpring,
-        label = "keyScale",
-    )
-
     val isEnter = key.kind == KeyKind.ENTER
     val isSpace = key.kind == KeyKind.SPACE
     val functionKey = key.kind != KeyKind.CHARACTER &&
         key.kind != KeyKind.COMMA && key.kind != KeyKind.PERIOD && !isSpace
 
-    // M3 Expressive shape morph: keys relax towards a rounder silhouette while held, the Enter key
-    // is a stadium that squares up under the finger.
     val restRadius = when {
         isEnter -> tokens.functionCornerRadius * 1.9f
         isSpace -> tokens.functionCornerRadius * 1.5f
@@ -348,13 +335,10 @@ private fun KeyCap(
     }
     val pressedRadius = when {
         isEnter -> tokens.functionCornerRadius
-        else -> restRadius * 1.7f
+        else -> restRadius * 1.4f
     }
-    val radius by animateDpAsState(
-        targetValue = if (pressed) pressedRadius else restRadius,
-        animationSpec = spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessMediumLow),
-        label = "keyRadius",
-    )
+    val radius = if (pressed) pressedRadius else restRadius
+    val scale = if (pressed) tokens.keyPressedScale else 1f
 
     val background = when {
         isEnter -> if (pressed) tokens.enterPressed else tokens.enterBackground
@@ -368,7 +352,9 @@ private fun KeyCap(
         else -> tokens.keyLabel
     }
 
-    val hint = if (key.kind == KeyKind.CHARACTER && key.labelStyle != KeyLabelStyle.DEVANAGARI) {
+    val hint = if (key.kind == KeyKind.PERIOD || key.kind == KeyKind.COMMA ||
+        (key.kind == KeyKind.CHARACTER && key.labelStyle != KeyLabelStyle.DEVANAGARI)
+    ) {
         key.longPress.firstOrNull()?.takeIf { it.length <= 2 && !it[0].isLetter() }
     } else {
         null
@@ -380,7 +366,10 @@ private fun KeyCap(
         modifier = Modifier
             .padding(horizontal = gap, vertical = gap)
             .fillMaxSize()
-            .scale(scale)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .clip(RoundedCornerShape(radius))
             .background(if (gliding) tokens.accentKeyBackground else background)
             .semantics { contentDescription = keyAccessibilityLabel(key, actionLabel, scriptLabel) },
@@ -419,10 +408,6 @@ private fun KeyPreviewBubble(
     labelSize: TextUnit,
 ) {
     val density = LocalDensity.current
-    val grow = remember(index) { Animatable(0.78f) }
-    LaunchedEffect(index) {
-        grow.animateTo(1f, spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium))
-    }
     val keyW = geometry.width(index)
     val keyH = geometry.height(index)
     if (keyW <= 0 || keyH <= 0) return
@@ -438,11 +423,6 @@ private fun KeyPreviewBubble(
             .offset { IntOffset(x, y) }
             .width(with(density) { bubbleW.toDp() })
             .height(with(density) { bubbleH.toDp() })
-            .graphicsLayer {
-                scaleX = grow.value
-                scaleY = grow.value
-                transformOrigin = TransformOrigin(0.5f, 1f)
-            }
             .clip(shape)
             .background(tokens.previewBackground),
         contentAlignment = Alignment.Center,
@@ -735,26 +715,25 @@ private fun Modifier.keyboardGestures(
 
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
-        val startIndex = geometry.hitTest(down.position.x, down.position.y)
-        if (startIndex < 0) return@awaitEachGesture
+        val initialIndex = geometry.hitTest(down.position.x, down.position.y)
+        if (initialIndex < 0) return@awaitEachGesture
 
-        val layout = layoutState.value
-        val sink = sinkState.value
-        val config = configState.value
-        val feedback = feedbackState.value
-        val startKey = layout.keyAt(startIndex) ?: return@awaitEachGesture
+        var layout = layoutState.value
+        var sink = sinkState.value
+        var config = configState.value
+        var feedback = feedbackState.value
 
-        interaction.pressedIndex = startIndex
-        feedback.onKeyPress(config.feedback)
-        sink.onKeyPressed(startKey)
-
-        val options = if (config.longPressEnabled) startKey.longPress else emptyList()
-        val coreLongPress = config.longPressEnabled && hasCoreLongPressAction(startKey.kind)
-        val repeating = startKey.kind == KeyKind.BACKSPACE
+        var activeId: PointerId = down.id
+        var startIndex = initialIndex
+        var startKey = layout.keyAt(initialIndex) ?: return@awaitEachGesture
+        var slideIndex = initialIndex
+        var slideKey = startKey
+        var options = if (config.longPressEnabled) startKey.longPress else emptyList()
+        var coreLongPress = config.longPressEnabled && hasCoreLongPressAction(startKey.kind)
+        var repeating = startKey.kind == KeyKind.BACKSPACE
         var longPressFired = false
         var gestureConsumed = false
-        var slideIndex = startIndex
-        var slideKey = startKey
+        var cancelled = false
         var totalDx = 0f
         var cursorAccumulator = 0f
         var deleteAccumulator = 0f
@@ -763,6 +742,10 @@ private fun Modifier.keyboardGestures(
             options.isNotEmpty() || coreLongPress -> longPressTimeout
             else -> NO_DEADLINE
         }
+
+        interaction.pressedIndex = startIndex
+        feedback.onKeyPress(config.feedback)
+        sink.onKeyPressed(startKey)
 
         val glideSpeed = config.cursorGlideSpeed.coerceIn(0.4f, 2.5f)
         val cursorStepPx = (CURSOR_STEP_DP * densityScale) / glideSpeed
@@ -776,30 +759,75 @@ private fun Modifier.keyboardGestures(
             }
 
             if (event == null) {
-                if (repeating && !gestureConsumed) {
-                    // Backspace auto-repeat: one more grapheme cluster per tick,
-                    // with the same tactile/audio feedback as a fresh press.
+                if (repeating && !gestureConsumed && !cancelled) {
                     feedback.onKeyPress(config.feedback)
                     sink.onKeyPressed(startKey)
                     deadline = REPEAT_NEXT_MS
                     continue
                 }
-                // Long-press timeout elapsed with the finger still down. The action
-                // itself fires on release, once the user has had the chance to
-                // slide onto a popup option.
-                longPressFired = true
-                interaction.longPressKey = startKey
-                interaction.longPressOptions = options
-                interaction.longPressSelected = 0
-                feedback.onLongPress(config.feedback)
+                if (!cancelled) {
+                    longPressFired = true
+                    interaction.longPressKey = startKey
+                    interaction.longPressOptions = options
+                    interaction.longPressSelected = 0
+                    feedback.onLongPress(config.feedback)
+                }
                 deadline = NO_DEADLINE
                 continue
+            }
+
+            // Multi-touch rollover: if a second finger presses another key before the first lifts,
+            // commit the first finger's key immediately and transfer tracking to the new finger.
+            var newDown: PointerInputChange? = null
+            for (index in 0 until event.changes.size) {
+                val candidate = event.changes[index]
+                if (candidate.id != activeId && candidate.changedToDownIgnoreConsumed()) {
+                    newDown = candidate
+                    break
+                }
+            }
+            if (newDown != null && !longPressFired && !gestureConsumed) {
+                val nextIndex = geometry.hitTest(newDown.position.x, newDown.position.y)
+                layout = layoutState.value
+                sink = sinkState.value
+                config = configState.value
+                feedback = feedbackState.value
+                val nextKey = layout.keyAt(nextIndex)
+                if (nextKey != null) {
+                    if (!cancelled) sink.onKeyReleased(slideKey)
+                    interaction.clearAll()
+
+                    activeId = newDown.id
+                    startIndex = nextIndex
+                    startKey = nextKey
+                    slideIndex = nextIndex
+                    slideKey = nextKey
+                    options = if (config.longPressEnabled) nextKey.longPress else emptyList()
+                    coreLongPress = config.longPressEnabled && hasCoreLongPressAction(nextKey.kind)
+                    repeating = nextKey.kind == KeyKind.BACKSPACE
+                    longPressFired = false
+                    gestureConsumed = false
+                    cancelled = false
+                    totalDx = 0f
+                    cursorAccumulator = 0f
+                    deleteAccumulator = 0f
+                    deadline = when {
+                        repeating -> REPEAT_FIRST_MS
+                        options.isNotEmpty() || coreLongPress -> longPressTimeout
+                        else -> NO_DEADLINE
+                    }
+                    interaction.pressedIndex = nextIndex
+                    feedback.onKeyPress(config.feedback)
+                    sink.onKeyPressed(nextKey)
+                    newDown.consume()
+                    continue
+                }
             }
 
             var active: PointerInputChange? = null
             for (index in 0 until event.changes.size) {
                 val candidate = event.changes[index]
-                if (candidate.id == down.id) {
+                if (candidate.id == activeId) {
                     active = candidate
                     break
                 }
@@ -812,12 +840,10 @@ private fun Modifier.keyboardGestures(
                     longPressFired -> {
                         val chosen = interaction.longPressOptions.getOrNull(interaction.longPressSelected)
                         interaction.clearLongPress()
-                        // Positional actions first, then key-local actions: the key
-                        // itself stays exactly where the finger is.
                         onKeyLongPressAction(startKey, chosen, sink)
                     }
 
-                    !gestureConsumed -> sink.onKeyReleased(slideKey)
+                    !gestureConsumed && !cancelled -> sink.onKeyReleased(slideKey)
 
                     else -> sink.onGestureFinished()
                 }
@@ -826,13 +852,11 @@ private fun Modifier.keyboardGestures(
             }
 
             val dx = change.position.x - change.previousPosition.x
-            val dy = change.position.y - change.previousPosition.y
             totalDx += dx
 
             if (longPressFired) {
                 val optionCount = interaction.longPressOptions.size
                 if (optionCount > 0 && geometry.widthPx > 0) {
-                    // Pointer x maps linearly onto the equal-weight chips below.
                     val fraction = (change.position.x / geometry.widthPx).coerceIn(0f, 0.9999f)
                     interaction.longPressSelected =
                         (fraction * optionCount).toInt().coerceIn(0, optionCount - 1)
@@ -885,19 +909,24 @@ private fun Modifier.keyboardGestures(
                     else -> Unit
                 }
             } else {
-                val movedIndex = geometry.nearestKeyIndex(change.position.x, change.position.y, slideIndex)
-                if (movedIndex != slideIndex) {
-                    val movedKey = layout.keyAt(movedIndex)
-                    if (movedKey != null) {
-                        slideIndex = movedIndex
-                        slideKey = movedKey
-                        interaction.pressedIndex = movedIndex
-                        sink.onKeySlid(movedKey)
-                    }
-                }
-                if (abs(dy) > slop * 2f) {
-                    // A clearly vertical drag abandons the press.
+                val outOfBounds = change.position.y < -slop * 2f || change.position.y > geometry.heightPx + slop * 2f
+                if (outOfBounds) {
+                    cancelled = true
                     interaction.pressedIndex = -1
+                } else {
+                    cancelled = false
+                    val movedIndex = geometry.nearestKeyIndex(change.position.x, change.position.y, slideIndex)
+                    if (movedIndex != slideIndex) {
+                        val movedKey = layout.keyAt(movedIndex)
+                        if (movedKey != null) {
+                            slideIndex = movedIndex
+                            slideKey = movedKey
+                            interaction.pressedIndex = movedIndex
+                            sink.onKeySlid(movedKey)
+                        }
+                    } else if (interaction.pressedIndex < 0) {
+                        interaction.pressedIndex = slideIndex
+                    }
                 }
             }
             change.consume()

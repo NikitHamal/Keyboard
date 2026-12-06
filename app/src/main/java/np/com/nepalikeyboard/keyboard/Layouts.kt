@@ -84,6 +84,23 @@ object LayoutCatalog {
         longPress: List<String> = emptyList(),
     ): KeyDef = charKey(output, label, KeyLabelStyle.DEVANAGARI, weight, longPress)
 
+    private fun punctKey(
+        kind: KeyKind,
+        output: String,
+        label: String = output,
+        style: KeyLabelStyle = KeyLabelStyle.LATIN,
+        weight: Float = 1f,
+        longPress: List<String> = emptyList(),
+    ): KeyDef = KeyDef(
+        id = KeyDef.keyId(kind, output),
+        label = label,
+        output = output,
+        kind = kind,
+        weight = weight,
+        labelStyle = style,
+        longPress = longPress,
+    )
+
     private fun functionKey(
         kind: KeyKind,
         label: String = "",
@@ -205,13 +222,33 @@ object LayoutCatalog {
         // Bottom row: symbols, comma, space, period, the always-available script
         // switch and the editor action. Weights total 10 so the row lines up with
         // the letter rows above it.
+        val periodKey = when (id) {
+            LayoutId.ROMAN -> punctKey(
+                KeyKind.PERIOD,
+                output = ".",
+                label = "\u0964",
+                longPress = listOf(".", "\u0965", "\u2026", ".com", ".np"),
+            )
+            LayoutId.ENGLISH -> punctKey(
+                KeyKind.PERIOD,
+                output = ".",
+                label = ".",
+                longPress = listOf("\u0964", ".com", ".np", "\u2026", ".org"),
+            )
+            else -> punctKey(
+                KeyKind.PERIOD,
+                output = ".",
+                label = ".",
+                longPress = listOf(".com", ".np", "\u2026", ".org"),
+            )
+        }
         rows += KeyRow(
             keys = listOf(
                 symbolsKey(1.4f),
-                charKey(",", longPress = listOf(";", ":", "\u0964")),
+                punctKey(KeyKind.COMMA, output = ",", longPress = listOf(";", ":", "\u0964")),
                 functionKey(KeyKind.LAYOUT_SWITCH, weight = 1.1f, labelRes = R.string.key_layout),
                 spaceKey(4f),
-                charKey(".", longPress = listOf(".com", ".np", "\u2026", ".org")),
+                periodKey,
                 enterKey(1.6f),
             ),
         )
@@ -332,7 +369,7 @@ object LayoutCatalog {
                 devanagariKeyWithLongPress("\u094D"),
                 devanagariKeyWithLongPress("\u0901"),
                 spaceKey(3f),
-                devanagariKey("\u0964"),
+                punctKey(KeyKind.PERIOD, output = "\u0964", label = "\u0964", style = KeyLabelStyle.DEVANAGARI, longPress = listOf(".", "\u0965", "\u2026")),
                 functionKey(KeyKind.LAYOUT_SWITCH, weight = 1f, labelRes = R.string.key_layout),
                 enterKey(1.5f),
             ),
@@ -366,9 +403,9 @@ object LayoutCatalog {
         rows += KeyRow(
             keys = listOf(
                 symbolsKey(),
-                charKey(",", longPress = listOf(";", ":")),
+                punctKey(KeyKind.COMMA, output = ",", longPress = listOf(";", ":")),
                 spaceKey(4.5f),
-                charKey(".", longPress = listOf(".com", ".np")),
+                punctKey(KeyKind.PERIOD, output = ".", label = "\u0964", longPress = listOf(".", "\u0965", "\u2026")),
                 enterKey(2f),
             ),
         )
@@ -400,10 +437,10 @@ object LayoutCatalog {
     private fun symbolsBottomRow(): KeyRow = KeyRow(
         keys = listOf(
             lettersKey(),
-            charKey(",", longPress = listOf(";", ":", "\u0964")),
+            punctKey(KeyKind.COMMA, output = ",", longPress = listOf(";", ":", "\u0964")),
             emojiKey(1.1f),
             spaceKey(4f),
-            charKey(".", longPress = listOf(".com", ".np", "\u2026", ".org")),
+            punctKey(KeyKind.PERIOD, output = ".", label = ".", longPress = listOf("\u0964", ".com", ".np", "\u2026", ".org")),
             enterKey(1.6f),
         ),
     )

@@ -345,7 +345,24 @@ class CandidateEngine(
         val seen = HashSet<String>(MAX_CANDIDATES * 2)
 
         if (!prefix.isNullOrEmpty() && lexicon != null) {
-            // Completing a Devanagari word typed on the native layout.
+            // Completing/replacing a Devanagari word left of caret (e.g. after Backspace).
+            val exact = lexicon.entryForWord(prefix)
+            if (exact != null && exact.roman.isNotEmpty()) {
+                result += Candidate(
+                    text = exact.roman,
+                    hint = prefix,
+                    kind = CandidateKind.LITERAL,
+                    score = Int.MAX_VALUE,
+                )
+            }
+            if (lexicon.isKnownWord(prefix) && seen.add(prefix)) {
+                result += Candidate(
+                    text = prefix,
+                    hint = exact?.roman,
+                    kind = CandidateKind.TRANSLITERATION,
+                    score = LITERAL_TRANSLITERATION_SCORE,
+                )
+            }
             for (entry in lexicon.candidatesForDevanagari(prefix, LIMIT)) {
                 if (!seen.add(entry.word)) continue
                 result += Candidate(
@@ -355,7 +372,10 @@ class CandidateEngine(
                     score = scoreOf(entry.frequency, 0, learning.personalBoost(entry.word), false),
                 )
             }
-            return result.sortedWith(BY_SCORE_DESCENDING).take(MAX_CANDIDATES)
+            val sorted = result.sortedWith(BY_SCORE_DESCENDING)
+            if (sorted.isNotEmpty()) {
+                return if (sorted.size > MAX_CANDIDATES) ArrayList(sorted.subList(0, MAX_CANDIDATES)) else sorted
+            }
         }
 
         if (previous.isNullOrEmpty()) {

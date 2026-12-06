@@ -103,6 +103,7 @@ internal class KeyboardController(
     private var generation = 0L
     private var lastCommittedWord: String? = null
     private var composingPreview: String = ""
+    private var justInsertedDanda = false
 
     private var clipboardEntries: List<ClipboardEntry> = emptyList()
     private var clipboardObserving = false
@@ -225,6 +226,7 @@ internal class KeyboardController(
         lastCommittedWord = null
         emojiQuery = ""
         composingPreview = ""
+        justInsertedDanda = false
         composer.reset(host.inputConnection)
         mode = modeForPreference(snapshot.defaultLayout)
         shift = initialShift()
@@ -241,6 +243,7 @@ internal class KeyboardController(
         showingSymbols = false
         symbolsAlt = false
         composingPreview = ""
+        justInsertedDanda = false
         candidates = emptyList()
         generation++
         publish()
@@ -259,6 +262,7 @@ internal class KeyboardController(
         composer.reset(host.inputConnection)
         candidates = emptyList()
         composingPreview = ""
+        justInsertedDanda = false
         lastCommittedWord = null
         emojiQuery = ""
         showingSymbols = false
@@ -276,6 +280,7 @@ internal class KeyboardController(
         composer.clearBuffer()
         candidates = emptyList()
         composingPreview = ""
+        justInsertedDanda = false
         generation++
         publish()
         flushLearning()
@@ -325,21 +330,11 @@ internal class KeyboardController(
     // -----------------------------------------------------------------------
 
     override fun onKeyPressed(key: KeyDef) {
-        flushPendingSpace()
         when (key.kind) {
-            KeyKind.CHARACTER -> {
-                lastPressKey = key
-                lastPressChar = key.output
-                typeCharacter(key.output)
+            KeyKind.BACKSPACE -> {
+                flushPendingSpace()
+                handleBackspace()
             }
-
-            KeyKind.COMMA, KeyKind.PERIOD -> {
-                lastPressKey = key
-                lastPressChar = key.output
-                typePunctuation(key.output)
-            }
-
-            KeyKind.BACKSPACE -> handleBackspace()
             else -> Unit
         }
     }
@@ -347,6 +342,8 @@ internal class KeyboardController(
     override fun onKeyReleased(key: KeyDef) {
         flushPendingSpace()
         when (key.kind) {
+            KeyKind.CHARACTER -> typeCharacter(key.output)
+            KeyKind.COMMA, KeyKind.PERIOD -> typePunctuation(key)
             KeyKind.SPACE -> handleSpace()
             KeyKind.ENTER -> handleEnter()
             KeyKind.SHIFT -> handleShiftTap()
@@ -361,28 +358,14 @@ internal class KeyboardController(
         }
     }
 
-    /**
-     * Long-press release.
-     *
-     * [option] is the popup character the finger settled on. Character keys
-     * already inserted their base glyph on press, so the popup *replaces* that
-     * glyph instead of appending to it: hold "a", pick "a with macron", and the
-     * editor ends up with exactly one character. The replacement goes through
-     * grapheme-safe deletion, so a base letter plus a matra is never split.
-     *
-     * A plain hold ([option] == null) on Shift locks capitals, and on the script
-     * key flips the Devanagari extras page.
-     */
     override fun onKeyLongPressed(key: KeyDef, option: String?) {
         flushPendingSpace()
         if (option != null) {
-            val ic = host.inputConnection
-            if (ic != null && lastPressKey === key && lastPressChar != null) {
-                composer.deleteCluster(ic)
+            if (key.kind == KeyKind.PERIOD || key.kind == KeyKind.COMMA) {
+                typePunctuationLiteral(option)
+            } else {
+                typeCharacter(option)
             }
-            lastPressKey = null
-            lastPressChar = null
-            typeCharacter(option)
             return
         }
         when (key.kind) {
@@ -466,6 +449,7 @@ internal class KeyboardController(
 
     private fun typeCharacter(text: String) {
         if (text.isEmpty()) return
+        justInsertedDanda = false
         val editor = host.editorDescriptor
         val ic = host.inputConnection
         if (ic == null) {
@@ -491,27 +475,53 @@ internal class KeyboardController(
 
         val preview = composer.typeRoman(ic, text, snapshot.devanagariNumerals)
         composingPreview = preview ?: composer.previewTransliteration(snapshot.devanagariNumerals)
+        seedRomanCandidates(composer.romanText(), composingPreview)
         if (shift == ShiftState.AUTO || shift == ShiftState.ON) shift = ShiftState.OFF
         // refreshCandidates() submits the model request first and publishes the UI state once.
         refreshCandidates()
     }
 
-    private fun typePunctuation(text: String) {
+    private fun typePunctuation(key: KeyDef) {
+        val text = key.output
         val ic = host.inputConnection ?: return
         val hadWord = composer.hasRomanInput
-        if (hadWord) commitRoman(ic, correctedWord = null)
-        val out = if (text == "." && mode == KeyboardMode.ROMAN && (hadWord || endsWithDevanagari(ic))) "\u0964" else text
+        val prevRoman = if (hadWord) composer.romanText() else ""
+        val isNumericOrLatin = hadWord && (
+            composer.isDigitOnlyBuffer() ||
+                runtime.tlm?.keepsLatin(prevRoman) == true
+            )
+        if (hadWord) {
+            commitRoman(ic, correctedWord = if (isNumericOrLatin) prevRoman else null)
+        }
+        val currentLayout = layoutId()
+        val out = if (key.kind == KeyKind.PERIOD &&
+            mode != KeyboardMode.ENGLISH &&
+            currentLayout != LayoutId.EMAIL &&
+            currentLayout != LayoutId.URI
+        ) {
+            val prevChar = if (hadWord) null else composer.readTextBefore(ic, 1)?.lastOrNull()
+            val afterAsciiToken = isNumericOrLatin ||
+                (prevChar != null && (prevChar in '0'..'9' || prevChar in 'a'..'z' || prevChar in 'A'..'Z'))
+            if (afterAsciiToken) "." else "\u0964"
+        } else {
+            text
+        }
         composer.commitText(ic, out, addSpaceAfter = false, devanagariDigits = false)
-        afterLiteralCommit(text)
+        justInsertedDanda = out == "\u0964" && mode == KeyboardMode.ROMAN
+        afterLiteralCommit(out)
     }
 
-    private fun endsWithDevanagari(ic: InputConnection): Boolean {
-        val c = composer.readTextBefore(ic, 1)?.lastOrNull() ?: return false
-        return c in '\u0900'..'\u097F' && c != '\u0964'
+    private fun typePunctuationLiteral(text: String) {
+        val ic = host.inputConnection ?: return
+        if (composer.hasRomanInput) commitRoman(ic, correctedWord = null)
+        composer.commitText(ic, text, addSpaceAfter = false, devanagariDigits = false)
+        justInsertedDanda = false
+        afterLiteralCommit(text)
     }
 
     /** Space: accept the current word, then insert a space. */
     private fun handleSpace() {
+        justInsertedDanda = false
         val ic = host.inputConnection ?: return
         if (composer.hasRomanInput) {
             if (shouldDeferSpace()) {
@@ -544,6 +554,7 @@ internal class KeyboardController(
 
     /** Enter: the editor's own action when it asked for one, a newline otherwise. */
     private fun handleEnter() {
+        justInsertedDanda = false
         val ic = host.inputConnection ?: return
         val editor = host.editorDescriptor
         if (composer.hasRomanInput) commitRoman(ic, correctedWord = bestCommitForm())
@@ -560,21 +571,43 @@ internal class KeyboardController(
     }
 
     private fun handleBackspace() {
+        justInsertedDanda = false
         val ic = host.inputConnection ?: return
         // 1. Uncommitted romanized text: delete inside the buffer and re-render
         //    the whole word. The editor only ever sees a complete replacement, so
         //    a word can never end up half-deleted or half-transliterated.
         if (composer.hasRomanInput) {
-        val preview = composer.backspaceRoman(ic, snapshot.devanagariNumerals)
+            val preview = composer.backspaceRoman(ic, snapshot.devanagariNumerals)
             composingPreview = preview.orEmpty()
+            if (composer.hasRomanInput) {
+                seedRomanCandidates(composer.romanText(), composingPreview)
+            } else {
+                candidates = emptyList()
+            }
             publish()
             refreshCandidates()
             return
         }
-        // 2. Committed text: one grapheme cluster per press (surrogate pairs and
-        //    Devanagari matra/halant clusters survive intact).
+        // 2. Committed text: delete one grapheme cluster. If Backspace just deleted a trailing space
+        //    right after a recently committed word, re-open its Roman composition so the strip immediately
+        //    shows the original English word + all alternatives (Gboard / Hamro standard).
         composingPreview = ""
-        composer.deleteCluster(ic)
+        val deleted = composer.deleteClusterAndReturn(ic)
+        if (deleted == " " && mode == KeyboardMode.ROMAN && !host.editorDescriptor.sensitive) {
+            val trailing = composer.readTextBefore(ic, CONTEXT_LOOKBACK)?.let { composer.trailingWord(it) }
+            if (trailing != null) {
+                val roman = composer.popRecentCommitIfMatches(trailing)
+                if (roman != null && composer.reopenComposition(ic, trailing, roman)) {
+                    composingPreview = trailing
+                    seedRomanCandidates(roman, trailing)
+                    publish()
+                    refreshCandidates()
+                    return
+                }
+            }
+        }
+        candidates = emptyList()
+        publish()
         refreshCandidates()
     }
 
@@ -737,16 +770,27 @@ internal class KeyboardController(
             composer.clearBuffer()
             // Like Gboard: accepting a suggestion leaves the caret ready for the next word.
             composer.commitText(ic, " ", addSpaceAfter = false, devanagariDigits = false)
+        } else if (candidate.text == "." && candidate.hint == "\u0964" && composer.readTextBefore(ic, 1) == "\u0964") {
+            composer.replaceBeforeCaret(ic, deleteChars = 1, replacement = ".", addSpaceAfter = false)
+            justInsertedDanda = false
+            lastCommittedWord = null
         } else {
-            composer.commitText(
-                ic,
-                candidate.text,
-                addSpaceAfter = candidate.kind == CandidateKind.PREDICTION,
-                devanagariDigits = false,
-            )
+            val prefix = if (candidate.kind != CandidateKind.PREDICTION) wordPrefixBeforeCaret() else null
+            if (prefix != null) {
+                composer.replaceBeforeCaret(ic, deleteChars = prefix.length, replacement = candidate.text, addSpaceAfter = true)
+            } else {
+                composer.commitText(
+                    ic,
+                    candidate.text,
+                    addSpaceAfter = candidate.kind == CandidateKind.PREDICTION,
+                    devanagariDigits = false,
+                )
+            }
             learnWord(candidate.text, roman = "")
+            lastCommittedWord = candidate.text
         }
         composingPreview = ""
+        justInsertedDanda = false
         candidates = emptyList()
         updateShiftAfterEdit()
         refreshCandidates()
@@ -825,6 +869,7 @@ internal class KeyboardController(
     private fun initialShift(): ShiftState = if (shouldAutoShift()) ShiftState.AUTO else ShiftState.OFF
 
     private fun shouldAutoShift(): Boolean {
+        if (mode != KeyboardMode.ENGLISH) return false
         if (!snapshot.autoCapitalize) return false
         if (!supportsAutoCapitalization(host.editorDescriptor)) return false
         val ic = host.inputConnection ?: return false
@@ -896,6 +941,24 @@ internal class KeyboardController(
      * superseded by a newer keystroke is dropped instead of displayed, which is
      * what stops the strip from flickering back to an older word.
      */
+    /** Synchronously pins the typed English buffer in column 1 and immediate Devanagari preview in column 2. */
+    private fun seedRomanCandidates(roman: String, preview: String) {
+        if (roman.isEmpty() || !snapshot.showSuggestions || host.editorDescriptor.sensitive) return
+        val shown = composer.composingFieldText(preview)
+        val list = ArrayList<Candidate>(2)
+        list += Candidate(text = roman, kind = CandidateKind.LITERAL, score = Int.MAX_VALUE)
+        val keepLat = runtime.tlm?.keepsLatin(roman) == true
+        if (!keepLat && shown.isNotEmpty() && shown != roman) {
+            list += Candidate(
+                text = shown,
+                hint = roman,
+                kind = CandidateKind.TRANSLITERATION,
+                score = Int.MAX_VALUE - 1,
+            )
+        }
+        candidates = list
+    }
+
     private fun refreshCandidates() {
         val editor = host.editorDescriptor
         val romanComposing = composer.hasRomanInput && !editor.sensitive
@@ -914,6 +977,9 @@ internal class KeyboardController(
         if (romanComposing) {
             candidatesLoading = true
             val roman = composer.romanText()
+            if (candidates.firstOrNull()?.text != roman) {
+                seedRomanCandidates(roman, composingPreview)
+            }
             submittedRoman = roman
             submittedGeneration = request
             engine.submitRoman(
@@ -930,12 +996,19 @@ internal class KeyboardController(
         val prefix = wordPrefixBeforeCaret()
         val previous = contextWordBeforeCaret()
         if (prefix == null && previous == null) {
-            candidates = emptyList()
+            candidates = if (justInsertedDanda && snapshot.showSuggestions) {
+                listOf(Candidate(text = ".", hint = "\u0964", kind = CandidateKind.LITERAL, score = Int.MAX_VALUE))
+            } else {
+                emptyList()
+            }
             candidatesLoading = false
             publish()
             return
         }
         candidatesLoading = true
+        if (justInsertedDanda && snapshot.showSuggestions) {
+            candidates = listOf(Candidate(text = ".", hint = "\u0964", kind = CandidateKind.LITERAL, score = Int.MAX_VALUE))
+        }
         engine.submitPrediction(
             generation = request,
             previousWord = previous,
@@ -946,16 +1019,21 @@ internal class KeyboardController(
 
     override fun onCandidatesReady(generation: Long, candidates: List<Candidate>, predictionOnly: Boolean, isFinal: Boolean) {
         if (generation != this.generation) return
-        this.candidates = candidates
+        val resolved = if (predictionOnly && justInsertedDanda && snapshot.showSuggestions && candidates.none { it.text == "." && it.hint == "\u0964" }) {
+            listOf(Candidate(text = ".", hint = "\u0964", kind = CandidateKind.LITERAL, score = Int.MAX_VALUE)) + candidates
+        } else {
+            candidates
+        }
+        this.candidates = resolved
         this.candidatesLoading = false
         if (!predictionOnly && composer.hasRomanInput) {
             val roman = composer.romanText()
             val tlmEngine = runtime.tlm
             // With TinyLM the strip leads with the letters as typed (Gboard order); the composing word shows the model pick right behind it.
             val top = if (tlmEngine != null && !tlmEngine.keepsLatin(roman)) {
-                candidates.firstOrNull { it.kind != CandidateKind.LITERAL } ?: candidates.firstOrNull()
+                resolved.firstOrNull { it.kind != CandidateKind.LITERAL } ?: resolved.firstOrNull()
             } else {
-                candidates.firstOrNull()
+                resolved.firstOrNull()
             }
             val ic = host.inputConnection
             if (top != null && ic != null && top.kind != CandidateKind.PREDICTION) {
@@ -1241,7 +1319,7 @@ internal class KeyboardController(
         const val CONTEXT_LOOKBACK = 64
         const val LEFT_CONTEXT_CHARS = 120
         const val SPACE_WAIT_MS = 12L
-        const val SPACE_DEFER_MS = 160L
+        const val SPACE_DEFER_MS = 35L
         const val PREFIX_LOOKBACK = 24
         const val PROMOTION_HITS = 2
         const val MIN_HEIGHT_SCALE = 0.7f

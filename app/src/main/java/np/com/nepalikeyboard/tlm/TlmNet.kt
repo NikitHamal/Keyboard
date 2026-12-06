@@ -436,6 +436,7 @@ class KtNeural(bytes: ByteArray, vocabSrc: List<String>, private val tgt: List<S
     private fun scoreChunk(e: TlmSeq2Seq.Enc, order: IntArray, from: Int, to: Int, seqs: Array<IntArray?>, out: FloatArray, r: TlmSeq2Seq.Scr) {
         r.consumedLen = 0
         for (oi in from until to) {
+            if (stale?.invoke() == true) throw TlmStale()
             val ci = order[oi]
             val t = seqs[ci]!!
             var common = 0

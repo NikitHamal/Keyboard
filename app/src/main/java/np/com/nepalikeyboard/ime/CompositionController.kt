@@ -163,6 +163,7 @@ internal class CompositionController(private val host: ImeHost) {
         composingActive = false
         buffer.setLength(0)
         resetField()
+        recentCommits.clear()
         invalidateMirror()
     }
 
@@ -171,6 +172,50 @@ internal class CompositionController(private val host: ImeHost) {
         bestRoman = ""
         bestText = ""
         sessionBest.clear()
+    }
+
+    /**
+     * Recent `(committedWord, romanBuffer)` pairs so backspacing a trailing space restores the word's composition.
+     */
+    private val recentCommits = ArrayDeque<Pair<String, String>>(16)
+
+    private fun recordCommit(word: String, roman: String) {
+        if (word.isEmpty() || roman.isEmpty()) return
+        if (recentCommits.size >= 16) recentCommits.removeFirst()
+        recentCommits.addLast(word to roman)
+    }
+
+    fun popRecentCommitIfMatches(trailingWord: String): String? {
+        val last = recentCommits.lastOrNull() ?: return null
+        if (last.first != trailingWord) return null
+        recentCommits.removeLast()
+        return last.second
+    }
+
+    fun reopenComposition(ic: InputConnection, word: String, roman: String): Boolean {
+        if (word.isEmpty() || roman.isEmpty()) return false
+        return try {
+            ic.beginBatchEdit()
+            try {
+                ic.deleteSurroundingText(word.length, 0)
+                ic.setComposingText(word, 1)
+            } finally {
+                ic.endBatchEdit()
+            }
+            touched()
+            mirrorDeleteLast(word.length)
+            buffer.setLength(0)
+            buffer.append(roman)
+            fieldText = word
+            bestRoman = roman
+            bestText = word
+            sessionBest[roman] = word
+            composingActive = true
+            true
+        } catch (_: RuntimeException) {
+            invalidateMirror()
+            false
+        }
     }
 
     /**
@@ -203,6 +248,7 @@ internal class CompositionController(private val host: ImeHost) {
             composingActive = false
             buffer.setLength(0)
             resetField()
+            recentCommits.clear()
             invalidateMirror()
             return true
         }
@@ -317,7 +363,8 @@ internal class CompositionController(private val host: ImeHost) {
      * Returns the text that was actually committed (may be empty).
      */
     fun commitComposition(ic: InputConnection, text: String?): String {
-        val payload = text ?: fieldText.ifEmpty { buffer.toString() }
+        val roman = buffer.toString()
+        val payload = text ?: fieldText.ifEmpty { roman }
         buffer.setLength(0)
         composingActive = false
         resetField()
@@ -328,6 +375,7 @@ internal class CompositionController(private val host: ImeHost) {
                 ic.commitText(payload, 1)
                 touched()
                 mirrorAppend(payload)
+                recordCommit(payload, roman)
             } catch (_: RuntimeException) {
                 invalidateMirror()
                 return payload
@@ -371,21 +419,55 @@ internal class CompositionController(private val host: ImeHost) {
     // Deletion (grapheme aware)
     // -----------------------------------------------------------------------
 
+    /** Replaces [deleteChars] left of the caret and commits [replacement] in one batch edit. */
+    fun replaceBeforeCaret(ic: InputConnection, deleteChars: Int, replacement: String, addSpaceAfter: Boolean = false) {
+        if (replacement.isEmpty() && deleteChars <= 0) return
+        buffer.setLength(0)
+        composingActive = false
+        resetField()
+        try {
+            ic.beginBatchEdit()
+            try {
+                if (deleteChars > 0) {
+                    ic.deleteSurroundingText(deleteChars, 0)
+                    mirrorDeleteLast(deleteChars)
+                }
+                if (replacement.isNotEmpty()) {
+                    ic.commitText(replacement, 1)
+                    mirrorAppend(replacement)
+                }
+                if (addSpaceAfter) {
+                    ic.commitText(" ", 1)
+                    mirrorAppend(" ")
+                }
+            } finally {
+                ic.endBatchEdit()
+            }
+            touched()
+        } catch (_: RuntimeException) {
+            invalidateMirror()
+        }
+    }
+
     /** Deletes exactly one grapheme cluster. Returns true when something was deleted. */
-    fun deleteCluster(ic: InputConnection): Boolean {
-        val before = readTextBefore(ic, DELETE_LOOKBACK) ?: return false
-        if (before.isEmpty()) return false
+    fun deleteCluster(ic: InputConnection): Boolean = deleteClusterAndReturn(ic) != null
+
+    /** Deletes one grapheme cluster and returns the deleted text, or null if nothing was deleted. */
+    fun deleteClusterAndReturn(ic: InputConnection): String? {
+        val before = readTextBefore(ic, DELETE_LOOKBACK) ?: return null
+        if (before.isEmpty()) return null
         val boundary = Graphemes.prevBoundary(before, before.length)
         val count = before.length - boundary
-        if (count <= 0) return false
+        if (count <= 0) return null
+        val deleted = before.substring(boundary)
         return try {
             ic.deleteSurroundingText(count, 0)
             touched()
             mirrorDeleteLast(count)
-            true
+            deleted
         } catch (_: RuntimeException) {
             invalidateMirror()
-            false
+            null
         }
     }
 
@@ -532,21 +614,26 @@ internal class CompositionController(private val host: ImeHost) {
      * directly behind the previous word (राम + को -> रामको).
      */
     fun commitJoined(ic: InputConnection, text: String): String {
+        val roman = buffer.toString()
         buffer.setLength(0)
         composingActive = false
         resetField()
         try {
             ic.beginBatchEdit()
-            ic.setComposingText("", 1)
-            val before = readTextBefore(ic, 2).orEmpty()
-            if (before.endsWith(" ") && before.length == 2 && before[0] != ' ') {
-                ic.deleteSurroundingText(1, 0)
-                mirrorDeleteLast(1)
+            try {
+                ic.setComposingText("", 1)
+                val before = readTextBefore(ic, 2).orEmpty()
+                if (before.endsWith(" ") && before.length == 2 && before[0] != ' ') {
+                    ic.deleteSurroundingText(1, 0)
+                    mirrorDeleteLast(1)
+                }
+                ic.commitText(text, 1)
+            } finally {
+                ic.endBatchEdit()
             }
-            ic.commitText(text, 1)
-            ic.endBatchEdit()
             touched()
             mirrorAppend(text)
+            recordCommit(text, roman)
         } catch (_: RuntimeException) {
             // editor went away
             invalidateMirror()

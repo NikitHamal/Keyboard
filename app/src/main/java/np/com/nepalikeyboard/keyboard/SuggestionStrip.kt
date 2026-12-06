@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.Link
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -56,24 +57,41 @@ fun SuggestionStrip(
         return
     }
     val candidates = state.candidates
+    val scrollState = rememberScrollState()
+    LaunchedEffect(state.romanBuffer.isEmpty(), candidates.firstOrNull()?.text) {
+        if (scrollState.value != 0) scrollState.scrollTo(0)
+    }
     if (candidates.isEmpty()) {
+        val roman = state.romanBuffer
         val preview = state.composingPreview
-        if (preview.isNotEmpty()) {
-            Box(
-                modifier = modifier.padding(horizontal = 4.dp),
-                contentAlignment = Alignment.CenterStart,
+        if (roman.isNotEmpty() || preview.isNotEmpty()) {
+            Row(
+                modifier = modifier.padding(horizontal = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(tokens.suggestionChipSelected)
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                ) {
-                    Text(
-                        text = preview,
-                        style = devanagariStyle(19.sp, FontWeight.Normal),
-                        color = tokens.suggestionChipSelectedText,
-                        maxLines = 1,
+                if (roman.isNotEmpty()) {
+                    CandidateChip(
+                        candidate = Candidate(text = roman, kind = CandidateKind.LITERAL, score = Int.MAX_VALUE),
+                        primary = preview.isEmpty(),
+                        tokens = tokens,
+                        onClick = {
+                            sink.onCandidateSelected(
+                                Candidate(text = roman, kind = CandidateKind.LITERAL, score = Int.MAX_VALUE),
+                            )
+                        },
+                    )
+                }
+                if (preview.isNotEmpty() && preview != roman) {
+                    CandidateChip(
+                        candidate = Candidate(text = preview, hint = roman, kind = CandidateKind.TRANSLITERATION, score = Int.MAX_VALUE - 1),
+                        primary = true,
+                        tokens = tokens,
+                        onClick = {
+                            sink.onCandidateSelected(
+                                Candidate(text = preview, hint = roman, kind = CandidateKind.TRANSLITERATION, score = Int.MAX_VALUE - 1),
+                            )
+                        },
                     )
                 }
             }
@@ -92,7 +110,7 @@ fun SuggestionStrip(
     }
     Row(
         modifier = modifier
-            .horizontalScroll(rememberScrollState())
+            .horizontalScroll(scrollState)
             .padding(horizontal = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(1.dp),
         verticalAlignment = Alignment.CenterVertically,
