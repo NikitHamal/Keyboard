@@ -55,6 +55,7 @@
 # public surface so the async candidate engine cannot be inlined into a
 # stripped-out stub.
 -keep class np.com.nepalikeyboard.engine.** { *; }
+-keep class np.com.nepalikeyboard.tlm.TlmNative { *; }
 -keepclassmembers class np.com.nepalikeyboard.engine.** {
     public *;
     *** Companion;

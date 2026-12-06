@@ -14,6 +14,23 @@ import kotlin.math.sqrt
  * float once at load (the models are ~2.5 M parameters), activations are float. The stage-1 decoder uses a
  * KV cache so a keystroke costs a handful of single-token steps instead of re-running the whole prefix.
  */
+internal object TlmNative {
+    val available: Boolean = try {
+        System.loadLibrary("tlm_neon")
+        true
+    } catch (_: UnsatisfiedLinkError) {
+        false
+    }
+
+    @JvmStatic external fun allocFloats(data: FloatArray): Long
+    @JvmStatic external fun mv(wPtr: Long, bPtr: Long, x: FloatArray, xo: Int, y: FloatArray, yo: Int, nOut: Int, nIn: Int)
+    @JvmStatic external fun lnorm(gPtr: Long, bPtr: Long, x: FloatArray, xo: Int, y: FloatArray, yo: Int, n: Int)
+    @JvmStatic external fun attend(
+        q: FloatArray, qo: Int, k: FloatArray, v: FloatArray, n: Int,
+        out: FloatArray, oo: Int, heads: Int, d: Int, sc: FloatArray, skip: BooleanArray?,
+    )
+}
+
 internal class Tensor(val dims: IntArray, val f: FloatArray?, val q: ByteArray?, val rowScale: FloatArray?)
 
 internal class TlmWeights(bytes: ByteArray) {
@@ -61,21 +78,54 @@ internal class TlmWeights(bytes: ByteArray) {
     fun f(name: String): FloatArray = get(name).f!!
     fun lin(prefix: String): Lin {
         val w = get("$prefix.weight")
-        return Lin(w.f!!, f("$prefix.bias"), w.dims[0], w.dims[1])
+        val b = f("$prefix.bias")
+        return if (TlmNative.available) {
+            val wp = TlmNative.allocFloats(w.f!!)
+            val bp = TlmNative.allocFloats(b)
+            t.remove("$prefix.weight")
+            t.remove("$prefix.bias")
+            Lin(null, null, w.dims[0], w.dims[1], wp, bp)
+        } else {
+            Lin(w.f!!, b, w.dims[0], w.dims[1], 0L, 0L)
+        }
     }
-    fun norm(prefix: String) = LNorm(f("$prefix.weight"), f("$prefix.bias"))
+    fun norm(prefix: String): LNorm {
+        val g = f("$prefix.weight")
+        val b = f("$prefix.bias")
+        return if (TlmNative.available) {
+            val gp = TlmNative.allocFloats(g)
+            val bp = TlmNative.allocFloats(b)
+            t.remove("$prefix.weight")
+            t.remove("$prefix.bias")
+            LNorm(null, null, g.size, gp, bp)
+        } else {
+            LNorm(g, b, g.size, 0L, 0L)
+        }
+    }
 }
 
-internal class Lin(private val w: FloatArray, private val b: FloatArray, val nOut: Int, val nIn: Int) {
+internal class Lin(
+    private val w: FloatArray?,
+    private val b: FloatArray?,
+    val nOut: Int,
+    val nIn: Int,
+    private val wPtr: Long,
+    private val bPtr: Long,
+) {
     /**
-     * y = W x + b. Four independent accumulators break the add dependency chain (ART/HotSpot do not vectorise float
-     * reductions), which is ~2.5x faster than a single running sum on the same weights.
+     * y = W x + b. Uses ARM NEON C++ kernel on Android (`TlmNative.mv`); falls back to 4-accumulator Kotlin on host JVM.
      */
     fun mv(x: FloatArray, xo: Int, y: FloatArray, yo: Int) {
+        if (wPtr != 0L) {
+            TlmNative.mv(wPtr, bPtr, x, xo, y, yo, nOut, nIn)
+            return
+        }
+        val wf = w!!
+        val bf = b!!
         var base = 0
         val n8 = nIn and 7.inv()
         for (o in 0 until nOut) {
-            var s0 = b[o]
+            var s0 = bf[o]
             var s1 = 0f
             var s2 = 0f
             var s3 = 0f
@@ -83,29 +133,40 @@ internal class Lin(private val w: FloatArray, private val b: FloatArray, val nOu
             while (i < n8) {
                 val wi = base + i
                 val xi = xo + i
-                s0 += w[wi] * x[xi] + w[wi + 4] * x[xi + 4]
-                s1 += w[wi + 1] * x[xi + 1] + w[wi + 5] * x[xi + 5]
-                s2 += w[wi + 2] * x[xi + 2] + w[wi + 6] * x[xi + 6]
-                s3 += w[wi + 3] * x[xi + 3] + w[wi + 7] * x[xi + 7]
+                s0 += wf[wi] * x[xi] + wf[wi + 4] * x[xi + 4]
+                s1 += wf[wi + 1] * x[xi + 1] + wf[wi + 5] * x[xi + 5]
+                s2 += wf[wi + 2] * x[xi + 2] + wf[wi + 6] * x[xi + 6]
+                s3 += wf[wi + 3] * x[xi + 3] + wf[wi + 7] * x[xi + 7]
                 i += 8
             }
-            while (i < nIn) { s0 += w[base + i] * x[xo + i]; i++ }
+            while (i < nIn) { s0 += wf[base + i] * x[xo + i]; i++ }
             y[yo + o] = (s0 + s1) + (s2 + s3)
             base += nIn
         }
     }
 }
 
-internal class LNorm(private val g: FloatArray, private val b: FloatArray) {
+internal class LNorm(
+    private val g: FloatArray?,
+    private val b: FloatArray?,
+    private val n: Int,
+    private val gPtr: Long,
+    private val bPtr: Long,
+) {
     fun apply(x: FloatArray, xo: Int, y: FloatArray, yo: Int) {
-        val n = g.size
+        if (gPtr != 0L) {
+            TlmNative.lnorm(gPtr, bPtr, x, xo, y, yo, n)
+            return
+        }
+        val gf = g!!
+        val bf = b!!
         var mu = 0f
         for (i in 0 until n) mu += x[xo + i]
         mu /= n
         var v = 0f
         for (i in 0 until n) { val d = x[xo + i] - mu; v += d * d }
         val inv = 1f / sqrt(v / n + 1e-5f)
-        for (i in 0 until n) y[yo + i] = (x[xo + i] - mu) * inv * g[i] + b[i]
+        for (i in 0 until n) y[yo + i] = (x[xo + i] - mu) * inv * gf[i] + bf[i]
     }
 }
 
@@ -160,6 +221,10 @@ internal object Nn {
         q: FloatArray, qo: Int, k: FloatArray, v: FloatArray, n: Int, out: FloatArray, oo: Int, heads: Int, d: Int,
         sc: FloatArray, skip: BooleanArray? = null,
     ) {
+        if (TlmNative.available) {
+            TlmNative.attend(q, qo, k, v, n, out, oo, heads, d, sc, skip)
+            return
+        }
         val dk = d / heads
         val scale = 1f / sqrt(dk.toFloat())
         for (h in 0 until heads) {
