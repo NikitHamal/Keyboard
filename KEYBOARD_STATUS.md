@@ -117,3 +117,9 @@ Not compiled locally (no JDK/kotlinc in the sandbox, CI only). CI run 4371464266
 ## Next ideas
 - Byakaran (grammar) chip in the strip (the joins/agree results are used already, no separate chip yet).
 - On-device p95 check of the ensemble tier; if high lower `TlmTuning.maxHelperThreads` or score members in parallel.
+
+## Engine Upgrade (v6 Pro)
+
+- Upgraded on-device neural weights from the legacy 3-model ensemble (`s2s` + `m2` + `a4kd` + `subword_lm.tsv`, 21 MB) to unified `v6_pro` (`s2s.tlmw` 5.9 MB + `ctx.tlmw` 3.6 MB + `lex_ne.tsv` 3.9 MB = 14 MB total).
+- Single-pass ARM64 NEON inference with zero background ensemble lag.
+- Full 1:1 harness parity with `model/hybrid.py` and `docs/tlm.js`: ZWJ half-ra FSM, direct-stem vibhakti morphology, broadened `ये -> ए` canonicalization, `_ctx` JOIN-disambiguation & caching, and Padayog guards (`प्रति`, `सँगै`, `भन्दा`, `मा`).

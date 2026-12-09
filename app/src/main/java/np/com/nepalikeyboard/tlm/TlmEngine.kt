@@ -180,7 +180,7 @@ private val NASAL_CLUSTER_RE = Regex("m[kgcjtdnpbsh]")
 private val LONG_VOWEL_HINTS = listOf("ii", "ee", "oo", "uu", "ng")
 private val HRU_RE = Regex("हरु(लाई|मा|को|का|की|ले|बाट|सँग|सित|देखि|सम्म|प्रति)?$")
 private val HRU_ENDS = listOf("hru", "hrule", "hrulai", "hruko", "hruma", "hrubata")
-private val MYE_RE = Regex("^(.*(?:[ािीुू]|[गभआ]))ये(र|को|का|की|कै|न|)$")
+private val MYE_RE = Regex("^(.*(?:[ािीुू]|[गभआ]))ये(र|को|का|की|कै|न|पछि|मा|छ|थियो|)$")
 private val IRAHE_RE = Regex("^(.*िरहे)(छ|छु|छौ|छौं|छौँ)$")
 private val IRAHE_ROMAN = Regex("irahe(chh|x)")
 private val SAK_RE = Regex("^सक(ेको|ेका|्यो|ियो|ेँ|्यौं|ेछ|्छ|्छु|ेन)")
@@ -219,9 +219,9 @@ fun altRoman(w: String): String {
 private const val FSM_CONS = "कखगघङचछजझञटठडढणतथदधनपफबभमयरलवशषसहळ"
 private const val FSM_IV = "अआइईउऊऋएऐओऔ"
 private const val FSM_M = "ािीुूृेैोौॉ"
-private val FSM_OK = mapOf('^' to "CV", 'C' to "CMHNXZV", 'V' to "CNXV", 'M' to "CNXV", 'H' to "C", 'N' to "CV", 'X' to "CV", 'Z' to "CMHN", 'O' to "CVO")
+private val FSM_OK = mapOf('^' to "CV", 'C' to "CMHNXZV", 'V' to "CNXV", 'M' to "CNXV", 'H' to "CJ", 'J' to "C", 'N' to "CV", 'X' to "CV", 'Z' to "CMHN", 'O' to "CVO")
 
-/** s21: Devanagari orthotactic FSM - beam candidates must be well-formed. */
+/** Devanagari orthotactic FSM - beam candidates must be well-formed. */
 private fun fsmOk(w: String): Boolean {
     var p = '^'
     for (c in w) {
@@ -230,6 +230,7 @@ private fun fsmOk(w: String): Boolean {
             FSM_IV.indexOf(c) >= 0 -> 'V'
             FSM_M.indexOf(c) >= 0 -> 'M'
             c == '्' -> 'H'
+            c == '\u200d' -> 'J'
             c == 'ं' || c == 'ँ' -> 'N'
             c == 'ः' -> 'X'
             c == '़' -> 'Z'
@@ -266,11 +267,15 @@ class HybridEngine(
     private val subj1s = setOf("म", "मैले")
     private val subj2 = setOf("तिमी", "तिमीले")
     private val reset = setOf("ऊ", "उनी", "उसले", "उनले", "यसले", "त्यसले", "तिनीहरू", "उनीहरू", "यो", "त्यो", "तपाईं", "तपाईंले")
-    private val verbish = listOf("छु", "छ", "छौं", "छौँ", "छौ", "छन्", "यो", "एँ", "ए", "ये", "यौ", "यौं", "यौँ", "एको", "थियो", "हुन्छ", "ेर", "दै", "ने", "ला", "ली", "इन्", "इयो", "ेँ")
-    private val particles = setOf("र", "तर", "कि", "अनि", "भने", "जब", "अब", "त", "नि", "पनि", "के", "कसरी", "किन", "भोलि", "आज", "हिजो", "अहिले", "फेरि", "चाहिँ", "बिना", "लागि")
+    private val verbish = listOf("छु", "छ", "छौं", "छौँ", "छौ", "छन्", "यो", "एँ", "ए", "ये", "यौ", "यौं", "यौँ", "एको", "थियो", "हुन्छ", "ेर", "दै", "ने", "ला", "ली", "इन्", "इयो", "ेँ", "होस्", "नुस्", "नुभयो", "नुहुन्छ", "काले", "एपछि", "सकेपछि")
+    private val particles = setOf("र", "तर", "कि", "अनि", "भने", "जब", "अब", "त", "नि", "पनि", "के", "कसरी", "किन", "भोलि", "आज", "हिजो", "अहिले", "फेरि", "चाहिँ", "बिना", "लागि", "त्यसैले", "किनभने", "किनकि", "जसले", "तैपनि", "अर्थात्", "पछि", "अगाडि", "अघि", "गर्दा", "हुँदा", "भनेर")
     private val maNext = setOf("लाई", "ले", "को", "का", "बाट", "भन्दा", "सँग", "सित", "देखि", "सम्म", "प्रति")
     private val khanNext = setOf("man", "jana", "jane", "gaye", "gayo", "gayau", "gaya", "janxu", "jaanxu", "janchu", "janchhu", "jaanchhu", "jaanchu", "janxa", "janchha", "jaanchha", "gayeko")
-    private val sangaiNot = listOf("मा", "देखि", "बाट", "सम्म", "लाई", "भन्दा")
+    private val sangaiNot = listOf("मा", "देखि", "बाट", "सम्म", "लाई", "भन्दा", "एर")
+    private val pratiNot = setOf("एक", "दुई", "तीन", "चार", "पाँच", "छ", "सात", "आठ", "नौ", "दस", "अन्तिम", "डिजिटल", "नयाँ", "अर्को", "पहिलो", "सक्कल", "छाया")
+    private val bhandaNot = setOf("राम्ररी", "भनेर", "गरेर")
+    private val maJoinNot = listOf("ले", "लाई", "बाट", "देखि", "सम्म", "होस्", "नुस्", "पछि")
+    private val maPunct = setOf("।", "?", "!", ",", ";", "\"", "'", "“", "‘", "(", ":", "-", "—")
     private val poss = setOf("मेरो", "तिम्रो", "हाम्रो", "उसको", "यसको", "उनको", "तपाईंको", "तिनको", "उहाँको")
     private val notSubjNext = setOf("लाई", "को", "का", "की", "सँग", "बाट", "देखि", "भन्दा", "सित", "प्रति")
     private val kiSubj = setOf("तिमी", "म", "हामी", "ऊ", "उनी", "तपाईं", "उहाँ", "तिमीले", "हामीले", "मैले", "उनीहरू", "तिनीहरू")
@@ -289,13 +294,16 @@ class HybridEngine(
         val rl = roman.lowercase().filter { it in 'a'..'z' }
         for ((sr, sd) in suffixes) {
             if (rl.endsWith(sr) && rl.length - sr.length >= 2) {
-                val sk = Keys.rkey(rl.dropLast(sr.length)); if (sk.isEmpty()) continue
+                val stemR = rl.dropLast(sr.length)
+                val sk = Keys.rkey(stemR); if (sk.isEmpty()) continue
                 val stems = (lex.full[sk] ?: emptyList<String>()).take(p.nStem).toMutableList()
                 for (w in (lex.nn[Keys.nokey(sk)] ?: emptyList<String>()).take(2)) if (w !in stems) stems.add(w)
+                for (w in (direct[stemR] ?: emptyList())) if (w !in stems) stems.add(w)
                 for (st in stems) {
                     if (st in join) continue
                     val w = st + sd
-                    if (w !in out) out[w] = "comp" to (if (lex.freq.containsKey(w)) max(lex.freq[w]!!, lex.freq[st]!!) else lex.freq[st]!!)
+                    val sf = lex.freq[st] ?: 500
+                    if (w !in out) out[w] = "comp" to (if (lex.freq.containsKey(w)) max(lex.freq[w]!!, sf) else sf)
                 }
             }
         }
@@ -544,7 +552,10 @@ class HybridEngine(
                 for (j in i + 1 until segs.size) if (!isWs(segs[j].out)) { nxt = segs[j].out; break }
                 val prevOut = res[n - 2].out
                 if ((g.out == "को" && prevOut in pronoun && nxt in whoNext) || (g.out == "सँग" && (prevOut == "राम्रो" || prevOut == "नराम्रो")) ||
-                    (g.out == "सँगै" && sangaiNot.any { prevOut.endsWith(it) }) || (g.out == "तिर" && prevOut in poss)
+                    (g.out == "सँगै" && (sangaiNot.any { prevOut.endsWith(it) } || prevOut in particles)) || (g.out == "तिर" && prevOut in poss) ||
+                    (g.out == "प्रति" && (prevOut in pratiNot || prevOut.endsWith("एको") || prevOut.endsWith("एका") || prevOut.endsWith("एकी") || prevOut in particles)) ||
+                    (g.out == "भन्दा" && (prevOut in particles || prevOut in bhandaNot || prevOut.endsWith("एर"))) ||
+                    (g.out == "मा" && (prevOut in particles || maJoinNot.any { prevOut.endsWith(it) }))
                 ) { res.add(g); where[i] = res.size - 1; head[res.size - 1] = i }
                 else {
                     res.removeAt(n - 1); val pv = res.last(); val s = g.out
@@ -654,20 +665,39 @@ class HybridEngine(
     /** Stage 2: sequential left-to-right contextual rescoring of ambiguous words (mirrors Hybrid._ctx) */
     private fun ctxPass(segs: ArrayList<Seg>, ranked: Map<Int, TlmRanked>) {
         val cx = ctx ?: return; val V = cx.vocab
+        var cClone: ArrayList<Seg>? = null; var cJn: Joined? = null; var cSeq: Triple<List<Int>, List<Int>, Map<Int, Int>>? = null
         for (i in ranked.keys.sorted()) {
             val cands = ranked[i]!!
-            if (cands.size < 2 || segs[i].src.lowercase() in lockWords || cands[0].first in join) continue
-            val tlo = segs[i].src.lowercase(); val dlo = direct[tlo]
-            if (dlo != null && tlo in definitive && cands[0].first == dlo[0]) continue // s14: a single-valued curated entry is definitive
+            val tlo = segs[i].src.lowercase()
+            if (cands.size < 2 || tlo in lockWords) continue
+            val dlo = direct[tlo]
+            if (dlo != null && tlo in definitive && cands[0].first == dlo[0]) continue
             val top = cands[0].second
-            val cs = cands.filter { top - it.second <= p.ctxMargin && it.first !in join }.take(5)
+            val cs = if (cands[0].first in join) {
+                val all = cands.filter { top - it.second <= p.ctxMargin }.take(5)
+                if (all.none { it.first !in join }) continue
+                all
+            } else {
+                cands.filter { top - it.second <= p.ctxMargin && it.first !in join }.take(5)
+            }
             if (cs.size < 2) continue
-            val clone = ArrayList(segs.map { it.copy() }); agree(clone)
-            val jn = joinSegs(clone); val k = jn.where[i] ?: continue
+            if (cClone == null) {
+                val cl = ArrayList(segs.map { it.copy() }); agree(cl)
+                val j = joinSegs(cl)
+                cClone = cl; cJn = j; cSeq = ctxSeq(j.res, V)
+            }
+            var jn = cJn!!; var seq = cSeq!!; var own = cClone[i].out
+            if (own in join) {
+                val tmp = ArrayList(cClone.map { it.copy() })
+                val nonJoin = cs.firstOrNull { it.first !in join }
+                if (nonJoin != null) tmp[i].out = nonJoin.first
+                jn = joinSegs(tmp); seq = ctxSeq(jn.res, V); own = tmp[i].out
+            }
+            val k = jn.where[i] ?: continue
             if (jn.head[k] != i) continue
-            val own = clone[i].out; val ro = jn.res[k].out
+            val ro = jn.res[k].out
             val suffix = if (ro.startsWith(own)) ro.substring(own.length) else ""
-            val (ids, sid, pos) = ctxSeq(jn.res, V); val pp = pos[k] ?: continue
+            val (ids, sid, pos) = seq; val pp = pos[k] ?: continue
             val win = IntArray(11) { idx -> val o = idx - 5; if (o == 0) 2 else { val q = pp + o; if (q in ids.indices && sid[q] == sid[pp]) ids[q] else 0 } }
             val cid = IntArray(cs.size) { V[cs[it].first + suffix] ?: 1 }
             val known = cid.indices.filter { cid[it] != 1 }; if (known.isEmpty()) continue
@@ -677,7 +707,11 @@ class HybridEngine(
             val floor = lp.filter { !it.isNaN() }.max() - p.ctxUnk
             val sc = DoubleArray(cs.size) { cs[it].second + p.ctxBeta * (if (lp[it].isNaN()) floor else lp[it]) }
             var bi = 0; for (j in 1 until cs.size) if (sc[j] > sc[bi]) bi = j
-            val g = segs[i]; g.out = cs[bi].first; g.alts = listOf(g.out) + cands.map { it.first }.filter { it != g.out }; g.low = !lex.freq.containsKey(g.out)
+            val g = segs[i]
+            if (cs[bi].first != g.out) {
+                g.out = cs[bi].first; g.alts = listOf(g.out) + cands.map { it.first }.filter { it != g.out }; g.low = !lex.freq.containsKey(g.out)
+                cClone = null; cJn = null; cSeq = null
+            }
         }
     }
 
@@ -717,7 +751,7 @@ class HybridEngine(
             if (g.word && srcL == "ma" && (t == "म" || t == "मा")) {
                 val prev = prevOf(segs, i); val nx = nextOut(segs, i)
                 put(if (!(prev.endsWith("एको") && (nx == "धन्यवाद" || nx == "आभारी")) &&
-                    (nx in maNext || nx == "र" || prev == "" || prev in punct || prev in particles || prev in join || verbish.any { prev.endsWith(it) })) "म" else "मा")
+                    (nx in maNext || nx == "र" || prev == "" || prev in maPunct || prev in particles || prev in join || verbish.any { prev.endsWith(it) })) "म" else "मा")
             }
             if (g.word && PARA_RE.matches(normRoman(srcL)) && (t == "पर" || t == "परा" || t == "पार" || t == "पारा")) { // s14: "para ma" (manner, पारा) vs "alik para" (far, पर)
                 var ns: Seg? = null
