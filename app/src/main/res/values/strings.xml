@@ -25,6 +25,18 @@
     <string name="key_switch_side">Switch side</string>
     <string name="key_language_switch">Switch language</string>
     <string name="key_layout">Layout</string>
+    <string name="key_write_tools">Writing tools</string>
+
+    <string name="write_fix">Fix</string>
+    <string name="write_formal">Formal</string>
+    <string name="write_summary">Summary</string>
+    <string name="write_replace">Replace</string>
+    <string name="write_hint">Pick a tool. It works on the selected text, or on the whole field. Nothing leaves your phone.</string>
+    <string name="write_working">Working…</string>
+    <string name="write_no_text">No text to work on. Type or select some Nepali text first.</string>
+    <string name="write_unchanged">Looks good. Nothing to change.</string>
+    <string name="write_scope_selection">Selected text</string>
+    <string name="write_scope_field">Whole field</string>
 
     <string name="action_default">Enter</string>
     <string name="action_none">Enter</string>

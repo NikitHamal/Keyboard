@@ -10,5 +10,13 @@ kotlinc -cp json-20231013.jar app/src/main/java/np/com/nepalikeyboard/tlm/Tlm*.k
 java -Dfile.encoding=UTF-8 -cp "out:<kotlin-stdlib.jar>:json-20231013.jar" HarnessKt
 ```
 
+Writing tools (`tlm/TextTools.kt`) have their own check against the vectors shared with the reference engine and the
+web, extension, npm and desktop ports. It needs only the Kotlin stdlib:
+
+```
+kotlinc app/src/main/java/np/com/nepalikeyboard/tlm/TextTools.kt tools/tlm_jvm_check/TextToolsCheck.kt -d out
+java -Dfile.encoding=UTF-8 -cp "out:<kotlin-stdlib.jar>" TextToolsCheckKt
+```
+
 Parity: the output is byte-identical to the previous onnxruntime-based build on the 13-sentence smoke set.
 Weights are packed from the upstream int8 ONNX files with `tools/pack_tlm.py` (`--check` compares against onnxruntime).

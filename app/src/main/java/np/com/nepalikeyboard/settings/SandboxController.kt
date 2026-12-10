@@ -3,6 +3,10 @@ package np.com.nepalikeyboard.settings
 import android.content.Context
 import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,6 +27,9 @@ import np.com.nepalikeyboard.ime.ImeUiState
 import np.com.nepalikeyboard.ime.KeyboardActionSink
 import np.com.nepalikeyboard.ime.KeyboardMode
 import np.com.nepalikeyboard.ime.ShiftState
+import np.com.nepalikeyboard.ime.WriteStatus
+import np.com.nepalikeyboard.ime.WriteTool
+import np.com.nepalikeyboard.ime.WriteToolsState
 import np.com.nepalikeyboard.keyboard.FeedbackConfig
 import np.com.nepalikeyboard.keyboard.KeyDef
 import np.com.nepalikeyboard.keyboard.KeyKind
@@ -105,6 +112,8 @@ class SandboxController(
     private var emojiQuery = ""
     private var emojiCategory: EmojiCategory = EmojiCategory.SMILEYS
     private var lastCommit = ""
+    private var write = WriteToolsState()
+    private var writeJob: Job? = null
 
     init {
         runtime.ensureLexicon()
@@ -425,7 +434,57 @@ class SandboxController(
 
     private fun togglePanel(target: ImePanel) {
         panel = if (panel == target) ImePanel.NONE else target
+        if (panel != ImePanel.WRITE) { writeJob?.cancel(); write = WriteToolsState() }
         if (panel == ImePanel.EMOJI) emojiQuery = ""
+        publish()
+    }
+
+    // -----------------------------------------------------------------------
+    // Writing tools on the sandbox buffer (same engine as the keyboard)
+    // -----------------------------------------------------------------------
+
+    override fun onWriteToolRequested(tool: WriteTool) {
+        if (roman.isNotEmpty()) commitRoman(corrected = null)
+        writeJob?.cancel()
+        val source = buffer.toString()
+        if (source.isBlank()) {
+            write = WriteToolsState(tool = tool, status = WriteStatus.NO_TEXT)
+            publish()
+            return
+        }
+        write = WriteToolsState(tool = tool, status = WriteStatus.WORKING, source = source)
+        publish()
+        writeJob = scope.launch {
+            val out = withContext(Dispatchers.Default) {
+                var tools = runtime.textTools()
+                var waited = 0L
+                while (tools == null && waited < 15_000L) {
+                    delay(100L); waited += 100L; tools = runtime.textTools()
+                }
+                tools?.let {
+                    when (tool) {
+                        WriteTool.FIX -> it.fix(source)
+                        WriteTool.FORMAL -> it.formal(source)
+                        WriteTool.SUMMARY -> it.summary(source)
+                    }
+                }
+            }
+            write = when {
+                out == null -> write.copy(status = WriteStatus.NO_TEXT)
+                out == source -> write.copy(status = WriteStatus.UNCHANGED, result = out)
+                else -> write.copy(status = WriteStatus.READY, result = out)
+            }
+            publish()
+        }
+    }
+
+    override fun onWriteApply() {
+        if (write.status != WriteStatus.READY || buffer.toString() != write.source) return
+        buffer.setLength(0)
+        buffer.append(write.result)
+        caret = buffer.length
+        write = WriteToolsState()
+        panel = ImePanel.NONE
         publish()
     }
 
@@ -638,6 +697,7 @@ class SandboxController(
             emojiRecents = emojiRecents,
             emojiQuery = emojiQuery,
             emojiCategory = emojiCategory,
+            write = write,
             theme = snapshot,
         )
         if (next != current) _state.value = next
