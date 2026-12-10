@@ -581,6 +581,60 @@ internal class CompositionController(private val host: ImeHost) {
         false
     }
 
+    // -----------------------------------------------------------------------
+    // Writing tools
+    // -----------------------------------------------------------------------
+
+    /** Text a writing tool works on, with its absolute range in the document. */
+    class ToolTarget(val text: String, val start: Int, val end: Int, val selection: Boolean)
+
+    private val toolRequest = ExtractedTextRequest().also {
+        it.flags = 0
+        it.hintMaxChars = TOOL_MAX_CHARS + 1
+        it.hintMaxLines = Int.MAX_VALUE
+    }
+
+    /** The selection, or the whole field when nothing is selected; null if the app exposes no text or it is too long. */
+    fun readToolTarget(ic: InputConnection): ToolTarget? {
+        invalidateMirror()
+        val extracted = try {
+            ic.getExtractedText(toolRequest, 0)
+        } catch (_: RuntimeException) {
+            null
+        } ?: return null
+        val text = extracted.text?.toString() ?: return null
+        val s = extracted.selectionStart
+        val e = extracted.selectionEnd
+        if (s < 0 || e < 0) return null
+        val selection = s != e
+        val a = if (selection) minOf(s, e) else 0
+        val b = if (selection) maxOf(s, e) else text.length
+        if (b <= a || b > text.length || b - a > TOOL_MAX_CHARS || text.substring(a, b).isBlank()) return null
+        return ToolTarget(text.substring(a, b), extracted.startOffset + a, extracted.startOffset + b, selection)
+    }
+
+    /** Replaces [target]'s range with [replacement] in one batch edit; false if the field changed since it was read. */
+    fun replaceToolTarget(ic: InputConnection, target: ToolTarget, replacement: String): Boolean {
+        val now = readToolTarget(ic)
+        if (now == null || now.text != target.text || now.start != target.start) return false
+        resetField()
+        recentCommits.clear()
+        return try {
+            ic.beginBatchEdit()
+            ic.setSelection(target.start, target.end)
+            ic.commitText(replacement, 1)
+            true
+        } catch (_: RuntimeException) {
+            false
+        } finally {
+            try {
+                ic.endBatchEdit()
+            } catch (_: RuntimeException) {
+            }
+            invalidateMirror()
+        }
+    }
+
     /** Selects the whole document (used by the clipboard panel's "select all"). */
     fun selectAll(ic: InputConnection): Boolean {
         invalidateMirror()
@@ -758,5 +812,6 @@ internal class CompositionController(private val host: ImeHost) {
         const val CONTEXT_LINE_LOOKBACK = 240
         const val PREVIOUS_WORD_LOOKBACK = 64
         const val EXTRACT_HINT_CHARS = 512
+        const val TOOL_MAX_CHARS = 20_000
     }
 }

@@ -4,12 +4,14 @@ import android.os.Handler
 import android.os.Looper
 import android.view.inputmethod.InputConnection
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import np.com.nepalikeyboard.data.ClipboardEntry
 import np.com.nepalikeyboard.data.LayoutPreference
 import np.com.nepalikeyboard.data.OneHandedSide
@@ -110,6 +112,10 @@ internal class KeyboardController(
     private var emojiRecents: List<String> = emptyList()
     private var emojiQuery = ""
     private var emojiCategory: EmojiCategory = EmojiCategory.SMILEYS
+
+    private var write = WriteToolsState()
+    private var writeTarget: CompositionController.ToolTarget? = null
+    private var writeJob: Job? = null
 
     private var learningFlushJob: Job? = null
     private var heightPersistJob: Job? = null
@@ -219,6 +225,7 @@ internal class KeyboardController(
         cancelPendingSpace()
         defaultLayoutApplied = false
         panel = ImePanel.NONE
+        clearWrite()
         showingSymbols = false
         symbolsAlt = false
         devanagariAlt = false
@@ -240,6 +247,7 @@ internal class KeyboardController(
         cancelPendingSpace()
         composer.reset(host.inputConnection)
         panel = ImePanel.NONE
+        clearWrite()
         showingSymbols = false
         symbolsAlt = false
         composingPreview = ""
@@ -822,6 +830,7 @@ internal class KeyboardController(
     private fun setMode(next: KeyboardMode) {
         if (next == mode) {
             panel = ImePanel.NONE
+            clearWrite()
             publish()
             return
         }
@@ -836,6 +845,7 @@ internal class KeyboardController(
         shift = if (next == KeyboardMode.NATIVE) ShiftState.OFF else initialShift()
         candidates = emptyList()
         panel = ImePanel.NONE
+        clearWrite()
         publish(layout = layoutForCurrentState())
         refreshCandidates()
     }
@@ -1084,7 +1094,83 @@ internal class KeyboardController(
 
     private fun togglePanel(target: ImePanel) {
         panel = if (panel == target) ImePanel.NONE else target
+        if (panel != ImePanel.WRITE) clearWrite()
         if (panel == ImePanel.EMOJI) emojiQuery = ""
+        publish()
+    }
+
+    // -----------------------------------------------------------------------
+    // Writing tools (Fix, Formal, Summary) - all on device, see tlm/TextTools.kt
+    // -----------------------------------------------------------------------
+
+    private fun clearWrite() {
+        writeJob?.cancel()
+        writeJob = null
+        writeTarget = null
+        write = WriteToolsState()
+    }
+
+    override fun onWriteToolRequested(tool: WriteTool) {
+        flushPendingSpace()
+        val ic = host.inputConnection ?: return
+        if (host.editorDescriptor.sensitive) return
+        if (composer.hasRomanInput) {
+            commitRoman(ic, correctedWord = bestCommitForm())
+            candidates = emptyList()
+        }
+        writeJob?.cancel()
+        val target = composer.readToolTarget(ic)
+        writeTarget = target
+        if (target == null) {
+            write = WriteToolsState(tool = tool, status = WriteStatus.NO_TEXT)
+            publish()
+            return
+        }
+        write = WriteToolsState(tool = tool, status = WriteStatus.WORKING, source = target.text, selection = target.selection)
+        publish()
+        writeJob = scope.launch {
+            val out = withContext(Dispatchers.Default) {
+                // The tools share the TinyLM lexicon: wait for it if the keyboard was only just opened.
+                var tools = runtime.textTools()
+                var waited = 0L
+                while (tools == null && waited < WRITE_WAIT_MS) {
+                    delay(100L)
+                    waited += 100L
+                    tools = runtime.textTools()
+                }
+                tools?.let {
+                    when (tool) {
+                        WriteTool.FIX -> it.fix(target.text)
+                        WriteTool.FORMAL -> it.formal(target.text)
+                        WriteTool.SUMMARY -> it.summary(target.text)
+                    }
+                }
+            }
+            if (writeTarget !== target) return@launch
+            write = when {
+                out == null -> write.copy(status = WriteStatus.NO_TEXT)
+                out == target.text -> write.copy(status = WriteStatus.UNCHANGED, result = out)
+                else -> write.copy(status = WriteStatus.READY, result = out)
+            }
+            publish()
+        }
+    }
+
+    override fun onWriteApply() {
+        val ic = host.inputConnection ?: return
+        val target = writeTarget ?: return
+        val tool = write.tool ?: return
+        if (write.status != WriteStatus.READY) return
+        if (!composer.replaceToolTarget(ic, target, write.result)) {
+            // The text changed under the panel (another app edit, or the user moved the caret): read it again.
+            onWriteToolRequested(tool)
+            return
+        }
+        lastCommittedWord = null
+        composingPreview = ""
+        candidates = emptyList()
+        clearWrite()
+        panel = ImePanel.NONE
         publish()
     }
 
@@ -1310,6 +1396,7 @@ internal class KeyboardController(
             emojiRecents = emojiRecents,
             emojiQuery = emojiQuery,
             emojiCategory = emojiCategory,
+            write = write,
             theme = snapshot,
         )
         if (next != current) _state.value = next
@@ -1326,5 +1413,6 @@ internal class KeyboardController(
         const val MAX_HEIGHT_SCALE = 1.6f
         const val LEARNING_FLUSH_DELAY_MS = 4_000L
         const val HEIGHT_PERSIST_DELAY_MS = 220L
+        const val WRITE_WAIT_MS = 15_000L
     }
 }

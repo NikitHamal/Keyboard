@@ -14,6 +14,7 @@ import np.com.nepalikeyboard.data.LearningRepository
 import np.com.nepalikeyboard.data.SettingsRepository
 import np.com.nepalikeyboard.engine.Lexicon
 import np.com.nepalikeyboard.tlm.HybridEngine
+import np.com.nepalikeyboard.tlm.TextTools
 import np.com.nepalikeyboard.tlm.TlmLoader
 import np.com.nepalikeyboard.tlm.TlmTuning
 import np.com.nepalikeyboard.util.WorkerThreads
@@ -139,6 +140,31 @@ class ImeRuntime private constructor(
                 np.com.nepalikeyboard.util.CrashLog.note(context, "TinyLM load failed", error)
             } finally {
                 tlmLoading = false
+            }
+        }
+    }
+
+    @Volatile
+    private var textTools: TextTools? = null
+
+    /**
+     * Writing tools (Fix, Formal, Summary). They share the TinyLM lexicon, so they become available once the model has
+     * loaded; until then this starts the load and returns null. Call off the main thread: the first call builds a small index.
+     */
+    fun textTools(): TextTools? {
+        textTools?.let { return it }
+        val engine = tlm
+        if (engine == null) {
+            ensureTlm()
+            return null
+        }
+        return synchronized(this) {
+            textTools ?: try {
+                val rules = context.assets.open("tlm/texttools.json").use { String(it.readBytes(), Charsets.UTF_8) }
+                TextTools(rules, engine.lexicon.freq).also { textTools = it }
+            } catch (error: Throwable) {
+                KeyboardLog.e("Text tools load failed", error)
+                null
             }
         }
     }
