@@ -74,6 +74,8 @@ Hard constraints that define the product:
 | `keyboard/KeyboardSurface.kt` | Key grid, measurement, pointer state machine |
 | `keyboard/KeyboardHost.kt` | Vertical composition: strip → toolbar → panel or keys |
 | `keyboard/KeyDef.kt`, `Layouts.kt` | Key models, layout catalog, long-press tables |
+| `keyboard/WritePanel.kt` | Writing tools panel (Fix, Formal, Summary): shows the proposal, replaces only on tap |
+| `tlm/TextTools.kt` | Writing-tools engine; rules in `assets/tlm/texttools.json`, frequencies from the TinyLM lexicon |
 | `engine/*` | Transliteration, radix-trie lexicon, bigram model, candidate ranking |
 | `data/*` | DataStore-backed settings, learning, clipboard history, emoji recents |
 

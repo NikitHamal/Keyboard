@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.Fullscreen
@@ -163,6 +164,12 @@ fun KeyboardHost(
                 )
 
                 ImePanel.LAYOUT -> LayoutPanel(
+                    state = state,
+                    sink = sink,
+                    modifier = Modifier.fillMaxSize(),
+                )
+
+                ImePanel.WRITE -> WritePanel(
                     state = state,
                     sink = sink,
                     modifier = Modifier.fillMaxSize(),
@@ -304,6 +311,14 @@ private fun KeyboardToolbar(
             tokens = tokens,
             onClick = { sink.onCycleModeRequested() },
         )
+        if (!state.isSecure) {
+            ToolbarIconButton(
+                icon = Icons.Filled.AutoFixHigh,
+                description = stringResource(R.string.key_write_tools),
+                tokens = tokens,
+                onClick = { sink.onPanelRequested(ImePanel.WRITE) },
+            )
+        }
         ToolbarIconButton(
             icon = Icons.Filled.EmojiEmotions,
             description = stringResource(R.string.key_emoji),
