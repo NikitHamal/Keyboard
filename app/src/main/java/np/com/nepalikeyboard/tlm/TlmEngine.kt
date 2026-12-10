@@ -247,6 +247,9 @@ class HybridEngine(
     private val suffixes: List<Pair<String, String>>, private val join: Set<String>, private val p: Params = Params(),
     private val ctx: CtxScorer? = null,
 ) {
+    /** The word-frequency lexicon, shared read-only with [TextTools]. */
+    val lexicon: TlmLexicon get() = lex
+
     private val keep = keep
 
     /** Full 3-model ensemble; until it is attached (background load) the engine runs on [neural] alone. */

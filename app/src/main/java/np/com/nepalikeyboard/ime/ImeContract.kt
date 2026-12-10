@@ -39,7 +39,41 @@ enum class ImePanel {
     EMOJI,
     CLIPBOARD,
     LAYOUT,
+
+    /** Writing tools: Fix, Formal, Summary on the selected text or the whole field. */
+    WRITE,
 }
+
+/** The on-device writing tools (see `tlm/TextTools.kt`). */
+enum class WriteTool { FIX, FORMAL, SUMMARY }
+
+enum class WriteStatus {
+    /** No tool chosen yet. */
+    IDLE,
+
+    /** Running (or waiting for the language model to finish loading). */
+    WORKING,
+
+    /** [WriteToolsState.result] is ready to apply. */
+    READY,
+
+    /** The tool found nothing to change. */
+    UNCHANGED,
+
+    /** The field is empty, too long, or the app does not expose its text. */
+    NO_TEXT,
+}
+
+/** What the writing-tools panel shows. [source] is the text the tool read; [result] is the proposal. */
+@Immutable
+data class WriteToolsState(
+    val tool: WriteTool? = null,
+    val status: WriteStatus = WriteStatus.IDLE,
+    val source: String = "",
+    val result: String = "",
+    /** True when the tool works on a selection rather than the whole field. */
+    val selection: Boolean = false,
+)
 
 /**
  * Everything the keyboard UI renders from.
@@ -100,6 +134,8 @@ data class ImeUiState(
     val emojiRecents: List<String> = emptyList(),
     val emojiQuery: String = "",
     val emojiCategory: EmojiCategory = EmojiCategory.SMILEYS,
+
+    val write: WriteToolsState = WriteToolsState(),
 
     /** Full settings snapshot, forwarded so the keyboard window can theme itself. */
     val theme: SettingsSnapshot = SettingsSnapshot.Default,
@@ -197,4 +233,10 @@ interface KeyboardActionSink : ImeKeySink {
 
     /** Opens the system input-method picker. */
     fun onSwitchInputMethod()
+
+    /** Runs a writing tool on the selection, or on the whole field when nothing is selected. */
+    fun onWriteToolRequested(tool: WriteTool) = Unit
+
+    /** Replaces the text the tool read with its result. */
+    fun onWriteApply() = Unit
 }
