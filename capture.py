@@ -32,23 +32,42 @@ try:
     ime='np.com.nepalikeyboard/.ime.NepaliImeService'
     print(shell('ime','enable',ime)); print(shell('ime','set',ime))
     time.sleep(1);screen('active')
-    if tap('Try your keyboard'):
-        time.sleep(1.5);screen('keyboard')
-        shell('input','tap',970,1474);time.sleep(.5);screen('toolbar-more')
-        back();time.sleep(.5);screen('keyboard-after-more')
-        if not tap('Try your keyboard'):
-            start()
-            tap('Try your keyboard')
-        time.sleep(.6);screen('keyboard-restored')
-        shell('input','tap',790,1474);time.sleep(.7);screen('layout-controls')
-    for name in ['Style','Words','Settings']:
-        if tap(name):screen(name.lower())
-    if tap('Typing'):
-        screen('preferences');back();time.sleep(.6);screen('settings2')
+    def touch(x,y): shell('input','tap',x,y)
+    def check_ime():
+        assert shell('pidof','np.com.nepalikeyboard')==pid,'App process changed'
+        assert 'mInputShown=true' in shell('dumpsys','input_method'),'Keyboard hidden'
+    assert tap('Try your keyboard')
+    time.sleep(1.5); screen('keyboard')
+    pid=shell('pidof','np.com.nepalikeyboard');check_ime()
+    touch(950,1474);screen('toolbar-more')
+    touch(810,1750);screen('left')
+    touch(960,1952);screen('right')
+    touch(120,1790);screen('full')
+    touch(750,1474);screen('layout-controls')
+    touch(78,1620);screen('restored')
+    for x,y in [(702,1908),(108,1754),(809,1910),(108,1754),(216,1754),(486,1618),(270,1618)]: touch(x,y)
+    screen('typing')
+    touch(580,2060);screen('committed')
+    committed=any('नमस्ते' in n.get('text','') for n in nodes if n.get('class')=='android.widget.EditText')
     shell('cmd','uimode','night','yes'); shell('settings','put','system','font_scale','1.3')
-    time.sleep(2);start();screen('large-dark')
-    if tap('Style'): screen('large-style')
-    shell('wm','size','1600x2000');shell('wm','density','320'); time.sleep(2);start();screen('tablet')
-    if tap('Home'):screen('tablet-home')
+    time.sleep(2);screen('large-keyboard')
+    if 'mInputShown=true' not in shell('dumpsys','input_method'):
+        assert tap('Try your keyboard');screen('large-reopened')
+    check_ime()
+    back();screen('large-dark')
+    if tap('Style'):screen('large-style')
+    if tap('Home'):screen('large-home')
+    assert tap('Try your keyboard');time.sleep(1.5);check_ime()
+    shell('wm','size','1600x2000');shell('wm','density','320');time.sleep(2);screen('tablet-keyboard')
+    if 'mInputShown=true' not in shell('dumpsys','input_method'):
+        assert tap('Try your keyboard');screen('tablet-reopened')
+    check_ime()
+    back();screen('tablet-home')
+    for name in ['Style','Words','Settings']:
+        if tap(name):screen('tablet-'+name.lower())
+    if tap('Typing'):screen('preferences')
+    assert committed,'Expected a Nepali commit from on-screen key taps'
 finally:
-    (p/'crash.txt').write_bytes(adb('logcat','-d','-b','crash'))
+    log=adb('logcat','-d','-b','crash')
+    (p/'crash.txt').write_bytes(log)
+    assert b'Process: np.com.nepalikeyboard' not in log,log.decode()
