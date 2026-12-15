@@ -272,10 +272,10 @@
     <string name="practice_details">%1$s · %2$d suggestions</string>
     <string name="transliteration_title">Automatic Nepali transliteration</string>
     <string name="transliteration_description">Type Nepali phonetically. Turn this off to keep Roman letters and use suggestions when you want.</string>
-    <string name="practice_start">Type in the keyboard below</string>
+    <string name="practice_start">Type here</string>
     <string name="practice_preview">Your text appears here and is cleared when you leave.</string>
-    <string name="transliteration_on">Nepali</string>
-    <string name="transliteration_off">English</string>
+    <string name="transliteration_on">Turn off</string>
+    <string name="transliteration_off">Turn on</string>
     <string name="transliteration_on_short">Roman keys become Nepali as you type</string>
     <string name="transliteration_off_short">Keep English text; tap a suggestion to convert</string>
     <string name="clipboard_off">Clipboard history is off. Turn it on in Settings under Typing.</string>
