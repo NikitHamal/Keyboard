@@ -34,11 +34,13 @@ try:
     time.sleep(1);screen('active')
     if tap('Try your keyboard'):
         time.sleep(1.5);screen('keyboard')
-        shell('input','text','namaste')
-        time.sleep(.8);screen('typing')
-        shell('input','keyevent','62')
-        time.sleep(.6);screen('committed')
-        back();time.sleep(.7);screen('home')
+        shell('input','tap',970,1474);time.sleep(.5);screen('toolbar-more')
+        back();time.sleep(.5);screen('keyboard-after-more')
+        if not tap('Try your keyboard'):
+            start()
+            tap('Try your keyboard')
+        time.sleep(.6);screen('keyboard-restored')
+        shell('input','tap',790,1474);time.sleep(.7);screen('layout-controls')
     for name in ['Style','Words','Settings']:
         if tap(name):screen(name.lower())
     if tap('Typing'):
