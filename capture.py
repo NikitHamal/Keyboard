@@ -34,8 +34,10 @@ try:
     time.sleep(1);screen('active')
     if tap('Try your keyboard'):
         time.sleep(1.5);screen('keyboard')
-        if tap('n') or tap('N'):
-            time.sleep(.6);screen('typing')
+        shell('input','text','namaste')
+        time.sleep(.8);screen('typing')
+        shell('input','keyevent','62')
+        time.sleep(.6);screen('committed')
         back();time.sleep(.7);screen('home')
     for name in ['Style','Words','Settings']:
         if tap(name):screen(name.lower())
