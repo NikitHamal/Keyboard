@@ -87,7 +87,7 @@ fun LayoutPanel(
             )
             Text(
                 text = stringResource(R.string.layout_sheet_title),
-                style = latinStyle(12.sp, FontWeight.Medium),
+                style = latinStyle(14.sp, FontWeight.Medium),
                 color = tokens.iconTintActive,
                 maxLines = 1,
             )
@@ -114,8 +114,8 @@ fun LayoutPanel(
                 OneHandedChip(OneHandedSide.LEFT, state, sink, tokens, Modifier.weight(1f))
                 OneHandedChip(OneHandedSide.RIGHT, state, sink, tokens, Modifier.weight(1f))
             }
-            LabeledSlider(
-                title = stringResource(R.string.setting_one_handed),
+            if (state.oneHanded != OneHandedSide.OFF) LabeledSlider(
+                title = stringResource(R.string.one_handed_width),
                 value = state.oneHandedWidthFraction.coerceIn(0.6f, 0.92f),
                 valueRange = 0.6f..0.92f,
                 tokens = tokens,
@@ -127,8 +127,8 @@ fun LayoutPanel(
             SectionTitle(stringResource(R.string.setting_keyboard_height), tokens)
             LabeledSlider(
                 title = stringResource(R.string.setting_keyboard_height),
-                value = state.keyboardHeightScale.coerceIn(0.7f, 1.5f),
-                valueRange = 0.7f..1.5f,
+                value = state.keyboardHeightScale.coerceIn(SettingsRepository.MIN_HEIGHT_SCALE, SettingsRepository.MAX_HEIGHT_SCALE),
+                valueRange = SettingsRepository.MIN_HEIGHT_SCALE..SettingsRepository.MAX_HEIGHT_SCALE,
                 tokens = tokens,
                 onValueChangeFinished = { value ->
                     writer.write { setKeyboardHeightScale(value) }
@@ -200,7 +200,7 @@ fun LayoutPanel(
 private fun SectionTitle(text: String, tokens: KeyboardTokens) {
     Text(
         text = text,
-        style = latinStyle(10.sp, FontWeight.Medium),
+        style = latinStyle(14.sp, FontWeight.Medium),
         color = tokens.iconTint,
         maxLines = 1,
     )
@@ -216,13 +216,13 @@ private fun ModeChip(
 ) {
     val selected = state.mode == mode
     val label = when (mode) {
-        KeyboardMode.ROMAN -> stringResource(R.string.language_roman)
+        KeyboardMode.ROMAN -> stringResource(R.string.roman_short)
         KeyboardMode.NATIVE -> stringResource(R.string.language_nepali)
         KeyboardMode.ENGLISH -> stringResource(R.string.language_english)
     }
     Box(
         modifier = modifier
-            .height(34.dp)
+            .height(44.dp)
             .clip(RoundedCornerShape(tokens.functionCornerRadius))
             .background(if (selected) tokens.suggestionChipSelected else tokens.functionKeyBackground)
             .clickable { sink.onModeSelected(mode) },
@@ -233,7 +233,7 @@ private fun ModeChip(
             style = if (mode == KeyboardMode.NATIVE) {
                 devanagariStyle(14.sp, FontWeight.Medium)
             } else {
-                latinStyle(11.sp, FontWeight.Medium)
+                latinStyle(13.sp, FontWeight.Medium)
             },
             color = if (selected) tokens.suggestionChipSelectedText else tokens.functionKeyLabel,
             maxLines = 1,
@@ -257,7 +257,7 @@ private fun OneHandedChip(
     }
     Box(
         modifier = modifier
-            .height(34.dp)
+            .height(44.dp)
             .clip(RoundedCornerShape(tokens.functionCornerRadius))
             .background(if (selected) tokens.suggestionChipSelected else tokens.functionKeyBackground)
             .clickable { sink.onOneHandedChanged(side) },
@@ -265,7 +265,7 @@ private fun OneHandedChip(
     ) {
         Text(
             text = label,
-            style = latinStyle(11.sp, FontWeight.Medium),
+            style = latinStyle(13.sp, FontWeight.Medium),
             color = if (selected) tokens.suggestionChipSelectedText else tokens.functionKeyLabel,
             maxLines = 1,
         )
@@ -282,7 +282,7 @@ private fun ToggleChip(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(34.dp)
+            .height(44.dp)
             .clip(RoundedCornerShape(tokens.functionCornerRadius))
             .background(if (checked) tokens.suggestionChipSelected else tokens.functionKeyBackground)
             .clickable(onClick = onClick)
@@ -291,14 +291,14 @@ private fun ToggleChip(
     ) {
         Text(
             text = label,
-            style = latinStyle(11.sp, FontWeight.Medium),
+            style = latinStyle(13.sp, FontWeight.Medium),
             color = if (checked) tokens.suggestionChipSelectedText else tokens.functionKeyLabel,
             modifier = Modifier.weight(1f),
             maxLines = 1,
         )
         Text(
             text = stringResource(if (checked) R.string.common_on else R.string.common_off),
-            style = latinStyle(10.sp, FontWeight.Medium),
+            style = latinStyle(14.sp, FontWeight.Medium),
             color = if (checked) tokens.suggestionChipSelectedText else tokens.iconTint,
             maxLines = 1,
         )
@@ -323,9 +323,9 @@ private fun LabeledSlider(
     ) {
         Text(
             text = title,
-            style = latinStyle(10.sp, FontWeight.Medium),
+            style = latinStyle(14.sp, FontWeight.Medium),
             color = tokens.functionKeyLabel,
-            modifier = Modifier.width(84.dp),
+            modifier = Modifier.width(100.dp),
             maxLines = 1,
         )
         Slider(
@@ -338,11 +338,11 @@ private fun LabeledSlider(
             valueRange = valueRange,
             modifier = Modifier
                 .weight(1f)
-                .height(28.dp),
+                .height(40.dp),
         )
         Text(
             text = "${(current.floatValue * 100).toInt()}%",
-            style = latinStyle(10.sp, FontWeight.Medium),
+            style = latinStyle(14.sp, FontWeight.Medium),
             color = tokens.iconTintActive,
             maxLines = 1,
         )
@@ -357,7 +357,7 @@ private fun PanelAction(
 ) {
     Box(
         modifier = Modifier
-            .height(tokens.toolbarHeight - 8.dp)
+            .height(tokens.toolbarHeight - 4.dp)
             .clip(RoundedCornerShape(tokens.functionCornerRadius))
             .background(tokens.functionKeyBackground)
             .clickable(onClick = onClick)
@@ -366,7 +366,7 @@ private fun PanelAction(
     ) {
         Text(
             text = label,
-            style = latinStyle(11.sp, FontWeight.Medium),
+            style = latinStyle(13.sp, FontWeight.Medium),
             color = tokens.functionKeyLabel,
             maxLines = 1,
         )

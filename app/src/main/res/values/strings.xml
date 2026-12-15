@@ -52,7 +52,7 @@
     <string name="candidate_prediction_hint">Prediction</string>
     <string name="candidate_empty">Keep typing…</string>
 
-    <string name="secure_field_notice">Secure field — suggestions and learning are off</string>
+    <string name="secure_field_notice">Private field. Learning is off.</string>
     <string name="clipboard_secure_notice">Clipboard history is unavailable in secure fields</string>
     <string name="clipboard_empty">Nothing copied yet. Copy text in any app and it will appear here.</string>
     <string name="clipboard_clear_all">Clear all</string>
@@ -88,11 +88,11 @@
     <string name="settings_title">Nepali Keyboard</string>
     <string name="settings_subtitle">Offline, private, on-device typing for Nepali and English</string>
 
-    <string name="nav_setup">Setup</string>
+    <string name="nav_setup">Keyboard setup</string>
     <string name="nav_typing">Typing</string>
     <string name="nav_layout">Layout</string>
     <string name="nav_theme">Theme</string>
-    <string name="nav_feedback">Feedback</string>
+    <string name="nav_feedback">Sound and vibration</string>
     <string name="nav_dictionary">Dictionary</string>
     <string name="nav_privacy">Privacy</string>
 
@@ -106,12 +106,12 @@
     <string name="onboarding_welcome_title">Type Nepali, the way you speak it</string>
     <string name="onboarding_welcome_body">Romanized Nepali converts namaste into नमस्ते as you type, with an on-device dictionary. No internet permission, no account, no telemetry — everything runs on this phone.</string>
 
-    <string name="onboarding_enable_title">Enable the keyboard</string>
-    <string name="onboarding_enable_body">Android requires you to enable every keyboard manually. Open the language &amp; input settings and turn on Nepali Keyboard.</string>
+    <string name="onboarding_enable_title">Turn on Nepali Keyboard</string>
+    <string name="onboarding_enable_body">In Android settings, turn on Nepali Keyboard. Then come back here to select it.</string>
     <string name="onboarding_enable_action">Open keyboard settings</string>
 
-    <string name="onboarding_select_title">Choose your input method</string>
-    <string name="onboarding_select_body">Now pick Nepali Keyboard as the active input method. You can switch any time from the keyboard toolbar.</string>
+    <string name="onboarding_select_title">Switch to Nepali Keyboard</string>
+    <string name="onboarding_select_body">Choose Nepali Keyboard from the list. You can switch back at any time.</string>
     <string name="onboarding_select_action">Choose keyboard</string>
 
     <string name="onboarding_done_title">You are ready</string>
@@ -123,9 +123,9 @@
     <string name="status_not_selected">Enabled, but another keyboard is active</string>
 
     <!-- Typing sandbox -->
-    <string name="sandbox_title">Typing sandbox</string>
-    <string name="sandbox_body">A throwaway field wired to the real transliteration engine and dictionary. Nothing you type here is stored, learned or logged.</string>
-    <string name="sandbox_hint">Type here… try: namaste, dhanyabad, kshya, nepal</string>
+    <string name="sandbox_title">Typing practice</string>
+    <string name="sandbox_body">Try typing in Roman letters. Practice text disappears when you leave and does not train the keyboard.</string>
+    <string name="sandbox_hint">Try namaste or dhanyabad</string>
     <string name="sandbox_clear">Clear</string>
     <string name="sandbox_literal">Literal Devanagari</string>
     <string name="sandbox_candidates">Dictionary candidates</string>
@@ -134,7 +134,7 @@
 
     <!-- Layout section -->
     <string name="setting_keyboard_height">Keyboard height</string>
-    <string name="setting_keyboard_height_desc">Scales the keyboard between 70 and 130 percent of the default height.</string>
+    <string name="setting_keyboard_height_desc">Adjust the height of the keys to fit your hands.</string>
     <string name="setting_default_layout">Default layout</string>
     <string name="setting_default_layout_desc">Which script the keyboard opens with in a normal text field.</string>
     <string name="setting_number_row">Number row</string>
@@ -150,13 +150,13 @@
     <string name="setting_devanagari_numerals">Devanagari numerals</string>
     <string name="setting_devanagari_numerals_desc">Type ० १ २ … instead of 0 1 2 in Nepali layouts.</string>
     <string name="setting_show_toolbar">Toolbar row</string>
-    <string name="setting_show_toolbar_desc">Show the layout, emoji, clipboard and settings buttons.</string>
+    <string name="setting_show_toolbar_desc">Access emoji, writing tools, clipboard and settings above the keys.</string>
 
     <!-- Gestures section -->
-    <string name="setting_cursor_drag">Drag spacebar to move the cursor</string>
-    <string name="setting_cursor_drag_desc">Glide a thumb across the spacebar to reposition the caret.</string>
-    <string name="setting_swipe_delete">Swipe delete for whole words</string>
-    <string name="setting_swipe_delete_desc">Swipe left from the delete key to erase a word at a time.</string>
+    <string name="setting_cursor_drag">Move the cursor</string>
+    <string name="setting_cursor_drag_desc">Slide left or right on the spacebar.</string>
+    <string name="setting_swipe_delete">Delete whole words</string>
+    <string name="setting_swipe_delete_desc">Swipe left from the delete key.</string>
     <string name="setting_cursor_sensitivity">Cursor glide speed</string>
     <string name="setting_long_press_symbols">Long-press for symbols</string>
     <string name="setting_long_press_symbols_desc">Hold a key to reach the accents, digits and secondary characters it carries.</string>
@@ -164,15 +164,15 @@
     <!-- Theme section -->
     <string name="setting_theme_mode">Appearance</string>
     <string name="setting_theme_mode_desc">Follow the system, force a light or dark keyboard, or go true black.</string>
-    <string name="setting_dynamic_color">Material You dynamic color</string>
-    <string name="setting_dynamic_color_desc">Sample accents from your wallpaper (Android 12 and newer).</string>
-    <string name="setting_palette">Fallback palette</string>
+    <string name="setting_dynamic_color">Use wallpaper colors</string>
+    <string name="setting_dynamic_color_desc">Choosing a palette below turns this off.</string>
+    <string name="setting_palette">Colors</string>
     <string name="setting_palette_desc">Used when dynamic color is unavailable or switched off.</string>
-    <string name="setting_key_rounding">Key corner radius</string>
-    <string name="theme_system">System default</string>
+    <string name="setting_key_rounding">Corner roundness</string>
+    <string name="theme_system">System</string>
     <string name="theme_light">Light</string>
     <string name="theme_dark">Dark</string>
-    <string name="theme_amoled">AMOLED black</string>
+    <string name="theme_amoled">Black</string>
     <string name="palette_himalaya">Himalaya</string>
     <string name="palette_rhododendron">Rhododendron</string>
     <string name="palette_mustard">Mustard field</string>
@@ -192,28 +192,28 @@
 
     <!-- Dictionary -->
     <string name="dictionary_title">Personal dictionary</string>
-    <string name="dictionary_body">Words you use are learned on-device and ranked above the bundled dictionary. Sensitive fields never contribute.</string>
+    <string name="dictionary_body">Add names and words you use often. Include a Roman spelling to suggest the word as you type.</string>
     <string name="dictionary_add">Add word</string>
     <string name="dictionary_word_hint">Word in Devanagari</string>
     <string name="dictionary_roman_hint">Romanized spelling (optional)</string>
     <string name="dictionary_remove">Remove</string>
     <string name="dictionary_empty">No personal words yet.</string>
     <string name="dictionary_learned_header">Learned words (%1$d)</string>
-    <string name="dictionary_clear_learning">Forget everything learned</string>
+    <string name="dictionary_clear_learning">Forget all words</string>
     <string name="dictionary_clear_learning_done">Learning data cleared</string>
 
     <!-- Privacy -->
-    <string name="privacy_title">Privacy, by construction</string>
-    <string name="privacy_no_internet">The app declares no permissions at all — no INTERNET, no network state, no telemetry SDK.</string>
-    <string name="privacy_on_device">Transliteration, dictionary lookup, bigram ranking and learning all run in process on Dispatchers.Default.</string>
-    <string name="privacy_no_retention">Nothing is uploaded, nothing leaves the device, and the built-in sandbox keeps no history.</string>
-    <string name="privacy_secure_fields">Password, PIN and other sensitive fields bypass suggestions, learning and clipboard capture entirely.</string>
+    <string name="privacy_title">Your data</string>
+    <string name="privacy_no_internet">The keyboard has no internet permission. Suggestions and writing tools run on your phone.</string>
+    <string name="privacy_on_device">Stored on this device</string>
+    <string name="privacy_no_retention">Saved words, learned spellings, clipboard history and recent emoji stay here. Practice text is discarded when you leave.</string>
+    <string name="privacy_secure_fields">Suggestions, learning and clipboard capture are off in password and other sensitive fields.</string>
     <string name="privacy_reset_title">Reset</string>
-    <string name="privacy_reset_body">Restore every setting to its default value and delete learned words, clipboard history and emoji recents.</string>
-    <string name="privacy_reset_action">Erase all local data</string>
-    <string name="privacy_reset_done">All local data erased</string>
+    <string name="privacy_reset_body">Restore default settings and delete saved and learned words, clipboard history and recent emoji. This cannot be undone.</string>
+    <string name="privacy_reset_action">Reset keyboard</string>
+    <string name="privacy_reset_done">Keyboard reset</string>
     <string name="about_version">Version %1$s</string>
-    <string name="about_build">Release build %1$s</string>
+    <string name="about_build">Build type · %1$s</string>
 
     <string name="common_on">On</string>
     <string name="common_off">Off</string>
@@ -222,7 +222,69 @@
     <string name="common_close">Close</string>
     <string name="common_default">Default</string>
     <string name="setting_join_padayog">Join postpositions (padayog)</string>
-    <string name="setting_join_padayog_desc">Type “ram ko” and get रामको - को, मा, ले, बाट, लाई … attach to the word before them</string>
+    <string name="setting_join_padayog_desc">Join words in Nepali, like “ram ko” becoming रामको.</string>
     <string name="tinylm_ready">TinyLM ready \u00B7 on-device \u00B7 offline</string>
     <string name="tinylm_loading">TinyLM warming up\u2026</string>
+
+    <string name="nav_home">Home</string>
+    <string name="nav_style">Style</string>
+    <string name="nav_words">Words</string>
+    <string name="nav_settings">Settings</string>
+    <string name="nav_about">About</string>
+    <string name="nav_diagnostics">Diagnostics</string>
+    <string name="keyboard_group">Keyboard</string>
+    <string name="layout_summary">Language, key rows, height and one-handed mode</string>
+    <string name="typing_summary">Suggestions, gestures and clipboard history</string>
+    <string name="feedback_summary">Adjust the feel and sound of each tap</string>
+    <string name="privacy_summary">Local storage, sensitive fields and reset</string>
+    <string name="diagnostics_summary">Typing speed, dictionary and crash log</string>
+    <string name="about_summary">App details</string>
+    <string name="app_id">Application ID</string>
+    <string name="namaste">नमस्ते</string>
+    <string name="mark_latin">A</string>
+    <string name="mark_nepali">क</string>
+    <string name="keyboard_active">Nepali Keyboard is active</string>
+    <string name="home_hint">In Roman mode, type namaste and press space to write नमस्ते.</string>
+    <string name="try_keyboard">Try your keyboard</string>
+    <string name="try_example">mero naam…</string>
+    <string name="practice_summary">Try the keys without saving words, even before setup.</string>
+    <string name="home_privacy">Works offline</string>
+    <string name="home_privacy_detail">Your typing stays on this device.</string>
+    <string name="choose_input">Switch keyboards</string>
+    <string name="engine_title">Typing engine</string>
+    <string name="engine_model">TinyLM</string>
+    <string name="engine_waiting">Loading…</string>
+    <string name="engine_ensemble">Ensemble</string>
+    <string name="engine_pro">v6 Pro</string>
+    <string name="engine_count">%1$d built in · %2$d learned</string>
+    <string name="engine_speed">Suggestion latency</string>
+    <string name="engine_no_keys">Type a few words, then refresh to see the timing.</string>
+    <string name="refresh">Refresh</string>
+    <string name="crash_log">Crash log</string>
+    <string name="crash_empty">No crashes recorded.</string>
+    <string name="crash_copy">Copy log</string>
+    <string name="crash_share">Share log</string>
+    <string name="crash_clear">Clear log</string>
+    <string name="key_shape">Key shape</string>
+    <string name="key_preview">Keyboard preview</string>
+    <string name="practice_details">%1$s · %2$d suggestions</string>
+    <string name="clipboard_off">Clipboard history is off. Turn it on in Settings under Typing.</string>
+    <string name="clipboard_unpin">Unpin item</string>
+    <string name="recent_empty">Your recent emoji will appear here.</string>
+    <string name="show_candidates">Show suggestions</string>
+    <string name="show_tools">Show keyboard tools</string>
+    <string name="one_handed_width">Key area width</string>
+    <string name="roman_short">Roman</string>
+    <string name="write_fix_ne">शुद्ध</string>
+    <string name="write_formal_ne">आदरार्थी</string>
+    <string name="write_summary_ne">सारांश</string>
+    <string name="saved_words">Saved words (%1$d)</string>
+    <string name="word_hits">%1$s  ×%2$d</string>
+    <string name="remove_word">Remove %1$s</string>
+    <string name="forget_explanation">This deletes your saved words and everything the keyboard has learned. You cannot undo this.</string>
+    <string name="test_feedback">Try a keypress</string>
+    <string name="keyboard_size">Size</string>
+    <string name="typing_help">Typing assistance</string>
+    <string name="clipboard_description">Keep recently copied text on this device for quick pasting.</string>
+    <string name="secure_title">Sensitive fields</string>
 </resources>

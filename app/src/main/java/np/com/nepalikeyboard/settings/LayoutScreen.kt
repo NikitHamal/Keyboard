@@ -1,14 +1,8 @@
 package np.com.nepalikeyboard.settings
 
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import np.com.nepalikeyboard.R
 import np.com.nepalikeyboard.data.LayoutPreference
 import np.com.nepalikeyboard.data.OneHandedSide
@@ -27,12 +21,7 @@ fun LayoutScreen(
     writer: SettingsWriter,
     modifier: Modifier = Modifier,
 ) {
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 4.dp),
-    ) {
+    SettingsList(modifier) {
         SettingsSection(stringResource(R.string.setting_default_layout)) {
             SettingChoiceRow(
                 options = LayoutPreference.entries.toList(),
@@ -40,17 +29,6 @@ fun LayoutScreen(
                 labelOf = { preference -> stringResource(preferenceLabel(preference)) },
                 onSelect = { preference -> writer.write { it.setDefaultLayout(preference) } },
                 devanagari = { preference -> preference == LayoutPreference.NATIVE },
-            )
-            SettingInfoRow(
-                title = stringResource(R.string.setting_default_layout),
-                value = stringResource(
-                    when (snapshot.defaultLayout) {
-                        LayoutPreference.ROMAN -> R.string.language_roman
-                        LayoutPreference.NATIVE -> R.string.language_nepali
-                        LayoutPreference.ENGLISH -> R.string.language_english
-                    },
-                ),
-                description = stringResource(R.string.setting_default_layout_desc),
             )
         }
 
@@ -75,7 +53,7 @@ fun LayoutScreen(
             )
         }
 
-        SettingsSection(stringResource(R.string.setting_keyboard_height)) {
+        SettingsSection(stringResource(R.string.keyboard_size)) {
             KeyboardHeightSlider(
                 title = stringResource(R.string.setting_keyboard_height),
                 description = stringResource(R.string.setting_keyboard_height_desc),
@@ -99,7 +77,7 @@ fun LayoutScreen(
                 },
                 onSelect = { side -> writer.write { it.setOneHanded(side) } },
             )
-            OneHandedWidthSlider(
+            if (snapshot.oneHanded != OneHandedSide.OFF) OneHandedWidthSlider(
                 title = stringResource(R.string.setting_one_handed),
                 description = stringResource(R.string.setting_one_handed_desc),
                 fraction = snapshot.oneHandedWidthFraction,
@@ -107,6 +85,12 @@ fun LayoutScreen(
             )
         }
 
+    }
+}
+
+@Composable
+internal fun TypingPreferences(snapshot: SettingsSnapshot, writer: SettingsWriter) {
+    SettingsList {
         SettingsSection(stringResource(R.string.setting_show_gestures_header)) {
             SettingSwitchRow(
                 title = stringResource(R.string.setting_cursor_drag),
@@ -126,14 +110,14 @@ fun LayoutScreen(
                 checked = snapshot.longPressSymbols,
                 onCheckedChange = { value -> writer.write { it.setLongPressSymbols(value) } },
             )
-            CursorSensitivitySlider(
+            if (snapshot.cursorDragEnabled) CursorSensitivitySlider(
                 title = stringResource(R.string.setting_cursor_sensitivity),
                 speed = snapshot.cursorGlideSpeed,
                 onCommit = { value -> writer.write { it.setCursorGlideSpeed(value) } },
             )
         }
 
-        SettingsSection(stringResource(R.string.setting_suggestions)) {
+        SettingsSection(stringResource(R.string.typing_help)) {
             SettingSwitchRow(
                 title = stringResource(R.string.setting_suggestions),
                 description = stringResource(R.string.setting_suggestions_desc),
@@ -160,7 +144,7 @@ fun LayoutScreen(
             )
             SettingSwitchRow(
                 title = stringResource(R.string.clipboard_header),
-                description = stringResource(R.string.clipboard_secure_notice),
+                description = stringResource(R.string.clipboard_description),
                 checked = snapshot.clipboardEnabled,
                 onCheckedChange = { value -> writer.write { it.setClipboardEnabled(value) } },
             )
@@ -168,7 +152,7 @@ fun LayoutScreen(
     }
 }
 
-private fun preferenceLabel(preference: LayoutPreference): Int = when (preference) {
+internal fun preferenceLabel(preference: LayoutPreference): Int = when (preference) {
     LayoutPreference.ROMAN -> R.string.language_roman
     LayoutPreference.NATIVE -> R.string.language_nepali
     LayoutPreference.ENGLISH -> R.string.language_english

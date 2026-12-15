@@ -1,213 +1,120 @@
 package np.com.nepalikeyboard.settings
 
+import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import np.com.nepalikeyboard.R
-import np.com.nepalikeyboard.data.PaletteId
-import np.com.nepalikeyboard.data.SettingsSnapshot
-import np.com.nepalikeyboard.data.ThemeMode
-import np.com.nepalikeyboard.ui.theme.LocalKeyboardTokens
-import np.com.nepalikeyboard.ui.theme.devanagariStyle
-import np.com.nepalikeyboard.ui.theme.latinStyle
-import np.com.nepalikeyboard.ui.theme.paletteAnchors
-import np.com.nepalikeyboard.ui.theme.schemeFrom
+import np.com.nepalikeyboard.data.*
+import np.com.nepalikeyboard.keyboard.*
+import np.com.nepalikeyboard.ui.theme.*
 
-/**
- * Theme customisation: Material You, the four curated fallback palettes, and the
- * one non-colour knob (key rounding).
- *
- * The palette swatches are generated from the very same derivation the keyboard
- * uses ([schemeFrom]), so what the swatch shows is exactly what the keys will
- * look like - no hand-maintained colour list that can drift.
- */
 @Composable
-fun ThemeScreen(
-    snapshot: SettingsSnapshot,
-    writer: SettingsWriter,
-    modifier: Modifier = Modifier,
-) {
-    val tokens = LocalKeyboardTokens.current
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 4.dp),
-    ) {
+fun ThemeScreen(snapshot: SettingsSnapshot, writer: SettingsWriter, modifier: Modifier = Modifier) {
+    val dynamic = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val dark = if (snapshot.themeMode == ThemeMode.SYSTEM) isSystemInDarkTheme() else snapshot.isDark
+    SettingsList(modifier) {
+        Spacer(Modifier.height(8.dp))
+        KeyPreview(snapshot)
         SettingsSection(stringResource(R.string.setting_theme_mode)) {
             SettingChoiceRow(
-                options = ThemeMode.entries.toList(),
-                selected = snapshot.themeMode,
-                labelOf = { mode ->
-                    stringResource(
-                        when (mode) {
-                            ThemeMode.SYSTEM -> R.string.theme_system
-                            ThemeMode.LIGHT -> R.string.theme_light
-                            ThemeMode.DARK -> R.string.theme_dark
-                            ThemeMode.AMOLED -> R.string.theme_amoled
-                        },
-                    )
-                },
+                options = ThemeMode.entries, selected = snapshot.themeMode,
+                labelOf = { mode -> stringResource(when (mode) {
+                    ThemeMode.SYSTEM -> R.string.theme_system
+                    ThemeMode.LIGHT -> R.string.theme_light
+                    ThemeMode.DARK -> R.string.theme_dark
+                    ThemeMode.AMOLED -> R.string.theme_amoled
+                }) },
                 onSelect = { mode -> writer.write { it.setThemeMode(mode) } },
             )
         }
-
-        SettingsSection(stringResource(R.string.setting_dynamic_color)) {
-            SettingSwitchRow(
-                title = stringResource(R.string.setting_dynamic_color),
-                description = stringResource(R.string.setting_dynamic_color_desc),
-                checked = snapshot.dynamicColor,
-                onCheckedChange = { value -> writer.write { it.setDynamicColor(value) } },
-            )
-        }
-
         SettingsSection(stringResource(R.string.setting_palette)) {
-            SettingInfoRow(
-                title = stringResource(R.string.setting_palette),
-                value = "",
-                description = stringResource(R.string.setting_palette_desc),
+            if (dynamic) SettingSwitchRow(
+                stringResource(R.string.setting_dynamic_color), stringResource(R.string.setting_dynamic_color_desc),
+                snapshot.dynamicColor, { value -> writer.write { it.setDynamicColor(value) } },
             )
-            for (pair in PaletteId.entries.chunked(2)) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    for (palette in pair) {
-                        PaletteSwatch(
-                            palette = palette,
-                            selected = !snapshot.dynamicColor && snapshot.palette == palette,
-                            dark = snapshot.isDark,
-                            onClick = { writer.write { it.setPalette(palette) } },
-                            modifier = Modifier.weight(1f),
-                        )
+            BoxWithConstraints(Modifier.fillMaxWidth().selectableGroup()) {
+                val columns = if (maxWidth < 320.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.25f) 1 else 2
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    for (pair in PaletteId.entries.chunked(columns)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            for (id in pair) PaletteSwatch(id, (!dynamic || !snapshot.dynamicColor) && snapshot.palette == id,
+                                dark, { writer.write { it.setPalette(id) } }, Modifier.weight(1f))
+                        }
                     }
                 }
             }
         }
-
-        SettingsSection(stringResource(R.string.setting_key_rounding)) {
-            KeyRoundnessSlider(
-                title = stringResource(R.string.setting_key_rounding),
-                scale = snapshot.keyRoundnessScale,
-                onCommit = { value -> writer.write { it.setKeyRoundnessScale(value) } },
-            )
-        }
-
-        SettingsSection(stringResource(R.string.nav_theme)) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(tokens.functionCornerRadius))
-                    .background(tokens.keyboardBackground)
-                    .padding(8.dp),
-            ) {
-                Column {
-                    Text(
-                        text = SAMPLE_LABEL,
-                        style = devanagariStyle(16.sp, FontWeight.Normal),
-                        color = tokens.keyLabel,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        PreviewKey(background = tokens.keyBackground, label = "A", color = tokens.keyLabel)
-                        PreviewKey(
-                            background = tokens.functionKeyBackground,
-                            label = "123",
-                            color = tokens.functionKeyLabel,
-                        )
-                        PreviewKey(
-                            background = tokens.accentKeyBackground,
-                            label = "space",
-                            color = tokens.accentKeyLabel,
-                        )
-                    }
-                }
-            }
+        SettingsSection(stringResource(R.string.key_shape)) {
+            KeyRoundnessSlider(title = stringResource(R.string.setting_key_rounding), scale = snapshot.keyRoundnessScale,
+                onCommit = { value -> writer.write { it.setKeyRoundnessScale(value) } })
         }
     }
 }
 
 @Composable
-private fun PreviewKey(background: Color, label: String, color: Color) {
+private fun KeyPreview(snapshot: SettingsSnapshot) {
     val tokens = LocalKeyboardTokens.current
-    Box(
-        modifier = Modifier
-            .height(30.dp)
-            .clip(RoundedCornerShape(tokens.keyCornerRadius))
-            .background(background)
-            .padding(horizontal = 12.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(text = label, style = latinStyle(12.sp, FontWeight.Medium), color = color)
+    val id = when (snapshot.defaultLayout) {
+        LayoutPreference.ROMAN -> LayoutId.ROMAN
+        LayoutPreference.NATIVE -> LayoutId.DEVANAGARI
+        LayoutPreference.ENGLISH -> LayoutId.ENGLISH
+    }
+    val layout = remember(id, snapshot.numberRow, snapshot.devanagariNumerals) {
+        LayoutCatalog.resolve(id, numberRow = snapshot.numberRow, devanagariNumerals = snapshot.devanagariNumerals)
+    }
+    val description = stringResource(R.string.key_preview)
+    val script = stringResource(preferenceLabel(snapshot.defaultLayout))
+    val enter = stringResource(R.string.action_default)
+    Column(Modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = description }
+        .clip(RoundedCornerShape(24.dp)).background(tokens.keyboardBackground).padding(8.dp)) {
+        for (row in layout.rows) {
+            Row(Modifier.fillMaxWidth().height(36.dp)) {
+                if (row.indentLeft > 0f) Spacer(Modifier.weight(row.indentLeft))
+                for (key in row.keys) {
+                    Box(Modifier.weight(key.weight)) {
+                        KeyCap(key, false, false, tokens, 14.sp, 10.sp, enter, script)
+                    }
+                }
+                if (row.indentRight > 0f) Spacer(Modifier.weight(row.indentRight))
+            }
+        }
     }
 }
 
 @Composable
-private fun PaletteSwatch(
-    palette: PaletteId,
-    selected: Boolean,
-    dark: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
+private fun PaletteSwatch(palette: PaletteId, selected: Boolean, dark: Boolean, onClick: () -> Unit, modifier: Modifier) {
     val scheme = remember(palette, dark) { schemeFrom(paletteAnchors(palette), dark) }
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(6.dp)
     Row(
-        modifier = modifier
-            .clip(shape)
-            .background(scheme.surfaceContainerHigh)
-            .border(if (selected) 2.dp else 0.dp, if (selected) scheme.primary else Color.Transparent, shape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        modifier.heightIn(min = 76.dp).clip(shape).background(scheme.surfaceContainer)
+            .then(if (selected) Modifier.border(2.dp, scheme.primary, shape) else Modifier)
+            .selectable(selected, role = Role.RadioButton, onClick = onClick).padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(30.dp)
-                .clip(CircleShape)
-                .background(scheme.primary),
-        )
-        Box(
-            modifier = Modifier
-                .padding(start = 4.dp)
-                .size(22.dp)
-                .clip(CircleShape)
-                .background(scheme.tertiaryContainer),
-        )
-        Text(
-            text = paletteLabel(palette),
-            style = latinStyle(12.5.sp, FontWeight.Medium),
-            color = scheme.onSurface,
-            modifier = Modifier.padding(start = 10.dp),
-            maxLines = 2,
-        )
+        Box(Modifier.size(36.dp).clip(CircleShape).background(scheme.primary), contentAlignment = Alignment.Center) {
+            if (selected) Icon(Icons.Rounded.Check, null, tint = scheme.onPrimary)
+            else Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(14.dp).background(scheme.tertiaryContainer))
+        }
+        Text(paletteLabel(palette), style = MaterialTheme.typography.labelLarge, color = scheme.onSurface)
     }
 }
 
@@ -220,5 +127,3 @@ private fun paletteLabel(palette: PaletteId): String = stringResource(
         PaletteId.INDIGO -> R.string.palette_indigo
     },
 )
-
-private const val SAMPLE_LABEL = "\u0928\u092e\u0938\u094d\u0924\u0947"

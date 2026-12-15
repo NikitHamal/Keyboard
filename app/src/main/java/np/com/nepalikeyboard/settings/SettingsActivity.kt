@@ -3,558 +3,302 @@ package np.com.nepalikeyboard.settings
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Book
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Home
-import androidx.compose.material.icons.rounded.Keyboard
-import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextField
-import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Outline
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import np.com.nepalikeyboard.R
 import np.com.nepalikeyboard.data.SettingsSnapshot
 import np.com.nepalikeyboard.ime.ImeRuntime
-import np.com.nepalikeyboard.ui.theme.ExpressiveMotion
-import np.com.nepalikeyboard.ui.theme.NepaliKeyboardTheme
-import np.com.nepalikeyboard.ui.theme.devanagariStyle
-import np.com.nepalikeyboard.ui.theme.displayStyle
-import np.com.nepalikeyboard.ui.theme.latinStyle
+import np.com.nepalikeyboard.ui.theme.*
 import np.com.nepalikeyboard.util.CrashLog
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.min
-import kotlin.math.sin
+import np.com.nepalikeyboard.util.TlmStats
 
-private enum class Tab(val label: String, val icon: ImageVector) {
-    HOME("Home", Icons.Rounded.Home),
-    TYPING("Typing", Icons.Rounded.Keyboard),
-    LOOK("Look", Icons.Rounded.Palette),
-    WORDS("Words", Icons.Rounded.Book),
-    MORE("More", Icons.Rounded.MoreHoriz),
+private enum class Tab(val label: Int, val icon: ImageVector) {
+    HOME(R.string.nav_home, Icons.Rounded.Home),
+    STYLE(R.string.nav_style, Icons.Rounded.Palette),
+    WORDS(R.string.nav_words, Icons.Rounded.Book),
+    SETTINGS(R.string.nav_settings, Icons.Rounded.Settings),
 }
 
-/**
- * The settings app: one Activity, one Compose tree, Material 3 Expressive styling.
- *
- * The Home tab is the setup guide *and* the dashboard. It reads the platform's input-method state through
- * [rememberImeStatus] (lifecycle-resume + ContentObserver + slow poll) so the steps flip to "done" the moment the
- * user comes back from the system keyboard screens.
- */
-class SettingsActivity : ComponentActivity() {
+private enum class Detail(val label: Int) {
+    PRACTICE(R.string.sandbox_title), LAYOUT(R.string.nav_layout), TYPING(R.string.nav_typing),
+    FEEDBACK(R.string.nav_feedback), PRIVACY(R.string.nav_privacy), ABOUT(R.string.nav_about),
+    DIAGNOSTICS(R.string.nav_diagnostics),
+}
 
+class SettingsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val runtime = ImeRuntime.get(applicationContext)
+        runtime.ensureLexicon()
+        runtime.ensureTlm()
         setContent {
             val snapshot by runtime.settings.snapshotState.collectAsStateWithLifecycle()
-            NepaliKeyboardTheme(snapshot = snapshot) {
-                SettingsShell(snapshot = snapshot)
-            }
+            NepaliKeyboardTheme(snapshot) { SettingsShell(snapshot) }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SettingsShell(snapshot: SettingsSnapshot) {
     val writer = rememberSettingsWriter()
-    val scheme = MaterialTheme.colorScheme
-    var selected by rememberSaveable { mutableIntStateOf(0) }
-    val tabs = remember { Tab.entries.toList() }
-    val current = tabs[selected.coerceIn(0, tabs.lastIndex)]
-
-    Scaffold(
-        containerColor = scheme.surface,
-        bottomBar = {
-            NavigationBar(containerColor = scheme.surfaceContainer) {
-                for ((index, tab) in tabs.withIndex()) {
-                    NavigationBarItem(
-                        selected = index == selected,
-                        onClick = { selected = index },
-                        icon = { Icon(tab.icon, contentDescription = tab.label) },
-                        label = { Text(tab.label, style = latinStyle(12.sp, FontWeight.Medium)) },
-                    )
-                }
-            }
-        },
-    ) { padding ->
-        AnimatedContent(
-            targetState = current,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-            transitionSpec = {
-                (fadeIn(tween(220)) + scaleIn(initialScale = 0.96f, animationSpec = ExpressiveMotion.springy()))
-                    .togetherWith(fadeOut(tween(90)) + scaleOut(targetScale = 0.98f, animationSpec = tween(90)))
-            },
-            label = "tab",
-        ) { tab ->
-            when (tab) {
-                Tab.HOME -> HomeScreen(writer = writer)
-                Tab.TYPING -> Page("Typing", "Suggestions, behaviour and gestures") { TypingScreen() }
-                Tab.LOOK -> LookScreen(snapshot, writer)
-                Tab.WORDS -> Page("Words", "Your personal dictionary and learning") { DictionaryScreen(writer = writer) }
-                Tab.MORE -> MoreScreen(snapshot, writer)
-            }
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// Shared page chrome
-// ---------------------------------------------------------------------------------------------------------------
-
-@Composable
-private fun Page(title: String, subtitle: String, content: @Composable () -> Unit) {
-    Column(modifier = Modifier.fillMaxSize()) {
-        ScreenHeader(title, subtitle)
-        Box(modifier = Modifier.weight(1f)) { content() }
-    }
-}
-
-@Composable
-private fun ScreenHeader(title: String, subtitle: String) {
-    val scheme = MaterialTheme.colorScheme
-    Column(modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 22.dp, bottom = 10.dp)) {
-        Text(text = title, style = displayStyle(36.sp, FontWeight.Medium), color = scheme.onSurface)
-        Text(text = subtitle, style = latinStyle(14.sp), color = scheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
-    }
-}
-
-@Composable
-private fun PillTabs(labels: List<String>, selected: Int, onSelect: (Int) -> Unit) {
-    val scheme = MaterialTheme.colorScheme
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 18.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        for ((index, label) in labels.withIndex()) {
-            val on = index == selected
-            val bg by animateColorAsState(if (on) scheme.secondaryContainer else scheme.surfaceContainerHigh, tween(180), label = "pillBg")
-            val fg by animateColorAsState(if (on) scheme.onSecondaryContainer else scheme.onSurfaceVariant, tween(180), label = "pillFg")
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(bg)
-                    .clickable { onSelect(index) }
-                    .padding(horizontal = 18.dp, vertical = 10.dp),
-            ) {
-                Text(text = label, style = latinStyle(13.5.sp, FontWeight.SemiBold), color = fg, maxLines = 1)
-            }
-        }
-    }
-}
-
-@Composable
-private fun LookScreen(snapshot: SettingsSnapshot, writer: SettingsWriter) {
-    var sub by rememberSaveable { mutableIntStateOf(0) }
-    Page("Look", "Colours, shapes and layout") {
-        Column(modifier = Modifier.fillMaxSize()) {
-            PillTabs(listOf("Theme", "Layout"), sub) { sub = it }
-            Box(modifier = Modifier.weight(1f)) {
-                if (sub == 0) ThemeScreen(snapshot = snapshot, writer = writer) else LayoutScreen(snapshot = snapshot, writer = writer)
-            }
-        }
-    }
-}
-
-@Composable
-private fun MoreScreen(snapshot: SettingsSnapshot, writer: SettingsWriter) {
-    var sub by rememberSaveable { mutableIntStateOf(0) }
-    Page("More", "Feedback, privacy and diagnostics") {
-        Column(modifier = Modifier.fillMaxSize()) {
-            PillTabs(listOf("Feedback", "Privacy", "About", "Diagnostics"), sub) { sub = it }
-            Box(modifier = Modifier.weight(1f)) {
-                when (sub) {
-                    0 -> FeedbackScreen(snapshot = snapshot, writer = writer)
-                    1 -> PrivacyScreen(writer = writer)
-                    2 -> Column(modifier = Modifier.verticalScroll(rememberScrollState())) { AboutScreen() }
-                    else -> DiagnosticsScreen()
-                }
-            }
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// Home: guided setup + live engine dashboard
-// ---------------------------------------------------------------------------------------------------------------
-
-/** A softly lobed circle - the "cookie" shape from the Material 3 Expressive shape library. */
-private class CookieShape(private val lobes: Int = 9, private val depth: Float = 0.07f) : Shape {
-    override fun createOutline(size: androidx.compose.ui.geometry.Size, layoutDirection: LayoutDirection, density: Density): Outline {
-        val path = Path()
-        val cx = size.width / 2f
-        val cy = size.height / 2f
-        val r = min(size.width, size.height) / 2f / (1f + depth)
-        val steps = 160
-        for (i in 0..steps) {
-            val t = i.toFloat() / steps * 2f * PI.toFloat()
-            val rr = r * (1f + depth * cos(lobes * t))
-            val x = cx + rr * cos(t)
-            val y = cy + rr * sin(t)
-            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-        }
-        path.close()
-        return Outline.Generic(path)
-    }
-}
-
-private enum class StepState { DONE, CURRENT, LOCKED }
-
-@Composable
-private fun HomeScreen(writer: SettingsWriter) {
-    val context = LocalContext.current
-    val scheme = MaterialTheme.colorScheme
-    val runtime = remember(context) { ImeRuntime.get(context) }
-    val status by rememberImeStatus()
-    val tlmReady by runtime.tlmReady.collectAsStateWithLifecycle()
-    val lexReady by runtime.lexiconReady.collectAsStateWithLifecycle()
-    var learned by remember { mutableIntStateOf(0) }
-    var latency by remember { mutableStateOf<String?>(null) }
-    var tryText by rememberSaveable { mutableStateOf("") }
-
-    LaunchedEffect(Unit) {
-        runtime.ensureLexicon()
-        runtime.ensureTlm()
-        while (true) {
-            learned = try {
-                runtime.learning.learnedWordsSnapshot(500).size
-            } catch (_: Throwable) {
-                0
-            }
-            latency = np.com.nepalikeyboard.util.TlmStats.summary()
-            delay(1000)
-        }
-    }
-    LaunchedEffect(status.ready) { if (status.ready) writer.setOnboardingCompleted(true) }
-
-    val enableState = if (status.enabled) StepState.DONE else StepState.CURRENT
-    val selectState = when {
-        status.selected -> StepState.DONE
-        status.enabled -> StepState.CURRENT
-        else -> StepState.LOCKED
-    }
-    val typeState = if (status.ready) StepState.CURRENT else StepState.LOCKED
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 14.dp),
-    ) {
-        Spacer(Modifier.height(12.dp))
-        Hero(ready = status.ready, enabled = status.enabled, onEnable = { AppCatalog.openInputMethodSettings(context) }, onSelect = { AppCatalog.showInputMethodPicker(context) })
-
-        SettingsSection("Set up") {
-            StepCard(1, "Turn on Nepali Keyboard", "Enable it in Settings → Languages & input → On-screen keyboard.", enableState, if (status.enabled) null else "Open settings") {
-                AppCatalog.openInputMethodSettings(context)
-            }
-            StepCard(2, "Switch to it", "Pick Nepali Keyboard as your active keyboard. Tap the keyboard icon at the corner of the screen any time to switch back.", selectState, if (status.selected) null else "Choose keyboard") {
-                AppCatalog.showInputMethodPicker(context)
-            }
-            StepCard(3, "Start typing", "Type in Roman letters - namaste becomes नमस्ते. Pick from the suggestion chips or just press space.", typeState, null) {}
-        }
-
-        SettingsSection("Try it") {
-            TextField(
-                value = tryText,
-                onValueChange = { tryText = it },
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(26.dp),
-                placeholder = { Text("Tap here and type: mero naam ram ho", style = latinStyle(14.sp)) },
-                textStyle = devanagariStyle(18.sp, FontWeight.Medium),
-                colors = TextFieldDefaults.colors(
-                    focusedIndicatorColor = Color.Transparent,
-                    unfocusedIndicatorColor = Color.Transparent,
-                    disabledIndicatorColor = Color.Transparent,
-                    errorIndicatorColor = Color.Transparent,
-                    focusedContainerColor = scheme.surfaceContainerHigh,
-                    unfocusedContainerColor = scheme.surfaceContainer,
-                ),
-                minLines = 2,
-            )
-        }
-
-        SettingsSection("Engine") {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                StatTile("TinyLM", if (!tlmReady) "Loading" else if (runtime.tlm?.ensemble != null) "Ensemble" else "v6 Pro", tlmReady, Modifier.weight(1f))
-                StatTile("Dictionary", if (lexReady) "${(runtime.lexicon?.size ?: 0)}" else "…", lexReady, Modifier.weight(1f))
-                StatTile("Learned", "$learned", true, Modifier.weight(1f))
-            }
-            SettingsCard {
-                Column {
-                    Text("On-device, offline, private", style = latinStyle(15.5.sp, FontWeight.Medium), color = scheme.onSurface)
-                    latency?.let {
-                        Text(
-                            "Keystroke latency: $it",
-                            style = latinStyle(12.5.sp, FontWeight.Medium),
-                            color = scheme.primary,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
+    val pages = rememberSaveableStateHolder()
+    var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
+    var detail by rememberSaveable { mutableStateOf<Detail?>(null) }
+    val open: (Detail) -> Unit = { detail = it }
+    val back: () -> Unit = { if (detail != null) detail = null else tab = Tab.HOME }
+    BackHandler(detail != null || tab != Tab.HOME, onBack = back)
+    val colors = MaterialTheme.colorScheme
+    Surface(Modifier.fillMaxSize(), color = colors.surface) {
+        BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+            val wide = maxWidth >= 600.dp
+            val showNav = detail == null && !WindowInsets.isImeVisible
+            Column {
+                Row(Modifier.weight(1f).fillMaxWidth()) {
+                    if (wide && showNav) {
+                        NavigationRail(windowInsets = WindowInsets(0, 0, 0, 0)) {
+                            Column(Modifier.verticalScroll(rememberScrollState())) {
+                                Tab.entries.forEach { item ->
+                                    NavigationRailItem(tab == item, { tab = item }, { Icon(item.icon, null) },
+                                        label = { Text(stringResource(item.label)) })
+                                }
+                            }
+                        }
                     }
-                    Text(
-                        "A two-stage tiny language model (character transducer + sentence-context scorer) runs on your phone - 2.5 M parameters, no network permission, nothing leaves the keyboard.",
-                        style = latinStyle(12.5.sp),
-                        color = scheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 2.dp),
-                    )
+                    Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.TopCenter) {
+                        Column(Modifier.widthIn(max = 680.dp).fillMaxSize()) {
+                            val title = detail?.label ?: when (tab) {
+                                Tab.HOME -> R.string.app_name
+                                Tab.WORDS -> R.string.dictionary_title
+                                else -> tab.label
+                            }
+                            Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                if (detail != null) IconButton(onClick = back) {
+                                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, stringResource(R.string.onboarding_back))
+                                } else Spacer(Modifier.width(12.dp))
+                                Text(stringResource(title), Modifier.weight(1f).semantics { heading() },
+                                    style = if (detail == null) MaterialTheme.typography.headlineMedium else MaterialTheme.typography.titleLarge)
+                                if (detail == null && (tab == Tab.STYLE || tab == Tab.SETTINGS)) IconButton(onClick = { open(Detail.PRACTICE) }) {
+                                    Icon(Icons.Rounded.Keyboard, stringResource(R.string.sandbox_title), tint = colors.primary)
+                                }
+                            }
+                            val page = detail
+                            if (page == null) {
+                                Crossfade(tab, animationSpec = tween(140), label = "destination") { current ->
+                                    pages.SaveableStateProvider(current.name) {
+                                        when (current) {
+                                            Tab.HOME -> HomeScreen(snapshot, writer, open)
+                                            Tab.STYLE -> ThemeScreen(snapshot, writer)
+                                            Tab.WORDS -> DictionaryScreen(writer)
+                                            Tab.SETTINGS -> SettingsIndex(open)
+                                        }
+                                    }
+                                }
+                            } else when (page) {
+                                Detail.PRACTICE -> TypingScreen()
+                                Detail.LAYOUT -> LayoutScreen(snapshot, writer)
+                                Detail.TYPING -> TypingPreferences(snapshot, writer)
+                                Detail.FEEDBACK -> FeedbackScreen(snapshot, writer)
+                                Detail.PRIVACY -> PrivacyScreen(writer, onSetup = { detail = null; tab = Tab.HOME })
+                                Detail.ABOUT -> AboutScreen()
+                                Detail.DIAGNOSTICS -> DiagnosticsScreen()
+                            }
+                        }
+                    }
+                }
+                if (!wide && showNav) {
+                    NavigationBar(containerColor = colors.surfaceContainer, windowInsets = WindowInsets(0, 0, 0, 0)) {
+                        Tab.entries.forEach { item ->
+                            NavigationBarItem(tab == item, { tab = item }, { Icon(item.icon, null) },
+                                label = { Text(stringResource(item.label)) })
+                        }
+                    }
                 }
             }
         }
-        Spacer(Modifier.height(24.dp))
     }
 }
 
 @Composable
-private fun Hero(ready: Boolean, enabled: Boolean, onEnable: () -> Unit, onSelect: () -> Unit) {
-    val scheme = MaterialTheme.colorScheme
-    val spin = rememberInfiniteTransition(label = "spin")
-    val angle by spin.animateFloat(0f, 360f, infiniteRepeatable(tween(26000, easing = LinearEasing), RepeatMode.Restart), label = "angle")
-    val headline = when {
-        ready -> "You're all set"
-        enabled -> "One more tap"
-        else -> "Let's get you typing"
+private fun SettingsIndex(open: (Detail) -> Unit) {
+    SettingsList {
+        SettingsSection(stringResource(R.string.keyboard_group)) {
+            DestinationRow(Icons.Rounded.Keyboard, stringResource(R.string.nav_layout), stringResource(R.string.layout_summary)) { open(Detail.LAYOUT) }
+            DestinationRow(Icons.Rounded.Tune, stringResource(R.string.nav_typing), stringResource(R.string.typing_summary)) { open(Detail.TYPING) }
+            DestinationRow(Icons.Rounded.Vibration, stringResource(R.string.nav_feedback), stringResource(R.string.feedback_summary)) { open(Detail.FEEDBACK) }
+        }
+        SettingsSection(stringResource(R.string.app_name)) {
+            DestinationRow(Icons.Rounded.Lock, stringResource(R.string.nav_privacy), stringResource(R.string.privacy_summary)) { open(Detail.PRIVACY) }
+            DestinationRow(Icons.Rounded.Speed, stringResource(R.string.nav_diagnostics), stringResource(R.string.diagnostics_summary)) { open(Detail.DIAGNOSTICS) }
+            DestinationRow(Icons.Rounded.Info, stringResource(R.string.nav_about), stringResource(R.string.about_summary)) { open(Detail.ABOUT) }
+        }
     }
-    val body = when {
-        ready -> "Nepali Keyboard is active. Open any app and start typing in Roman letters."
-        enabled -> "Choose Nepali Keyboard as your input method to finish."
-        else -> "Enable the keyboard in system settings - it takes ten seconds."
+}
+
+@Composable
+private fun HomeScreen(snapshot: SettingsSnapshot, writer: SettingsWriter, open: (Detail) -> Unit) {
+    val context = LocalContext.current
+    val status by rememberImeStatus()
+    val colors = MaterialTheme.colorScheme
+    var sample by remember { mutableStateOf("") }
+    LaunchedEffect(status.ready) {
+        if (status.ready && !snapshot.onboardingCompleted) writer.setOnboardingCompleted(true)
     }
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(40.dp))
-            .background(scheme.primaryContainer),
-    ) {
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .offset(x = 56.dp, y = (-48).dp)
-                .size(190.dp)
-                .graphicsLayer { rotationZ = angle }
-                .clip(CookieShape(11, 0.08f))
-                .background(scheme.tertiaryContainer.copy(alpha = 0.75f)),
-        )
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomStart)
-                .offset(x = (-40).dp, y = 44.dp)
-                .size(120.dp)
-                .graphicsLayer { rotationZ = -angle }
-                .clip(CookieShape(7, 0.1f))
-                .background(scheme.secondaryContainer.copy(alpha = 0.6f)),
-        )
-        Column(modifier = Modifier.padding(26.dp)) {
-            Text(text = "नमस्ते", style = devanagariStyle(46.sp, FontWeight.SemiBold), color = scheme.onPrimaryContainer)
-            Spacer(Modifier.height(6.dp))
-            Text(text = headline, style = displayStyle(26.sp, FontWeight.Medium), color = scheme.onPrimaryContainer)
-            Text(text = body, style = latinStyle(14.5.sp), color = scheme.onPrimaryContainer.copy(alpha = 0.85f), modifier = Modifier.padding(top = 4.dp, end = 32.dp))
-            Spacer(Modifier.height(18.dp))
-            if (!ready) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(scheme.primary)
-                        .clickable { if (enabled) onSelect() else onEnable() }
-                        .padding(horizontal = 26.dp, vertical = 15.dp),
-                ) {
-                    Text(
-                        text = if (enabled) "Choose keyboard" else "Enable keyboard",
-                        style = latinStyle(15.sp, FontWeight.SemiBold),
-                        color = scheme.onPrimary,
-                    )
-                }
-            } else {
+    SettingsList {
+        Spacer(Modifier.height(8.dp))
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(32.dp)).background(colors.primaryContainer).padding(22.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.namaste), Modifier.weight(1f), color = colors.onPrimaryContainer,
+                    style = devanagariStyle(42.sp, FontWeight.SemiBold))
+                KeyMark()
+            }
+            Spacer(Modifier.height(12.dp))
+            if (status.ready) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = scheme.onPrimaryContainer, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Try it below ↓", style = latinStyle(14.5.sp, FontWeight.SemiBold), color = scheme.onPrimaryContainer)
+                    Icon(Icons.Rounded.CheckCircle, null, tint = colors.onPrimaryContainer, modifier = Modifier.size(20.dp))
+                    Text(stringResource(R.string.keyboard_active), Modifier.padding(start = 8.dp),
+                        style = MaterialTheme.typography.titleMedium, color = colors.onPrimaryContainer)
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun StepCard(number: Int, title: String, body: String, state: StepState, action: String?, onAction: () -> Unit) {
-    val scheme = MaterialTheme.colorScheme
-    val badgeBg by animateColorAsState(
-        when (state) {
-            StepState.DONE -> scheme.primary
-            StepState.CURRENT -> scheme.tertiaryContainer
-            StepState.LOCKED -> scheme.surfaceContainerHighest
-        },
-        tween(250), label = "stepBadge",
-    )
-    val badgeFg = when (state) {
-        StepState.DONE -> scheme.onPrimary
-        StepState.CURRENT -> scheme.onTertiaryContainer
-        StepState.LOCKED -> scheme.onSurfaceVariant
-    }
-    SettingsCard(onClick = if (action != null && state == StepState.CURRENT) onAction else null) {
-        Row(verticalAlignment = Alignment.Top) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(CookieShape(8, 0.06f))
-                    .background(badgeBg),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (state == StepState.DONE) {
-                    Icon(Icons.Rounded.Check, contentDescription = "Done", tint = badgeFg, modifier = Modifier.size(22.dp))
-                } else {
-                    Text("$number", style = displayStyle(20.sp, FontWeight.SemiBold), color = badgeFg)
-                }
-            }
-            Spacer(Modifier.width(14.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    title,
-                    style = latinStyle(16.sp, FontWeight.SemiBold),
-                    color = if (state == StepState.LOCKED) scheme.onSurfaceVariant else scheme.onSurface,
+                Text(stringResource(R.string.home_hint), Modifier.padding(top = 6.dp), color = colors.onPrimaryContainer,
+                    style = MaterialTheme.typography.bodyLarge)
+                Spacer(Modifier.height(16.dp))
+                TextField(
+                    value = sample, onValueChange = { sample = it }, modifier = Modifier.fillMaxWidth(),
+                    label = { Text(stringResource(R.string.try_keyboard)) },
+                    placeholder = { Text(stringResource(R.string.try_example)) },
+                    textStyle = devanagariStyle(19.sp), maxLines = 4, shape = RoundedCornerShape(18.dp),
+                    colors = TextFieldDefaults.colors(focusedContainerColor = colors.surface, unfocusedContainerColor = colors.surface,
+                        focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
+                        unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent),
+                    trailingIcon = if (sample.isEmpty()) null else {
+                        { IconButton({ sample = "" }) { Icon(Icons.Rounded.Close, stringResource(R.string.sandbox_clear)) } }
+                    },
                 )
-                Text(body, style = latinStyle(12.5.sp), color = scheme.onSurfaceVariant, modifier = Modifier.padding(top = 2.dp))
-                if (action != null && state == StepState.CURRENT) {
-                    Text(action + "  →", style = latinStyle(13.5.sp, FontWeight.SemiBold), color = scheme.primary, modifier = Modifier.padding(top = 8.dp))
-                }
+            } else {
+                val enabled = status.enabled
+                Text(stringResource(if (enabled) R.string.onboarding_select_title else R.string.onboarding_enable_title),
+                    style = MaterialTheme.typography.headlineSmall, color = colors.onPrimaryContainer)
+                Text(stringResource(if (enabled) R.string.onboarding_select_body else R.string.onboarding_enable_body),
+                    Modifier.padding(top = 6.dp), style = MaterialTheme.typography.bodyLarge, color = colors.onPrimaryContainer)
+                Spacer(Modifier.height(18.dp))
+                SettingActionRow(stringResource(if (enabled) R.string.onboarding_select_action else R.string.onboarding_enable_action),
+                    onClick = { if (enabled) AppCatalog.showInputMethodPicker(context) else AppCatalog.openInputMethodSettings(context) },
+                    emphasised = true)
+                Text(stringResource(R.string.onboarding_step_of, if (enabled) 2 else 1, 2),
+                    Modifier.align(Alignment.CenterHorizontally).padding(top = 10.dp),
+                    color = colors.onPrimaryContainer, style = MaterialTheme.typography.labelLarge)
             }
+        }
+        Spacer(Modifier.height(14.dp))
+        ConnectedGroup {
+            DestinationRow(Icons.Rounded.Keyboard, stringResource(R.string.sandbox_title), stringResource(R.string.practice_summary)) { open(Detail.PRACTICE) }
+            DestinationRow(Icons.Rounded.Translate, stringResource(R.string.nav_layout), stringResource(preferenceLabel(snapshot.defaultLayout))) { open(Detail.LAYOUT) }
+            DestinationRow(Icons.Rounded.Lock, stringResource(R.string.home_privacy), stringResource(R.string.home_privacy_detail)) { open(Detail.PRIVACY) }
+        }
+        if (status.ready) TextButton({ AppCatalog.showInputMethodPicker(context) }, Modifier.align(Alignment.CenterHorizontally)) {
+            Text(stringResource(R.string.choose_input))
         }
     }
 }
 
+/** Two offset keycaps carry the Latin and Devanagari forms used by the launcher. */
 @Composable
-private fun StatTile(label: String, value: String, good: Boolean, modifier: Modifier = Modifier) {
-    val scheme = MaterialTheme.colorScheme
-    val bg by animateColorAsState(if (good) scheme.secondaryContainer else scheme.surfaceContainerHigh, tween(300), label = "tileBg")
-    Column(
-        modifier = modifier
-            .padding(vertical = 2.dp)
-            .clip(RoundedCornerShape(26.dp))
-            .background(bg)
-            .padding(horizontal = 14.dp, vertical = 14.dp),
-    ) {
-        Text(value, style = displayStyle(22.sp, FontWeight.SemiBold), color = if (good) scheme.onSecondaryContainer else scheme.onSurfaceVariant, maxLines = 1)
-        Text(label, style = latinStyle(12.sp, FontWeight.Medium), color = if (good) scheme.onSecondaryContainer.copy(alpha = 0.8f) else scheme.onSurfaceVariant, maxLines = 1)
+internal fun KeyMark() {
+    val colors = MaterialTheme.colorScheme
+    Box(Modifier.size(86.dp, 68.dp)) {
+        Box(Modifier.align(Alignment.TopStart).rotate(-10f).size(52.dp).background(colors.tertiaryContainer, RoundedCornerShape(16.dp)),
+            contentAlignment = Alignment.Center) {
+            Text(stringResource(R.string.mark_latin), style = displayStyle(26.sp), color = colors.onTertiaryContainer)
+        }
+        Box(Modifier.align(Alignment.BottomEnd).rotate(8f).size(54.dp).background(colors.primary, RoundedCornerShape(16.dp)),
+            contentAlignment = Alignment.Center) {
+            Text(stringResource(R.string.mark_nepali), style = devanagariStyle(28.sp, FontWeight.SemiBold), color = colors.onPrimary)
+        }
     }
 }
-
-// ---------------------------------------------------------------------------------------------------------------
-// Diagnostics: crash log
-// ---------------------------------------------------------------------------------------------------------------
 
 @Composable
 private fun DiagnosticsScreen() {
     val context = LocalContext.current
-    val scheme = MaterialTheme.colorScheme
+    val runtime = remember(context) { ImeRuntime.get(context) }
     val clipboard = LocalClipboardManager.current
-    var log by remember { mutableStateOf(CrashLog.read(context)) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            log = CrashLog.read(context)
-            delay(2500)
-        }
+    val ready by runtime.tlmReady.collectAsStateWithLifecycle()
+    val lexReady by runtime.lexiconReady.collectAsStateWithLifecycle()
+    val learned by runtime.learning.learnedCountState.collectAsStateWithLifecycle()
+    var log by remember { mutableStateOf<String?>(null) }
+    var latency by remember { mutableStateOf(TlmStats.summary()) }
+    var revision by remember { mutableIntStateOf(0) }
+    LaunchedEffect(revision) {
+        log = withContext(Dispatchers.IO) { CrashLog.read(context) }
+        latency = TlmStats.summary()
     }
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 14.dp),
-    ) {
-        SettingsSection("Crash log") {
+    SettingsList {
+        SettingsSection(stringResource(R.string.engine_title)) {
+            SettingInfoRow(stringResource(R.string.engine_model), stringResource(when {
+                !ready -> R.string.engine_waiting
+                runtime.tlm?.ensemble != null -> R.string.engine_ensemble
+                else -> R.string.engine_pro
+            }))
+            SettingInfoRow(stringResource(R.string.nav_dictionary), if (lexReady) stringResource(R.string.engine_count, runtime.lexicon?.size ?: 0, learned)
+                else stringResource(R.string.sandbox_engine_loading))
+            SettingInfoRow(stringResource(R.string.engine_speed), latency ?: stringResource(R.string.engine_no_keys))
+        }
+        TextButton({ revision++ }) { Text(stringResource(R.string.refresh)) }
+        SettingsSection(stringResource(R.string.crash_log)) {
+            val text = log
             SettingsCard {
                 SelectionContainer {
-                    Text(
-                        text = log.ifBlank { "No crashes recorded. If the keyboard ever closes unexpectedly, the reason will appear here." },
-                        style = latinStyle(11.5.sp).copy(fontFamily = FontFamily.Monospace),
-                        color = if (log.isBlank()) scheme.onSurfaceVariant else scheme.onSurface,
-                    )
+                    Text(when {
+                        text == null -> stringResource(R.string.engine_waiting)
+                        text.isBlank() -> stringResource(R.string.crash_empty)
+                        else -> text
+                    }, style = if (text.isNullOrBlank()) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
                 }
             }
-            if (log.isNotBlank()) {
-                SettingActionRow("Copy log", onClick = { clipboard.setText(AnnotatedString(log)) })
-                SettingActionRow(
-                    "Share log",
-                    onClick = {
-                        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, log)
-                        context.startActivity(Intent.createChooser(send, "Share crash log").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    },
-                )
-                SettingActionRow("Clear log", onClick = { CrashLog.clear(context); log = "" })
+            if (!text.isNullOrBlank()) {
+                SettingActionRow(stringResource(R.string.crash_copy), { clipboard.setText(AnnotatedString(text)) })
+                SettingActionRow(stringResource(R.string.crash_share), {
+                    val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+                    context.startActivity(Intent.createChooser(intent, context.getString(R.string.crash_share)))
+                })
+                SettingActionRow(stringResource(R.string.crash_clear), { CrashLog.clear(context); log = "" })
             }
         }
-        Spacer(Modifier.height(24.dp))
     }
 }

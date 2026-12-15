@@ -66,7 +66,7 @@ fun SuggestionStrip(
         val preview = state.composingPreview
         if (roman.isNotEmpty() || preview.isNotEmpty()) {
             Row(
-                modifier = modifier.padding(horizontal = 2.dp),
+                modifier = modifier.horizontalScroll(scrollState).padding(horizontal = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -149,19 +149,20 @@ private fun CandidateChip(
         else -> tokens.suggestionText
     }
     val labelStyle = if (candidate.usesDevanagari) {
-        devanagariStyle(if (primary) 19.sp else 17.sp, FontWeight.Normal)
+        devanagariStyle(if (primary) 18.sp else 17.sp, if (primary) FontWeight.Medium else FontWeight.Normal)
     } else {
         latinStyle(15.sp, if (primary) FontWeight.Medium else FontWeight.Normal)
     }
     Box(
         modifier = Modifier
             .fillMaxHeight()
-            .padding(vertical = 5.dp)
-            .widthIn(min = 40.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (primary) tokens.suggestionChipSelected else androidx.compose.ui.graphics.Color.Transparent)
+            .widthIn(min = 48.dp)
+            .clip(RoundedCornerShape(50))
             .clickable(onClick = onClick)
-            .padding(horizontal = if (primary) 12.dp else 10.dp),
+            .padding(vertical = 4.dp)
+            .clip(RoundedCornerShape(50))
+            .background(if (primary) tokens.suggestionChipSelected else androidx.compose.ui.graphics.Color.Transparent)
+            .padding(horizontal = if (primary) 14.dp else 10.dp),
         contentAlignment = Alignment.Center,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -194,7 +195,7 @@ private fun StripNotice(text: String, tokens: KeyboardTokens, modifier: Modifier
     ) {
         Text(
             text = text,
-            style = latinStyle(12.sp),
+            style = latinStyle(13.sp),
             color = tokens.iconTint,
             maxLines = 1,
         )

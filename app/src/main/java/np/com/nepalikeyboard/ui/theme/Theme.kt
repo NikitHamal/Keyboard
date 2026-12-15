@@ -20,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
@@ -76,8 +77,8 @@ data class KeyboardTokens(
     val previewLabel: Color = Color.Unspecified,
 )
 
-private val BaseKeyRadius = 9.dp
-private val BaseFunctionRadius = 12.dp
+private val BaseKeyRadius = 11.dp
+private val BaseFunctionRadius = 15.dp
 private val BaseKeyGap = 4.dp
 private val BaseSidePadding = 3.dp
 
@@ -88,27 +89,29 @@ fun defaultKeyboardTokens(scheme: ColorScheme = schemeFrom(HimalayaPalette, dark
 private fun buildTokens(scheme: ColorScheme, roundnessScale: Float): KeyboardTokens {
     val radius = BaseKeyRadius * roundnessScale
     val fnRadius = BaseFunctionRadius * roundnessScale
+    val dark = scheme.surface.luminance() < 0.5f
+    val board = if (dark) scheme.surfaceContainerLowest else scheme.surfaceContainerHigh
     return KeyboardTokens(
-        keyboardBackground = scheme.surfaceContainerLowest,
-        keyBackground = scheme.surfaceContainerHigh,
-        keyBackgroundPressed = scheme.surfaceContainerHighest,
+        keyboardBackground = board,
+        keyBackground = if (dark) scheme.surfaceContainerHighest else scheme.surfaceContainerLowest,
+        keyBackgroundPressed = scheme.primaryContainer,
         keyLabel = scheme.onSurface,
-        functionKeyBackground = scheme.surfaceContainer,
-        functionKeyPressed = scheme.surfaceContainerHighest,
-        functionKeyLabel = scheme.onSurfaceVariant,
+        functionKeyBackground = scheme.secondaryContainer,
+        functionKeyPressed = lerp(scheme.secondaryContainer, scheme.onSecondaryContainer, 0.12f),
+        functionKeyLabel = scheme.onSecondaryContainer,
         accentKeyBackground = scheme.primaryContainer,
         accentKeyPressed = lerp(scheme.primaryContainer, scheme.primary, 0.35f),
         accentKeyLabel = scheme.onPrimaryContainer,
-        suggestionBackground = scheme.surfaceContainerLow,
+        suggestionBackground = board,
         suggestionText = scheme.onSurface,
         suggestionChip = scheme.surfaceContainer,
-        suggestionChipSelected = scheme.primaryContainer,
-        suggestionChipSelectedText = scheme.onPrimaryContainer,
+        suggestionChipSelected = scheme.primary,
+        suggestionChipSelectedText = scheme.onPrimary,
         divider = scheme.outlineVariant,
         iconTint = scheme.onSurfaceVariant,
         iconTintActive = scheme.primary,
-        panelBackground = scheme.surfaceContainerLowest,
-        panelSurface = scheme.surfaceContainer,
+        panelBackground = board,
+        panelSurface = if (dark) scheme.surfaceContainerHigh else scheme.surfaceContainerLowest,
         keyCornerRadius = radius,
         functionCornerRadius = fnRadius,
         keyGap = BaseKeyGap,
@@ -116,12 +119,12 @@ private fun buildTokens(scheme: ColorScheme, roundnessScale: Float): KeyboardTok
         keyPressedScale = 0.95f,
         keyShadowElevation = 0.dp,
         stripHeight = 44.dp,
-        toolbarHeight = 40.dp,
+        toolbarHeight = 44.dp,
         enterBackground = scheme.primary,
         enterPressed = lerp(scheme.primary, scheme.onPrimary, 0.18f),
         enterLabel = scheme.onPrimary,
-        previewBackground = scheme.surfaceContainerHighest,
-        previewLabel = scheme.onSurface,
+        previewBackground = scheme.primaryContainer,
+        previewLabel = scheme.onPrimaryContainer,
     )
 }
 
