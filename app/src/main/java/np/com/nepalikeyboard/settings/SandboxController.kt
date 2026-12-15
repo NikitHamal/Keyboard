@@ -124,8 +124,17 @@ class SandboxController(
         }
         scope.launch {
             runtime.settings.snapshotState.collect { settings ->
+                val transliterationChanged = settings.autoTransliterate != snapshot.autoTransliterate
                 snapshot = settings
                 oneHanded = settings.oneHanded
+                if (transliterationChanged && roman.isNotEmpty()) {
+                    preview = if (settings.autoTransliterate) {
+                        PhoneticEngine.transliterate(roman, settings.devanagariNumerals)
+                    } else {
+                        roman.toString()
+                    }
+                    refreshCandidates()
+                }
                 publish(layout = layoutForCurrentState())
             }
         }
@@ -262,7 +271,11 @@ class SandboxController(
             return
         }
         roman.append(text)
-        preview = PhoneticEngine.transliterate(roman, snapshot.devanagariNumerals)
+        preview = if (snapshot.autoTransliterate) {
+            PhoneticEngine.transliterate(roman, snapshot.devanagariNumerals)
+        } else {
+            roman.toString()
+        }
         if (shift == ShiftState.AUTO || shift == ShiftState.ON) shift = ShiftState.OFF
         publish()
         refreshCandidates()
@@ -330,7 +343,7 @@ class SandboxController(
 
     private fun commitRoman(corrected: String?) {
         if (roman.isEmpty()) return
-        val best = if (corrected == null) sandboxTlm() else null
+        val best = if (corrected == null && snapshot.autoTransliterate) sandboxTlm() else null
         val payload = corrected ?: best?.text ?: preview
         if ((best?.joinPrev == true || joinNext) && snapshot.joinPadayog) trimSpaceBeforeCaret()
         joinNext = false
@@ -647,6 +660,7 @@ class SandboxController(
             shifted = shift.isShifted && id.isLetterLayout,
             numberRow = snapshot.numberRow && id.isLetterLayout,
             devanagariNumerals = snapshot.devanagariNumerals,
+            autoTransliterate = snapshot.autoTransliterate,
         )
     }
 

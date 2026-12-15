@@ -117,6 +117,7 @@ data class ImeUiState(
     val toolbarVisible: Boolean = true,
     val numberRow: Boolean = false,
     val devanagariNumerals: Boolean = false,
+    val autoTransliterate: Boolean = true,
     val autoCorrect: Boolean = false,
     val longPressSymbols: Boolean = true,
     val cursorDragEnabled: Boolean = true,

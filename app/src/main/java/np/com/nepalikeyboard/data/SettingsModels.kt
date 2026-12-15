@@ -17,6 +17,7 @@ data class SettingsSnapshot(
     val keyboardHeightScale: Float = 1.0f,
     val keyRoundnessScale: Float = 1.0f,
     val defaultLayout: LayoutPreference = LayoutPreference.ROMAN,
+    val autoTransliterate: Boolean = true,
     val numberRow: Boolean = false,
     val oneHanded: OneHandedSide = OneHandedSide.OFF,
     val oneHandedWidthFraction: Float = 0.78f,

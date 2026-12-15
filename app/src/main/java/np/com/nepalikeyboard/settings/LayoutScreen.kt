@@ -32,6 +32,15 @@ fun LayoutScreen(
             )
         }
 
+        SettingsSection(stringResource(R.string.transliteration_title)) {
+            SettingSwitchRow(
+                title = stringResource(R.string.transliteration_title),
+                description = stringResource(R.string.transliteration_description),
+                checked = snapshot.autoTransliterate,
+                onCheckedChange = { value -> writer.write { it.setAutoTransliterate(value) } },
+            )
+        }
+
         SettingsSection(stringResource(R.string.nav_layout)) {
             SettingSwitchRow(
                 title = stringResource(R.string.setting_number_row),

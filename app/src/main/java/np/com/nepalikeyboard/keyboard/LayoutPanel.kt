@@ -113,6 +113,14 @@ fun LayoutPanel(
                 ModeChip(KeyboardMode.ENGLISH, state, sink, tokens, Modifier.weight(1f))
             }
 
+            SectionTitle(stringResource(R.string.transliteration_title), tokens)
+            ToggleChip(
+                label = stringResource(R.string.transliteration_title),
+                checked = state.autoTransliterate,
+                tokens = tokens,
+                onClick = { writer.write { setAutoTransliterate(!state.autoTransliterate) } },
+            )
+
             SectionTitle(stringResource(R.string.setting_one_handed), tokens)
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 OneHandedChip(OneHandedSide.OFF, state, sink, tokens, Modifier.weight(1f))
