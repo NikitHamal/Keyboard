@@ -45,7 +45,7 @@ try:
     touch(120,1790);screen('full')
     touch(750,1474);screen('layout-controls')
     touch(78,1620);screen('restored')
-    for x,y in [(760,1920),(105,1790),(870,1920),(105,1790),(215,1790),(480,1700),(270,1700)]: touch(x,y)
+    for x,y in [(760,1920),(105,1790),(870,1920),(105,1790),(215,1790),(480,1620),(270,1620)]: touch(x,y)
     screen('typing')
     touch(580,2070);screen('committed')
     committed=any(n.get('text','').strip()=='नमस्ते' for n in nodes if n.get('class')=='android.widget.EditText')
