@@ -8,7 +8,7 @@ fun main(args: Array<String>) {
     val dir = (args.firstOrNull() ?: "app/src/main/assets/tlm") + "/"
     fun t(n: String) = File(dir + n).readText()
     val t0 = System.nanoTime()
-    val eng = TlmLoader.load { File(dir + it).readBytes() }
+    val eng = TlmLoader.load({ File(dir + it).readBytes() })
     println("load ms = ${(System.nanoTime() - t0) / 1_000_000}")
     eng.suggest("राम ", "namaste")
     val sents = listOf("ma ghar ma chha", "ma ghar jaanchhu ra ram ko kitab padhchhu", "hami school jaanchhau", "timi kata jaanchhau", "tapai le k garnu hunchha", "nepal ko rajdhani kathmandu ho", "mero naam sita ho ra ma kathmandu ma baschhu", "aaja ko din dherai ramro chha", "usle bhanyo ki ma pani aauchhu", "pani khanu paryo", "ram ra sita bazar gaye", "mobile ma facebook chalaunu", "sahar bata gaun samma")

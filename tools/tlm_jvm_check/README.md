@@ -1,14 +1,48 @@
-# TinyLM JVM check
+# TinyLM JVM checks
 
-Compiles the pure-Kotlin TinyLM engine (`tlm/TlmEngine.kt`, `tlm/TlmNet.kt`, `tlm/TlmLoader.kt` - no Android, no ONNX)
-on a plain JVM and runs it against the bundled assets, so the port can be verified without a device or an APK build.
-It prints IME-style incremental output next to bulk `transliterate()` output and the average per-keystroke latency.
+Run from the repository root with JDK 21, Kotlin 2.1+ and `org.json:json:20231013`.
+These checks exercise the Kotlin engine with the bundled weights. Android uses different math kernels, so measure device latency separately.
 
+```bash
+kotlinc -cp json-20231013.jar app/src/main/java/np/com/nepalikeyboard/tlm/Tlm*.kt \
+  tools/tlm_jvm_check/{Harness,LatencyBench,Replay,Parity,RuntimeCheck,GeneratePrefixes}.kt -d out
+CP="out:<kotlin-stdlib.jar>:json-20231013.jar"
+java -Dfile.encoding=UTF-8 -cp "$CP" RuntimeCheckKt
+java -Dfile.encoding=UTF-8 -cp "$CP" HarnessKt
+java -Dfile.encoding=UTF-8 -cp "$CP" LatencyBenchKt /tmp/current
+java -Dfile.encoding=UTF-8 -cp "$CP" ReplayKt /path/to/transliterationlm/data/gold/byakaran_benchmark.json /tmp/current-replay.txt
 ```
-# needs JDK 17+, kotlinc 2.1 and org.json:json-20231013.jar
-kotlinc -cp json-20231013.jar app/src/main/java/np/com/nepalikeyboard/tlm/Tlm*.kt tools/tlm_jvm_check/Harness.kt -d out
-java -Dfile.encoding=UTF-8 -cp "out:<kotlin-stdlib.jar>:json-20231013.jar" HarnessKt
+
+Replace `<kotlin-stdlib.jar>` with its path. Use `;` between classpath entries on Windows. `RuntimeCheckKt` checks
+text boundaries and compares live inference with table lookups, including fallback after a checksum failure.
+`LatencyBenchKt` measures distinct prefixes at sentence start, then the same keys after `मेरो `, then a repeat edit.
+`ReplayKt` types each word from the supplied `ne_sentences` array one letter at a time, accepting the first suggestion
+or the literal for English keep words. It starts with an empty left context for each sentence, ignoring punctuation.
+The timers cover `suggest()` through the final result. They exclude model loading, UI dispatch and output formatting.
+Compare the optional output files across runs to verify every ordered suggestion and join flag. `ParityKt output.txt romans.txt`
+accepts an arbitrary list with one Roman word per line.
+
+## Regenerating the prefix table
+
+`app/src/main/assets/tlm/prefixes.bin` contains first-word and sentence rankings for prefixes of the bundled direct
+entries, curated Roman keys and aliases, warm-up words and alphabetic English keep words. It stores the model's scores
+and candidate kinds. The keyboard still evaluates context, agreement and joins at the caret. The generator reads only
+bundled assets and the warm-up list. No benchmark or user input goes into the table.
+
+After syncing the v6 Pro model with `tools/sync_tlm.sh` or changing these dictionaries, run the following with the
+classes compiled above. For changes to ranking logic, first bump the version byte in `TlmPrefixTable.Fingerprint`
+and recompile. The generator bypasses the old table and verifies every decoded ranking before saving the file.
+
+```bash
+java -Dfile.encoding=UTF-8 -cp "$CP" GeneratePrefixesKt
+java -Dfile.encoding=UTF-8 -cp "$CP" RuntimeCheckKt
 ```
+
+The loader checks the ranking version, model and dictionary bytes, and the table checksum. It falls back to live
+inference if the table is missing, stale or damaged. Changes to the warm-up list or curated Roman keys only affect
+coverage. The context model runs separately, so a context-only refresh needs no new table.
+
+## Writing tools
 
 Writing tools (`tlm/TextTools.kt`) have their own check against the vectors shared with the reference engine and the
 web, extension, npm and desktop ports. It needs only the Kotlin stdlib:
@@ -17,6 +51,3 @@ web, extension, npm and desktop ports. It needs only the Kotlin stdlib:
 kotlinc app/src/main/java/np/com/nepalikeyboard/tlm/TextTools.kt tools/tlm_jvm_check/TextToolsCheck.kt -d out
 java -Dfile.encoding=UTF-8 -cp "out:<kotlin-stdlib.jar>" TextToolsCheckKt
 ```
-
-Parity: the output is byte-identical to the previous onnxruntime-based build on the 13-sentence smoke set.
-Weights are packed from the upstream int8 ONNX files with `tools/pack_tlm.py` (`--check` compares against onnxruntime).
