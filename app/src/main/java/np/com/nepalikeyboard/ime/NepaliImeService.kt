@@ -82,7 +82,13 @@ class NepaliImeService : InputMethodService(), ImeHost {
     }
 
     override fun onCreateInputView(): View {
-        inputRoot?.let { return it }
+        inputRoot?.let { cached ->
+            // InputMethodService reattaches the cached input view when its window
+            // is rebuilt after a configuration change. Detach it first because
+            // setInputView() adds the returned view to the new window directly.
+            (cached.parent as? ViewGroup)?.removeView(cached)
+            return cached
+        }
         return try {
             buildInputView().also { inputRoot = it }
         } catch (error: Throwable) {
