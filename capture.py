@@ -49,8 +49,7 @@ try:
     screen('typing')
     touch(580,2070);screen('committed')
     committed=any(n.get('text','').strip()=='नमस्ते' for n in nodes if n.get('class')=='android.widget.EditText')
-    touch(750,1474);screen('layout-controls-native')
-    touch(540,1620);time.sleep(.7);screen('traditional-nepali-layout')
+    touch(300,2070);time.sleep(.7);screen('traditional-nepali-layout')
     shell('cmd','uimode','night','yes'); shell('settings','put','system','font_scale','1.3')
     time.sleep(2);screen('large-keyboard')
     if 'mInputShown=true' not in shell('dumpsys','input_method'):
