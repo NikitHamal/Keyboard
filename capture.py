@@ -23,16 +23,29 @@ def start():
     shell('am','start','-W','-n','np.com.nepalikeyboard/.settings.SettingsActivity')
     time.sleep(2)
 def back(): shell('input','keyevent','4')
+def touch(x,y): shell('input','tap',x,y)
 try:
     print(adb('install','-r',str(next(pathlib.Path('dist').rglob('*.apk')))))
     shell('wm','size','1080x2280');shell('wm','density','480')
     start(); screen('setup')
     if tap('Typing practice'):
-        screen('practice');back();time.sleep(.6)
+        screen('practice')
+        assert tap('Turn off'),'Missing transliteration off control'
+        time.sleep(.5)
+        for x,y in [(760,1920),(105,1790),(870,1920),(105,1790),(215,1790),(480,1620),(270,1620)]: touch(x,y)
+        screen('practice-transliteration-off')
+        assert any(n.get('text','').strip()=='namaste|' for n in nodes),'Off mode did not preserve typed Latin text'
+        assert any(n.get('text','').strip()=='नमस्ते' for n in nodes),'Nepali suggestion missing while transliteration is off'
+        assert tap('नमस्ते'),'Could not select Nepali suggestion in off mode'
+        screen('practice-suggestion-accepted')
+        assert any(n.get('text','').strip()=='नमस्ते|' for n in nodes),'Selecting the Nepali suggestion did not replace the Latin text'
+        assert tap('Turn on'),'Missing transliteration on control'
+        assert tap('Clear'),'Could not clear practice text'
+        screen('practice-transliteration-on')
+        back();time.sleep(.6)
     ime='np.com.nepalikeyboard/.ime.NepaliImeService'
     print(shell('ime','enable',ime)); print(shell('ime','set',ime))
     time.sleep(1);screen('active')
-    def touch(x,y): shell('input','tap',x,y)
     def check_ime():
         assert shell('pidof','np.com.nepalikeyboard')==pid,'App process changed'
         assert 'mInputShown=true' in shell('dumpsys','input_method'),'Keyboard hidden'
