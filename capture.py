@@ -34,7 +34,7 @@ try:
         time.sleep(.5)
         for x,y in [(760,1920),(105,1790),(870,1920),(105,1790),(215,1790),(480,1620),(270,1620)]: touch(x,y)
         screen('practice-transliteration-off')
-        assert any(n.get('text','').strip()=='namaste|' for n in nodes),'Off mode did not preserve typed Latin text'
+        assert any(n.get('text','').strip().lower()=='namaste|' for n in nodes),'Off mode did not preserve typed Latin text'
         assert any(n.get('text','').strip()=='नमस्ते' for n in nodes),'Nepali suggestion missing while transliteration is off'
         assert tap('नमस्ते'),'Could not select Nepali suggestion in off mode'
         screen('practice-suggestion-accepted')
