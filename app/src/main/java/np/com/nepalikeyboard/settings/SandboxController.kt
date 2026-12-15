@@ -660,7 +660,6 @@ class SandboxController(
             shifted = shift.isShifted && id.isLetterLayout,
             numberRow = snapshot.numberRow && id.isLetterLayout,
             devanagariNumerals = snapshot.devanagariNumerals,
-            autoTransliterate = snapshot.autoTransliterate,
         )
     }
 
@@ -692,6 +691,7 @@ class SandboxController(
             toolbarVisible = snapshot.showToolbar,
             numberRow = snapshot.numberRow,
             devanagariNumerals = snapshot.devanagariNumerals,
+            autoTransliterate = snapshot.autoTransliterate,
             autoCorrect = false,
             longPressSymbols = snapshot.longPressSymbols,
             swipeDeleteEnabled = snapshot.swipeDeleteEnabled,
