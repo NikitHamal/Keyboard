@@ -1,10 +1,6 @@
 package np.com.nepalikeyboard.settings
 
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
@@ -44,20 +40,15 @@ fun FeedbackScreen(
         strength = snapshot.hapticStrength,
     )
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 4.dp),
-    ) {
-        SettingsSection(stringResource(R.string.setting_haptics)) {
+    SettingsList(modifier) {
+        SettingsSection(stringResource(R.string.setting_haptic_strength)) {
             SettingSwitchRow(
                 title = stringResource(R.string.setting_haptics),
                 description = stringResource(R.string.setting_haptics_desc),
                 checked = snapshot.hapticsEnabled,
                 onCheckedChange = { value -> writer.write { it.setHapticsEnabled(value) } },
             )
-            SettingChoiceRow(
+            if (snapshot.hapticsEnabled) SettingChoiceRow(
                 options = FeedbackStrength.entries.toList(),
                 selected = snapshot.hapticStrength,
                 labelOf = { strength ->
@@ -71,19 +62,20 @@ fun FeedbackScreen(
                 },
                 onSelect = { strength -> writer.write { it.setHapticStrength(strength) } },
             )
-            SettingActionRow(
-                label = stringResource(R.string.setting_haptic_strength),
-                onClick = { feedback.onKeyPress(config) },
-            )
+
         }
 
-        SettingsSection(stringResource(R.string.setting_sound)) {
+        SettingsSection(stringResource(R.string.nav_feedback)) {
             SettingSwitchRow(
                 title = stringResource(R.string.setting_sound),
                 description = stringResource(R.string.setting_sound_desc),
                 checked = snapshot.soundEnabled,
                 onCheckedChange = { value -> writer.write { it.setSoundEnabled(value) } },
             )
+        }
+        if (snapshot.hapticsEnabled || snapshot.soundEnabled) {
+            SettingActionRow(stringResource(R.string.test_feedback), { feedback.onKeyPress(config) },
+                modifier = Modifier.padding(top = 16.dp))
         }
     }
 }

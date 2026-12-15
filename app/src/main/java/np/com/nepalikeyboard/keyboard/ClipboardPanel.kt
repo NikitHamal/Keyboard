@@ -78,11 +78,12 @@ fun ClipboardPanel(
             )
             Text(
                 text = stringResource(R.string.clipboard_header),
-                style = latinStyle(12.sp, FontWeight.Medium),
+                modifier = Modifier.weight(1f),
+                style = latinStyle(14.sp, FontWeight.Medium),
                 color = tokens.iconTintActive,
                 maxLines = 1,
             )
-            Spacer(Modifier.weight(1f))
+
             if (state.clipboardEnabled && entries.isNotEmpty()) {
                 PanelChip(
                     label = stringResource(R.string.clipboard_clear_all),
@@ -93,7 +94,7 @@ fun ClipboardPanel(
         }
 
         if (!state.clipboardEnabled) {
-            PanelMessage(text = stringResource(R.string.clipboard_secure_notice), tokens = tokens)
+            PanelMessage(text = stringResource(if (state.isSecure) R.string.clipboard_secure_notice else R.string.clipboard_off), tokens = tokens)
             return@Column
         }
         if (entries.isEmpty()) {
@@ -133,7 +134,7 @@ private fun ClipboardRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(tokens.functionCornerRadius))
-            .background(tokens.functionKeyBackground)
+            .background(tokens.panelSurface)
             .clickable(onClick = onPaste)
             .padding(start = 10.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -141,21 +142,21 @@ private fun ClipboardRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = entry.text,
-                style = latinStyle(13.sp),
+                style = latinStyle(15.sp),
                 color = tokens.suggestionText,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = DateUtils.getRelativeTimeSpanString(entry.timestampMillis).toString(),
-                style = latinStyle(9.sp),
+                style = latinStyle(12.sp),
                 color = tokens.iconTint,
                 maxLines = 1,
             )
         }
         RowAction(
             icon = Icons.Filled.PushPin,
-            description = stringResource(R.string.clipboard_pin_item),
+            description = stringResource(if (entry.pinned) R.string.clipboard_unpin else R.string.clipboard_pin_item),
             tokens = tokens,
             highlighted = entry.pinned,
             onClick = onPin,
@@ -181,7 +182,7 @@ private fun RowAction(
 ) {
     Box(
         modifier = Modifier
-            .size(tokens.toolbarHeight - 6.dp)
+            .size(tokens.toolbarHeight)
             .clip(RoundedCornerShape(tokens.keyCornerRadius))
             .clickable(onClick = onClick)
             .semantics { contentDescription = description },
@@ -191,7 +192,7 @@ private fun RowAction(
             imageVector = icon,
             contentDescription = null,
             tint = if (highlighted) tokens.iconTintActive else tokens.iconTint,
-            modifier = Modifier.size(16.dp),
+            modifier = Modifier.size(20.dp),
         )
     }
 }
@@ -204,7 +205,7 @@ private fun PanelChip(
 ) {
     Box(
         modifier = Modifier
-            .height(tokens.toolbarHeight - 8.dp)
+            .height(tokens.toolbarHeight - 4.dp)
             .clip(RoundedCornerShape(tokens.functionCornerRadius))
             .background(tokens.functionKeyBackground)
             .clickable(onClick = onClick)
@@ -213,7 +214,7 @@ private fun PanelChip(
     ) {
         Text(
             text = label,
-            style = latinStyle(11.sp, FontWeight.Medium),
+            style = latinStyle(13.sp, FontWeight.Medium),
             color = tokens.functionKeyLabel,
             maxLines = 1,
         )
@@ -235,7 +236,7 @@ private fun PanelMessage(text: String, tokens: KeyboardTokens) {
     ) {
         Text(
             text = text,
-            style = latinStyle(12.sp),
+            style = latinStyle(14.sp),
             color = tokens.iconTint,
         )
     }

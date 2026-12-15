@@ -78,7 +78,12 @@ class SettingsRepository(
 
     suspend fun setDynamicColor(value: Boolean) = write(Keys.DYNAMIC_COLOR, value)
 
-    suspend fun setPalette(value: PaletteId) = write(Keys.PALETTE, value.name)
+    suspend fun setPalette(value: PaletteId) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.PALETTE] = value.name
+            prefs[Keys.DYNAMIC_COLOR] = false
+        }
+    }
 
     suspend fun setKeyboardHeightScale(value: Float) =
         write(Keys.HEIGHT_SCALE, value.coerceIn(MIN_HEIGHT_SCALE, MAX_HEIGHT_SCALE))

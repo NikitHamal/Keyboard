@@ -63,6 +63,9 @@ import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -267,6 +270,7 @@ private fun KeyGrid(
                     actionSize = actionSize,
                     actionLabel = actionLabel,
                     scriptLabel = scriptLabel,
+                    sinkState = sinkState,
                 )
             }
         },
@@ -312,7 +316,7 @@ private fun keyGridMeasurePolicy(geometry: KeyboardGeometry, layout: KeyboardLay
 // ---------------------------------------------------------------------------
 
 @Composable
-private fun KeyCap(
+internal fun KeyCap(
     key: KeyDef,
     pressed: Boolean,
     gliding: Boolean,
@@ -321,6 +325,7 @@ private fun KeyCap(
     actionSize: TextUnit,
     actionLabel: String,
     scriptLabel: String,
+    sinkState: State<KeyboardActionSink>? = null,
 ) {
     val isEnter = key.kind == KeyKind.ENTER
     val isSpace = key.kind == KeyKind.SPACE
@@ -342,12 +347,14 @@ private fun KeyCap(
 
     val background = when {
         isEnter -> if (pressed) tokens.enterPressed else tokens.enterBackground
+        isSpace -> if (pressed) tokens.accentKeyPressed else tokens.accentKeyBackground
         functionKey -> if (pressed) tokens.functionKeyPressed else tokens.functionKeyBackground
         else -> if (pressed) tokens.keyBackgroundPressed else tokens.keyBackground
     }
 
     val labelColor = when {
         isEnter -> tokens.enterLabel
+        isSpace || gliding || (pressed && !functionKey) -> tokens.accentKeyLabel
         functionKey -> tokens.functionKeyLabel
         else -> tokens.keyLabel
     }
@@ -355,7 +362,7 @@ private fun KeyCap(
     val hint = if (key.kind == KeyKind.PERIOD || key.kind == KeyKind.COMMA ||
         (key.kind == KeyKind.CHARACTER && key.labelStyle != KeyLabelStyle.DEVANAGARI)
     ) {
-        key.longPress.firstOrNull()?.takeIf { it.length <= 2 && !it[0].isLetter() }
+        key.longPress.firstOrNull()?.takeIf { it.length in 1..2 && !it[0].isLetter() }
     } else {
         null
     }
@@ -372,7 +379,18 @@ private fun KeyCap(
             }
             .clip(RoundedCornerShape(radius))
             .background(if (gliding) tokens.accentKeyBackground else background)
-            .semantics { contentDescription = keyAccessibilityLabel(key, actionLabel, scriptLabel) },
+            .semantics(mergeDescendants = true) {
+                contentDescription = keyAccessibilityLabel(key, actionLabel, scriptLabel)
+                if (sinkState != null) {
+                    role = Role.Button
+                    onClick {
+                        val sink = sinkState.value
+                        sink.onKeyPressed(key)
+                        sink.onKeyReleased(key)
+                        true
+                    }
+                }
+            },
         contentAlignment = Alignment.Center,
     ) {
         KeyContent(
@@ -387,7 +405,7 @@ private fun KeyCap(
             Text(
                 text = hint,
                 style = latinStyle((labelSize.value * 0.46f).coerceAtLeast(8f).sp, FontWeight.Normal),
-                color = tokens.functionKeyLabel.copy(alpha = 0.75f),
+                color = tokens.iconTint,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(top = 2.dp, end = 5.dp),
@@ -482,7 +500,7 @@ private fun KeyContent(
     when (key.kind) {
         KeyKind.SPACE -> Text(
             text = scriptLabel,
-            style = latinStyle(actionSize, FontWeight.Normal),
+            style = if (containsDevanagari(scriptLabel)) devanagariStyle(actionSize, FontWeight.Medium) else latinStyle(actionSize, FontWeight.Medium),
             color = color,
             softWrap = false,
             maxLines = 1,

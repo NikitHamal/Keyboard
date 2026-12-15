@@ -86,7 +86,7 @@ fun EmojiPanel(
                 onQueryChanged = { sink.onEmojiQueryChanged(it) },
                 modifier = Modifier.weight(1f),
             )
-            if (state.emojiCategory == EmojiCategory.RECENT && !searching) {
+            if (state.emojiCategory == EmojiCategory.RECENT && !searching && entries.isNotEmpty()) {
                 PanelBackButton(
                     label = stringResource(R.string.emoji_recent_clear),
                     tokens = tokens,
@@ -99,7 +99,7 @@ fun EmojiPanel(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(30.dp)
+                    .height(38.dp)
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = tokens.sidePadding),
                 verticalAlignment = Alignment.CenterVertically,
@@ -124,15 +124,15 @@ fun EmojiPanel(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = stringResource(R.string.emoji_empty),
-                    style = latinStyle(12.sp),
+                    text = stringResource(if (searching) R.string.emoji_empty else R.string.recent_empty),
+                    style = latinStyle(14.sp),
                     color = tokens.iconTint,
                     modifier = Modifier.padding(horizontal = 16.dp),
                 )
             }
         } else {
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 40.dp),
+                columns = GridCells.Adaptive(minSize = 44.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
@@ -161,7 +161,7 @@ private fun EmojiCell(entry: EmojiEntry, tokens: KeyboardTokens, onClick: () -> 
     ) {
         Text(
             text = entry.emoji,
-            style = latinStyle(22.sp),
+            style = latinStyle(24.sp),
             maxLines = 1,
         )
     }
@@ -176,7 +176,7 @@ private fun EmojiSearchField(
 ) {
     Box(
         modifier = modifier
-            .height(tokens.toolbarHeight - 8.dp)
+            .height(tokens.toolbarHeight - 4.dp)
             .clip(RoundedCornerShape(tokens.functionCornerRadius))
             .background(tokens.panelSurface)
             .padding(horizontal = 8.dp),
@@ -185,7 +185,7 @@ private fun EmojiSearchField(
         if (query.isEmpty()) {
             Text(
                 text = stringResource(R.string.emoji_search_hint),
-                style = latinStyle(12.sp),
+                style = latinStyle(14.sp),
                 color = tokens.iconTint,
                 maxLines = 1,
             )
@@ -218,7 +218,7 @@ private fun CategoryChip(
     ) {
         Text(
             text = label,
-            style = latinStyle(11.sp, FontWeight.Medium),
+            style = latinStyle(13.sp, FontWeight.Medium),
             color = if (selected) tokens.suggestionChipSelectedText else tokens.functionKeyLabel,
             maxLines = 1,
         )
@@ -239,7 +239,7 @@ private fun PanelBackButton(
 ) {
     Box(
         modifier = Modifier
-            .height(tokens.toolbarHeight - 8.dp)
+            .height(tokens.toolbarHeight - 4.dp)
             .clip(RoundedCornerShape(tokens.functionCornerRadius))
             .background(tokens.functionKeyBackground)
             .clickable(onClick = onClick)
@@ -248,7 +248,7 @@ private fun PanelBackButton(
     ) {
         Text(
             text = label,
-            style = latinStyle(11.sp, FontWeight.Medium),
+            style = latinStyle(13.sp, FontWeight.Medium),
             color = tokens.functionKeyLabel,
             maxLines = 1,
         )

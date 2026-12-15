@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -62,10 +63,11 @@ fun WritePanel(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            ToolChip(stringResource(R.string.write_fix), "शुद्ध", write.tool == WriteTool.FIX, tokens) { sink.onWriteToolRequested(WriteTool.FIX) }
-            ToolChip(stringResource(R.string.write_formal), "आदरार्थी", write.tool == WriteTool.FORMAL, tokens) { sink.onWriteToolRequested(WriteTool.FORMAL) }
-            ToolChip(stringResource(R.string.write_summary), "सारांश", write.tool == WriteTool.SUMMARY, tokens) { sink.onWriteToolRequested(WriteTool.SUMMARY) }
-            Spacer(Modifier.weight(1f))
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                ToolChip(stringResource(R.string.write_fix), stringResource(R.string.write_fix_ne), write.tool == WriteTool.FIX, tokens) { sink.onWriteToolRequested(WriteTool.FIX) }
+                ToolChip(stringResource(R.string.write_formal), stringResource(R.string.write_formal_ne), write.tool == WriteTool.FORMAL, tokens) { sink.onWriteToolRequested(WriteTool.FORMAL) }
+                ToolChip(stringResource(R.string.write_summary), stringResource(R.string.write_summary_ne), write.tool == WriteTool.SUMMARY, tokens) { sink.onWriteToolRequested(WriteTool.SUMMARY) }
+            }
             ActionChip(stringResource(R.string.key_letters), primary = false, tokens = tokens) { sink.onPanelRequested(ImePanel.WRITE) }
         }
 
@@ -82,15 +84,15 @@ fun WritePanel(
                 .weight(1f)
                 .padding(horizontal = 10.dp, vertical = 4.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .background(tokens.functionKeyBackground.copy(alpha = 0.55f))
+                .background(tokens.panelSurface)
                 .padding(horizontal = 12.dp, vertical = 8.dp),
         ) {
             if (message != null) {
                 Text(
                     text = message,
-                    style = latinStyle(13.sp),
+                    style = latinStyle(14.sp),
                     color = tokens.iconTint,
-                    modifier = Modifier.align(Alignment.Center),
+                    modifier = Modifier.align(Alignment.Center).verticalScroll(rememberScrollState()),
                 )
             } else {
                 Text(
@@ -112,7 +114,7 @@ fun WritePanel(
         ) {
             Text(
                 text = stringResource(if (write.selection) R.string.write_scope_selection else R.string.write_scope_field),
-                style = latinStyle(11.sp),
+                style = latinStyle(13.sp),
                 color = tokens.iconTint,
                 maxLines = 1,
                 modifier = Modifier.weight(1f),
@@ -137,7 +139,7 @@ private fun ToolChip(label: String, nepali: String, selected: Boolean, tokens: K
     ) {
         val color = if (selected) tokens.suggestionChipSelectedText else tokens.functionKeyLabel
         Text(text = label, style = latinStyle(12.sp, FontWeight.SemiBold), color = color, maxLines = 1)
-        Text(text = nepali, style = devanagariStyle(10.sp, lineHeightMultiplier = 1.3f), color = color, maxLines = 1)
+        Text(text = nepali, style = devanagariStyle(12.sp, lineHeightMultiplier = 1.3f), color = color, maxLines = 1)
     }
 }
 

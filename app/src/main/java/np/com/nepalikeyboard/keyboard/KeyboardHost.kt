@@ -1,29 +1,19 @@
 package np.com.nepalikeyboard.keyboard
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.draw.rotate
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -228,66 +218,28 @@ private fun TopBar(
     modifier: Modifier = Modifier,
 ) {
     val tokens = LocalKeyboardTokens.current
-    var expanded by remember { mutableStateOf(false) }
-    val showStrip = state.suggestionsVisible || state.isSecure
-    val canToggle = state.toolbarVisible && showStrip
+    val hasSuggestions = state.suggestionsVisible && (state.candidates.isNotEmpty() || state.romanBuffer.isNotEmpty())
+    val showStrip = hasSuggestions || state.isSecure
+    var expanded by remember(state.romanBuffer, state.panel) { mutableStateOf(false) }
     val toolsShown = state.toolbarVisible && (expanded || !showStrip)
-    val typing = state.romanBuffer.isNotEmpty()
-    LaunchedEffect(typing) { if (typing) expanded = false }
-    val rotation by animateFloatAsState(
-        targetValue = if (toolsShown) 180f else 0f,
-        animationSpec = spring(dampingRatio = 0.6f, stiffness = Spring.StiffnessMediumLow),
-        label = "toolbarToggle",
-    )
     Row(
-        modifier = modifier.padding(horizontal = tokens.sidePadding + 2.dp, vertical = 4.dp),
+        modifier = modifier.background(tokens.suggestionBackground).padding(horizontal = tokens.sidePadding),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (canToggle) {
+        if (state.toolbarVisible && showStrip) {
+            val toggleLabel = stringResource(if (toolsShown) R.string.show_candidates else R.string.show_tools)
             Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .background(tokens.functionKeyBackground.copy(alpha = 0.7f))
-                    .clickable { expanded = !expanded }
-                    .semantics { contentDescription = "Tools" },
+                Modifier.size(44.dp).clip(CircleShape).clickable { expanded = !expanded }
+                    .padding(4.dp).background(tokens.accentKeyBackground, CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(
-                    imageVector = Icons.Filled.ChevronRight,
-                    contentDescription = null,
-                    tint = tokens.iconTint,
-                    modifier = Modifier
-                        .size(20.dp)
-                        .rotate(rotation),
-                )
+                Icon(if (toolsShown) Icons.Filled.ChevronRight else Icons.Filled.GridView,
+                    toggleLabel, Modifier.size(20.dp), tint = tokens.accentKeyLabel)
             }
-            Box(Modifier.size(width = 6.dp, height = 1.dp))
         }
-        Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-            AnimatedContent(
-                targetState = toolsShown,
-                transitionSpec = {
-                    (fadeIn(tween(160)) + slideInHorizontally(tween(220)) { if (targetState) it / 5 else -it / 5 })
-                        .togetherWith(fadeOut(tween(110)) + slideOutHorizontally(tween(160)) { if (targetState) -it / 5 else it / 5 })
-                },
-                label = "topBarContent",
-            ) { tools ->
-                if (tools) {
-                    KeyboardToolbar(
-                        state = state,
-                        sink = sink,
-                        scriptLabel = scriptLabel,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
-                    SuggestionStrip(
-                        state = state,
-                        sink = sink,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                }
-            }
+        Box(Modifier.weight(1f).fillMaxHeight()) {
+            if (toolsShown) KeyboardToolbar(state, sink, scriptLabel, Modifier.fillMaxSize())
+            else SuggestionStrip(state, sink, Modifier.fillMaxSize())
         }
     }
 }
@@ -301,9 +253,9 @@ private fun KeyboardToolbar(
 ) {
     val tokens = LocalKeyboardTokens.current
     Row(
-        modifier = modifier,
+        modifier = modifier.horizontalScroll(rememberScrollState()),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceEvenly,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         ToolbarTextButton(
             label = scriptLabel,
@@ -376,8 +328,8 @@ private fun ToolbarTextButton(
 ) {
     Box(
         modifier = Modifier
-            .height(30.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .height(40.dp)
+            .clip(RoundedCornerShape(50))
             .background(tokens.suggestionChipSelected)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp)
@@ -402,7 +354,7 @@ private fun ToolbarIconButton(
 ) {
     Box(
         modifier = Modifier
-            .size(tokens.toolbarHeight - 2.dp)
+            .size(tokens.toolbarHeight)
             .clip(CircleShape)
             .clickable(onClick = onClick)
             .semantics { contentDescription = description },
@@ -442,39 +394,19 @@ private fun OneHandedFrame(
         content()
         return
     }
-    val fraction = widthFraction.coerceIn(0.55f, 0.95f)
-    val dead = 1f - fraction
-
-    Row(modifier = modifier.fillMaxSize()) {
-        if (side == OneHandedSide.RIGHT) Spacer(Modifier.weight(dead))
-        Box(
-            modifier = Modifier
-                .fillMaxHeight()
-                .weight(fraction),
+    val fraction = widthFraction.coerceIn(0.6f, 0.92f)
+    Box(modifier.fillMaxSize()) {
+        val left = side == OneHandedSide.LEFT
+        Box(Modifier.align(if (left) Alignment.CenterStart else Alignment.CenterEnd)
+            .fillMaxWidth(fraction).fillMaxHeight()) { content() }
+        Column(
+            Modifier.align(if (left) Alignment.CenterEnd else Alignment.CenterStart).fillMaxWidth(1f - fraction),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            content()
-            Column(
-                modifier = Modifier
-                    .align(if (side == OneHandedSide.LEFT) Alignment.CenterEnd else Alignment.CenterStart)
-                    .padding(2.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                HandleButton(
-                    icon = Icons.Filled.Fullscreen,
-                    description = stringResource(R.string.key_expand),
-                    tokens = tokens,
-                    onClick = onExpand,
-                )
-                HandleButton(
-                    icon = Icons.Filled.SwapHoriz,
-                    description = stringResource(R.string.key_switch_side),
-                    tokens = tokens,
-                    onClick = onSwitchSide,
-                )
-            }
+            HandleButton(Icons.Filled.Fullscreen, stringResource(R.string.key_expand), tokens, onExpand)
+            HandleButton(Icons.Filled.SwapHoriz, stringResource(R.string.key_switch_side), tokens, onSwitchSide)
         }
-        if (side == OneHandedSide.LEFT) Spacer(Modifier.weight(dead))
     }
 }
 
@@ -487,7 +419,7 @@ private fun HandleButton(
 ) {
     Box(
         modifier = Modifier
-            .size(26.dp)
+            .size(42.dp)
             .clip(RoundedCornerShape(tokens.functionCornerRadius))
             .background(tokens.functionKeyBackground)
             .clickable(onClick = onClick)
@@ -498,7 +430,7 @@ private fun HandleButton(
             imageVector = icon,
             contentDescription = null,
             tint = tokens.functionKeyLabel,
-            modifier = Modifier.size(14.dp),
+            modifier = Modifier.size(20.dp),
         )
     }
 }

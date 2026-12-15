@@ -1,23 +1,23 @@
 package np.com.nepalikeyboard.settings
 
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.material3.MaterialTheme
+import np.com.nepalikeyboard.data.SettingsRepository
+import kotlin.math.roundToInt
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import np.com.nepalikeyboard.ui.theme.LocalKeyboardTokens
-import np.com.nepalikeyboard.ui.theme.latinStyle
 
 /**
  * A labelled slider that only writes when the drag ends.
@@ -44,21 +44,9 @@ fun SettingSliderRow(
 
     SettingsCard(modifier = modifier) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            Text(
-                text = title,
-                style = latinStyle(14.sp, FontWeight.Medium),
-                color = tokens.suggestionText,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (description != null) {
-                Text(
-                    text = description,
-                    style = latinStyle(11.sp),
-                    color = tokens.iconTint,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                RowCopy(title, description, Modifier.weight(1f))
+                Text(valueLabel(local), style = MaterialTheme.typography.titleMedium, color = tokens.iconTintActive)
             }
             Slider(
                 value = local,
@@ -68,15 +56,9 @@ fun SettingSliderRow(
                 steps = steps,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 6.dp),
+                    .padding(top = 6.dp).semantics { contentDescription = title },
             )
-            Text(
-                text = valueLabel(local),
-                style = latinStyle(12.sp, FontWeight.Medium),
-                color = tokens.iconTintActive,
-                modifier = Modifier.padding(top = 2.dp),
-                maxLines = 1,
-            )
+
         }
     }
 }
@@ -94,10 +76,10 @@ fun KeyboardHeightSlider(
         title = title,
         description = description,
         value = scale,
-        valueRange = 0.7f..1.5f,
-        steps = 7,
-        valueLabel = { value -> "${(value * 100).toInt()}%" },
-        onCommit = { onCommit(it.coerceIn(0.7f, 1.5f)) },
+        valueRange = SettingsRepository.MIN_HEIGHT_SCALE..SettingsRepository.MAX_HEIGHT_SCALE,
+        steps = 5,
+        valueLabel = { value -> "${(value * 100).roundToInt()}%" },
+        onCommit = { onCommit(it) },
         modifier = modifier,
     )
 }
@@ -115,10 +97,10 @@ fun KeyRoundnessSlider(
         title = title,
         description = description,
         value = scale,
-        valueRange = 0.5f..2f,
-        steps = 5,
-        valueLabel = { value -> "${(value * 100).toInt()}%" },
-        onCommit = { onCommit(it.coerceIn(0.5f, 2f)) },
+        valueRange = SettingsRepository.MIN_ROUNDNESS..SettingsRepository.MAX_ROUNDNESS,
+        steps = 10,
+        valueLabel = { value -> "${(value * 100).roundToInt()}%" },
+        onCommit = onCommit,
         modifier = modifier,
     )
 }
@@ -138,7 +120,7 @@ fun CursorSensitivitySlider(
         value = speed,
         valueRange = 0.4f..2.5f,
         steps = 6,
-        valueLabel = { value -> "${(value * 100).toInt()}%" },
+        valueLabel = { value -> "${(value * 100).roundToInt()}%" },
         onCommit = { onCommit(it.coerceIn(0.4f, 2.5f)) },
         modifier = modifier,
     )
@@ -159,7 +141,7 @@ fun OneHandedWidthSlider(
         value = fraction,
         valueRange = 0.6f..0.92f,
         steps = 7,
-        valueLabel = { value -> "${(value * 100).toInt()}%" },
+        valueLabel = { value -> "${(value * 100).roundToInt()}%" },
         onCommit = { onCommit(it.coerceIn(0.6f, 0.92f)) },
         modifier = modifier,
     )

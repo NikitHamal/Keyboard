@@ -1,66 +1,41 @@
 package np.com.nepalikeyboard.settings
 
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.foundation.LocalIndication
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material3.Icon
-import androidx.compose.material3.SwitchDefaults
-import androidx.compose.ui.draw.scale
-import np.com.nepalikeyboard.ui.theme.ExpressiveMotion
-import np.com.nepalikeyboard.ui.theme.displayStyle
-
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Switch
-import androidx.compose.runtime.getValue
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.foundation.layout.size
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.Stable
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import np.com.nepalikeyboard.R
 import np.com.nepalikeyboard.data.SettingsRepository
 import np.com.nepalikeyboard.ime.ImeRuntime
-import np.com.nepalikeyboard.ui.theme.KeyboardTokens
-import np.com.nepalikeyboard.ui.theme.LocalKeyboardTokens
-import np.com.nepalikeyboard.ui.theme.devanagariStyle
-import np.com.nepalikeyboard.ui.theme.latinStyle
+import np.com.nepalikeyboard.ui.theme.*
 
-/**
- * Fire-and-forget writer for every settings screen.
- *
- * All writes go through the same [SettingsRepository] the keyboard observes, so
- * a change made here is live in the IME window the next time a snapshot is
- * emitted - no manual refresh, no duplicated state, and no screen that can drift
- * from the keyboard's behaviour.
- */
 @Stable
 class SettingsWriter(
     private val scope: CoroutineScope,
@@ -100,230 +75,147 @@ fun rememberSettingsWriter(): SettingsWriter {
     return remember(context, scope) { SettingsWriter(scope, ImeRuntime.get(context)) }
 }
 
-// ---------------------------------------------------------------------------
-// Building blocks - Material 3 Expressive: oversized radii, tonal containers, springy press + shape morph
-// ---------------------------------------------------------------------------
+@Composable
+internal fun SettingsList(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            .padding(start = 16.dp, end = 16.dp, bottom = 32.dp),
+        content = content,
+    )
+}
 
 @Composable
 fun SettingsSection(title: String, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    Column(modifier = modifier.fillMaxWidth()) {
+    Column(modifier.fillMaxWidth()) {
         Text(
-            text = title.uppercase(),
-            style = latinStyle(11.5.sp, FontWeight.SemiBold, letterSpacing = 1.2.sp),
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(start = 10.dp, top = 20.dp, bottom = 8.dp),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(start = 12.dp, top = 20.dp, bottom = 8.dp).semantics { heading() },
         )
-        content()
+        ConnectedGroup(content = content)
     }
+}
+
+@Composable
+internal fun ConnectedGroup(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Column(
+        modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) { content() }
 }
 
 @Composable
 fun SettingsCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
-    containerColor: androidx.compose.ui.graphics.Color = LocalKeyboardTokens.current.panelSurface,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
     content: @Composable () -> Unit,
 ) {
-    val source = remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed) 0.975f else 1f, ExpressiveMotion.snappy(), label = "cardScale")
-    val corner by animateDpAsState(if (pressed) 14.dp else 22.dp, ExpressiveMotion.snappy(), label = "cardCorner")
-    val shape = RoundedCornerShape(corner)
     Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(vertical = 2.dp)
-            .scale(scale)
-            .clip(shape)
-            .background(containerColor)
-            .then(
-                if (onClick != null) {
-                    Modifier.clickable(interactionSource = source, indication = LocalIndication.current, onClick = onClick)
-                } else {
-                    Modifier
-                },
-            )
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-    ) {
-        content()
+        modifier.fillMaxWidth().clip(RoundedCornerShape(5.dp)).background(containerColor)
+            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+            .padding(horizontal = 18.dp, vertical = 15.dp),
+    ) { content() }
+}
+
+@Composable
+internal fun RowCopy(title: String, description: String?, modifier: Modifier = Modifier) {
+    Column(modifier) {
+        Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+        if (!description.isNullOrBlank()) {
+            Text(description, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp))
+        }
+    }
+}
+
+@Composable
+internal fun DestinationRow(icon: ImageVector, title: String, description: String, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    SettingsCard(onClick = onClick) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            Icon(icon, null, tint = colors.primary)
+            RowCopy(title, description, Modifier.weight(1f))
+            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = colors.onSurfaceVariant)
+        }
     }
 }
 
 @Composable
 fun SettingSwitchRow(
-    title: String,
-    description: String? = null,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    modifier: Modifier = Modifier,
+    title: String, description: String? = null, checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit, modifier: Modifier = Modifier,
 ) {
-    val scheme = MaterialTheme.colorScheme
-    SettingsCard(modifier = modifier, onClick = { onCheckedChange(!checked) }) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(text = title, style = latinStyle(15.5.sp, FontWeight.Medium), color = scheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (description != null) {
-                    Text(
-                        text = description,
-                        style = latinStyle(12.5.sp),
-                        color = scheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 2.dp),
-                        maxLines = 4,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            Spacer(Modifier.width(14.dp))
-            Switch(
-                checked = checked,
-                onCheckedChange = onCheckedChange,
-                thumbContent = if (checked) {
-                    { Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(SwitchDefaults.IconSize)) }
-                } else {
-                    null
-                },
-            )
-        }
+    Row(
+        modifier.fillMaxWidth().clip(RoundedCornerShape(5.dp)).background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .toggleable(checked, role = Role.Switch, onValueChange = onCheckedChange)
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        RowCopy(title, description, Modifier.weight(1f))
+        Switch(checked, onCheckedChange = null, thumbContent = if (checked) {
+            { Icon(Icons.Rounded.Check, null, Modifier.size(SwitchDefaults.IconSize)) }
+        } else null)
     }
 }
 
 @Composable
-fun SettingInfoRow(
-    title: String,
-    value: String,
-    description: String? = null,
-    modifier: Modifier = Modifier,
-) {
-    val scheme = MaterialTheme.colorScheme
-    SettingsCard(modifier = modifier) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(text = title, style = latinStyle(15.5.sp, FontWeight.Medium), color = scheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (description != null) {
-                    Text(
-                        text = description,
-                        style = latinStyle(12.5.sp),
-                        color = scheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 2.dp),
-                        maxLines = 5,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            Spacer(Modifier.width(12.dp))
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(scheme.secondaryContainer)
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-            ) {
-                Text(text = value, style = latinStyle(12.5.sp, FontWeight.SemiBold), color = scheme.onSecondaryContainer, maxLines = 1)
-            }
+fun SettingInfoRow(title: String, value: String, description: String? = null, modifier: Modifier = Modifier) {
+    SettingsCard(modifier) {
+        Column {
+            RowCopy(title, description)
+            if (value.isNotBlank()) Text(value, style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 4.dp))
         }
     }
 }
 
-/**
- * Adaptive choice group. Options keep their natural width and wrap onto the next line instead of being squeezed
- * into equal slots (which truncated labels like "System default"). The selected option morphs into a full pill.
- */
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun <T> SettingChoiceRow(
-    options: List<T>,
-    selected: T,
-    labelOf: @Composable (T) -> String,
-    onSelect: (T) -> Unit,
-    modifier: Modifier = Modifier,
-    devanagari: (T) -> Boolean = { false },
+    options: List<T>, selected: T, labelOf: @Composable (T) -> String, onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier, devanagari: (T) -> Boolean = { false },
 ) {
     val scheme = MaterialTheme.colorScheme
-    androidx.compose.foundation.layout.FlowRow(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(vertical = 3.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+    FlowRow(
+        modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(3.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         for (option in options) {
-            val isSelected = option == selected
-            val text = labelOf(option)
-            val corner by animateDpAsState(if (isSelected) 20.dp else 12.dp, ExpressiveMotion.snappy(), label = "segCorner")
-            val bg by animateColorAsState(if (isSelected) scheme.primaryContainer else scheme.surfaceContainerHigh, ExpressiveMotion.smooth(180), label = "segBg")
-            val fg by animateColorAsState(if (isSelected) scheme.onPrimaryContainer else scheme.onSurfaceVariant, ExpressiveMotion.smooth(180), label = "segFg")
-            Box(
-                modifier = Modifier
-                    .heightIn(min = 40.dp)
-                    .clip(RoundedCornerShape(corner))
-                    .background(bg)
-                    .clickable { onSelect(option) }
-                    .padding(horizontal = 16.dp),
-                contentAlignment = Alignment.Center,
+            val active = option == selected
+            val corner by animateDpAsState(if (active) 24.dp else 6.dp, ExpressiveMotion.snappy(), label = "choice")
+            val bg by animateColorAsState(if (active) scheme.primary else scheme.surfaceContainer, label = "choiceColor")
+            Row(
+                Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(corner)).background(bg)
+                    .selectable(active, role = Role.RadioButton, onClick = { onSelect(option) })
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
             ) {
-                Text(
-                    text = text,
-                    style = if (devanagari(option)) devanagariStyle(14.sp, FontWeight.Normal) else latinStyle(13.5.sp, if (isSelected) FontWeight.Medium else FontWeight.Normal),
-                    color = fg,
-                    maxLines = 1,
-                    softWrap = false,
-                )
+                val color = if (active) scheme.onPrimary else scheme.onSurface
+                if (active) {
+                    Icon(Icons.Rounded.Check, null, Modifier.size(16.dp), tint = color)
+                    Spacer(Modifier.width(5.dp))
+                }
+                Text(labelOf(option), color = color,
+                    style = if (devanagari(option)) devanagariStyle(16.sp, FontWeight.Medium) else MaterialTheme.typography.labelLarge)
             }
         }
     }
 }
 
 @Composable
-fun SettingActionRow(
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    emphasised: Boolean = false,
-) {
-    val scheme = MaterialTheme.colorScheme
-    val source = remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
-    val corner by animateDpAsState(if (pressed) 14.dp else 28.dp, ExpressiveMotion.snappy(), label = "btnCorner")
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(vertical = 3.dp)
-            .heightIn(min = 54.dp)
-            .clip(RoundedCornerShape(corner))
-            .background(if (emphasised) scheme.primary else scheme.secondaryContainer)
-            .clickable(interactionSource = source, indication = LocalIndication.current, onClick = onClick)
-            .padding(horizontal = 20.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            style = latinStyle(15.sp, FontWeight.SemiBold),
-            color = if (emphasised) scheme.onPrimary else scheme.onSecondaryContainer,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
+fun SettingActionRow(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, emphasised: Boolean = false) {
+    val bounds = modifier.fillMaxWidth().heightIn(min = 52.dp)
+    if (emphasised) Button(onClick, bounds) { Text(label) }
+    else FilledTonalButton(onClick, bounds) { Text(label) }
 }
 
 @Composable
-fun SettingStatusDot(active: Boolean, tokens: KeyboardTokens) {
-    val scheme = MaterialTheme.colorScheme
-    val bg by animateColorAsState(if (active) scheme.primary else scheme.surfaceContainerHighest, ExpressiveMotion.smooth(220), label = "dotBg")
-    val size by animateDpAsState(if (active) 26.dp else 22.dp, ExpressiveMotion.bouncy(), label = "dotSize")
-    Box(
-        modifier = Modifier
-            .size(26.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(size)
-                .clip(androidx.compose.foundation.shape.CircleShape)
-                .background(bg),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (active) Icon(Icons.Rounded.Check, contentDescription = null, tint = scheme.onPrimary, modifier = Modifier.size(16.dp))
-        }
-    }
+internal fun ConfirmErase(title: String, message: String, onCancel: () -> Unit, onConfirm: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onCancel, title = { Text(title) }, text = { Text(message) },
+        confirmButton = {
+            TextButton(onClick = onConfirm) { Text(title, color = MaterialTheme.colorScheme.error) }
+        },
+        dismissButton = { TextButton(onClick = onCancel) { Text(stringResource(R.string.common_cancel)) } },
+    )
 }

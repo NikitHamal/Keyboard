@@ -1,47 +1,21 @@
 package np.com.nepalikeyboard.settings
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import np.com.nepalikeyboard.R
 import np.com.nepalikeyboard.keyboard.KeyboardHost
-import np.com.nepalikeyboard.ui.theme.KeyboardTokens
-import np.com.nepalikeyboard.ui.theme.LocalKeyboardTokens
-import np.com.nepalikeyboard.ui.theme.latinStyle
+import np.com.nepalikeyboard.ui.theme.devanagariStyle
 
-/**
- * Live, offline typing sandbox.
- *
- * The keyboard below is the real [KeyboardHost] - the same renderer, gesture
- * machine, phonetic engine and candidate ranker the IME window uses - pointed at
- * an in-memory buffer. Nothing typed here reaches an app, the clipboard or the
- * personal dictionary, and the buffer is dropped when the screen leaves
- * composition (see [SandboxController]).
- */
 @Composable
 fun TypingScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
@@ -49,139 +23,41 @@ fun TypingScreen(modifier: Modifier = Modifier) {
     val controller = remember { SandboxController(context.applicationContext, scope) }
     val state by controller.state.collectAsStateWithLifecycle()
     val sandbox by controller.sandbox.collectAsStateWithLifecycle()
-    val tokens = LocalKeyboardTokens.current
-
-    DisposableEffect(controller) {
-        onDispose { controller.clear() }
-    }
-
-    Column(modifier = modifier.fillMaxSize()) {
-        Text(
-            text = stringResource(R.string.sandbox_title),
-            style = latinStyle(16.sp, FontWeight.Medium),
-            color = tokens.suggestionText,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-        )
-        Text(
-            text = stringResource(R.string.sandbox_body),
-            style = latinStyle(12.sp),
-            color = tokens.iconTint,
-            modifier = Modifier.padding(horizontal = 12.dp),
-        )
-
-        SandboxTargetField(
-            text = sandbox.text,
-            caret = sandbox.caret,
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .padding(12.dp),
-        )
-
-        SandboxStats(
-            romanBuffer = state.romanBuffer,
-            preview = state.composingPreview,
-            candidateCount = state.candidates.size,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp),
-        )
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            SettingActionRow(
-                label = stringResource(R.string.sandbox_clear),
-                onClick = { controller.clear() },
-                modifier = Modifier.weight(1f),
-            )
-        }
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height((SANDBOX_KEYBOARD_DP * state.keyboardHeightScale).dp)
-                .padding(horizontal = 2.dp, vertical = 2.dp),
-        ) {
-            KeyboardHost(state = state, sink = controller)
-        }
-    }
-}
-
-@Composable
-private fun SandboxTargetField(text: String, caret: Int, modifier: Modifier = Modifier) {
-    val tokens = LocalKeyboardTokens.current
-    val safeCaret = caret.coerceIn(0, text.length)
-    val withCaret = buildString(text.length + 1) {
-        append(text, 0, safeCaret)
-        append('\u2502')
-        append(text, safeCaret, text.length)
-    }
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(tokens.functionCornerRadius))
-            .background(tokens.panelSurface)
-            .padding(10.dp),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState()),
-        ) {
-            if (text.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.sandbox_hint),
-                    style = latinStyle(14.sp),
-                    color = tokens.iconTint,
-                )
-            } else {
-                Text(
-                    text = withCaret,
-                    style = latinStyle(16.sp).copy(color = tokens.suggestionText),
-                )
+    val scroll = rememberScrollState()
+    DisposableEffect(controller) { onDispose { controller.clear() } }
+    val caret = sandbox.caret.coerceIn(0, sandbox.text.length)
+    val preview = state.composingPreview.ifEmpty { state.romanBuffer }
+    val empty = sandbox.text.isEmpty() && preview.isEmpty()
+    LaunchedEffect(sandbox.text, preview) { if (sandbox.caretAtEnd) scroll.scrollTo(scroll.maxValue) }
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        val compact = maxHeight < 380.dp
+        val height = minOf((264 * state.keyboardHeightScale).dp, maxHeight * if (compact) 0.72f else 0.64f)
+        Column(Modifier.fillMaxSize()) {
+            if (!compact) Text(stringResource(R.string.sandbox_body), Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Surface(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                Row(Modifier.padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        if (empty) stringResource(R.string.sandbox_hint) else buildString {
+                            append(sandbox.text, 0, caret)
+                            append(preview)
+                            append('│')
+                            append(sandbox.text, caret, sandbox.text.length)
+                        },
+                        modifier = Modifier.weight(1f).verticalScroll(scroll).padding(vertical = 8.dp),
+                        style = if (empty) MaterialTheme.typography.bodyLarge else devanagariStyle(20.sp),
+                        color = if (empty) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                    )
+                    TextButton(onClick = controller::clear, enabled = !empty) { Text(stringResource(R.string.sandbox_clear)) }
+                }
             }
+            if (!compact && state.romanBuffer.isNotEmpty()) {
+                Text(stringResource(R.string.practice_details, state.romanBuffer, state.candidates.size),
+                    Modifier.padding(horizontal = 20.dp, vertical = 6.dp), style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary, maxLines = 1)
+            }
+            KeyboardHost(state, controller, Modifier.fillMaxWidth().height(height))
         }
     }
 }
-
-@Composable
-private fun SandboxStats(
-    romanBuffer: String,
-    preview: String,
-    candidateCount: Int,
-    modifier: Modifier = Modifier,
-) {
-    val tokens = LocalKeyboardTokens.current
-    Row(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        // Engineering read-out: what the roman buffer holds, what the phonetic
-        // engine renders from it, and how many candidates the ranker returned.
-        StatChip(stringResource(R.string.sandbox_literal), romanBuffer.ifEmpty { "-" }, tokens)
-        StatChip(stringResource(R.string.sandbox_candidates), preview.ifEmpty { "-" }, tokens)
-        StatChip(stringResource(R.string.sandbox_engine_ready), candidateCount.toString(), tokens)
-    }
-}
-
-@Composable
-private fun StatChip(label: String, value: String, tokens: KeyboardTokens) {
-    Column {
-        Text(
-            text = label,
-            style = latinStyle(9.sp, FontWeight.Medium),
-            color = tokens.iconTint,
-        )
-        Text(
-            text = value,
-            style = latinStyle(13.sp, FontWeight.Medium),
-            color = tokens.suggestionText,
-        )
-    }
-}
-
-private const val SANDBOX_KEYBOARD_DP = 250f

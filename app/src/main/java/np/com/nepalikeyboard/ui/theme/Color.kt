@@ -31,9 +31,9 @@ internal data class PaletteAnchors(
     val surfaceLight: Color,
     val surfaceDark: Color,
     val onPrimaryLight: Color = Color.White,
-    val onPrimaryDark: Color = Color(0xFF161022),
-    val onContainerLight: Color = Color(0xFF1B1030),
-    val onContainerDark: Color = Color(0xFFEDE3FF),
+    val onPrimaryDark: Color = Color(0xFF101619),
+    val onContainerLight: Color = Color(0xFF161C20),
+    val onContainerDark: Color = Color(0xFFF7F5FA),
 )
 
 // ---------------------------------------------------------------------------
@@ -42,15 +42,15 @@ internal data class PaletteAnchors(
 
 /** Himalaya: the default. Himalayan twilight indigo with snow-lit containers. */
 internal val HimalayaPalette = PaletteAnchors(
-    primary = Color(0xFF5B3FD1),
-    primaryContainer = Color(0xFFE7DEFF),
-    secondary = Color(0xFF5D5A73),
-    secondaryContainer = Color(0xFFE3DFF6),
-    tertiary = Color(0xFF8A4A6B),
-    tertiaryContainer = Color(0xFFFFD8E9),
-    accent = Color(0xFF7F5AF0),
-    surfaceLight = Color(0xFFFBF8FF),
-    surfaceDark = Color(0xFF131018),
+    primary = Color(0xFF00695D),
+    primaryContainer = Color(0xFF9DF2DD),
+    secondary = Color(0xFF465E59),
+    secondaryContainer = Color(0xFFCDE8E0),
+    tertiary = Color(0xFF86512A),
+    tertiaryContainer = Color(0xFFFFDCBD),
+    accent = Color(0xFF009782),
+    surfaceLight = Color(0xFFF6FBF8),
+    surfaceDark = Color(0xFF0E1614),
 )
 
 /** Rhododendron: the national flower. Warm crimson on rose-tinted paper. */
@@ -117,7 +117,7 @@ internal fun schemeFrom(anchors: PaletteAnchors, dark: Boolean): ColorScheme {
     val surface = if (dark) anchors.surfaceDark else anchors.surfaceLight
     val onSurface = if (dark) Color(0xFFE7E1EA) else Color(0xFF1B1B1F)
     val onSurfaceVariant = if (dark) Color(0xFFC9C4D0) else Color(0xFF48454E)
-    val blendTint = if (dark) anchors.primary else anchors.secondary
+    val blendTint = if (dark) lighten(anchors.secondary, 0.48f) else anchors.secondary
 
     // The tonal ladder: lowest = furthest from the wallpaper tone.
     val lowest = lerp(surface, if (dark) Color.Black else Color.White, if (dark) 0.35f else 0.55f)
@@ -125,13 +125,13 @@ internal fun schemeFrom(anchors: PaletteAnchors, dark: Boolean): ColorScheme {
     val container = lerp(surface, blendTint, if (dark) 0.09f else 0.06f)
     val containerHigh = lerp(surface, blendTint, if (dark) 0.14f else 0.10f)
     val containerHighest = lerp(surface, blendTint, if (dark) 0.19f else 0.14f)
-    val bright = lerp(surface, if (dark) Color.White else Color.White, if (dark) 0.06f else 0f)
+    val bright = lerp(surface, Color.White, if (dark) 0.06f else 0f)
 
-    val primary = if (dark) lighten(anchors.primary, 0.22f) else anchors.primary
+    val primary = if (dark) lighten(anchors.primary, 0.58f) else anchors.primary
     val primaryContainer = if (dark) darken(anchors.primary, 0.42f) else anchors.primaryContainer
-    val secondary = if (dark) lighten(anchors.secondary, 0.24f) else anchors.secondary
+    val secondary = if (dark) lighten(anchors.secondary, 0.60f) else anchors.secondary
     val secondaryContainer = if (dark) darken(anchors.secondary, 0.40f) else anchors.secondaryContainer
-    val tertiary = if (dark) lighten(anchors.tertiary, 0.24f) else anchors.tertiary
+    val tertiary = if (dark) lighten(anchors.tertiary, 0.60f) else anchors.tertiary
     val tertiaryContainer = if (dark) darken(anchors.tertiary, 0.40f) else anchors.tertiaryContainer
 
     val onPrimary = if (dark) anchors.onPrimaryDark else anchors.onPrimaryLight
@@ -234,8 +234,8 @@ internal fun amoledify(scheme: ColorScheme): ColorScheme = scheme.copy(
     surfaceContainerLow = Color(0xFF0A0A0C),
     surfaceContainer = Color(0xFF101014),
     surfaceContainerHigh = Color(0xFF16161B),
-    surfaceContainerHighest = Color(0xFF1D1D23),
-    surfaceVariant = Color(0xFF1D1D23),
+    surfaceContainerHighest = Color(0xFF29292F),
+    surfaceVariant = Color(0xFF29292F),
 )
 
 // ---------------------------------------------------------------------------
