@@ -177,15 +177,15 @@ fun <T> SettingChoiceRow(
 ) {
     val scheme = MaterialTheme.colorScheme
     FlowRow(
-        modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(3.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp),
+        modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         for (option in options) {
             val active = option == selected
             val corner by animateDpAsState(if (active) 24.dp else 6.dp, ExpressiveMotion.snappy(), label = "choice")
             val bg by animateColorAsState(if (active) scheme.primary else scheme.surfaceContainer, label = "choiceColor")
             Row(
-                Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(corner)).background(bg)
+                Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(corner)).background(bg)
                     .selectable(active, role = Role.RadioButton, onClick = { onSelect(option) })
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
@@ -195,7 +195,7 @@ fun <T> SettingChoiceRow(
                     Icon(Icons.Rounded.Check, null, Modifier.size(16.dp), tint = color)
                     Spacer(Modifier.width(5.dp))
                 }
-                Text(labelOf(option), color = color,
+                Text(labelOf(option), color = color, maxLines = 1,
                     style = if (devanagari(option)) devanagariStyle(16.sp, FontWeight.Medium) else MaterialTheme.typography.labelLarge)
             }
         }

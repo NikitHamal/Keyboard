@@ -25,6 +25,8 @@
     <string name="key_switch_side">Switch side</string>
     <string name="key_language_switch">Switch language</string>
     <string name="key_layout">Layout</string>
+    <string name="key_change_mode">Change input mode. Current: %1$s</string>
+    <string name="key_more_actions">More keyboard actions</string>
     <string name="key_write_tools">Writing tools</string>
 
     <string name="write_fix">Fix</string>
@@ -235,7 +237,7 @@
     <string name="keyboard_group">Keyboard</string>
     <string name="layout_summary">Language, key rows, height and one-handed mode</string>
     <string name="typing_summary">Suggestions, gestures and clipboard history</string>
-    <string name="feedback_summary">Adjust the feel and sound of each tap</string>
+    <string name="feedback_summary">Set key sounds and haptics</string>
     <string name="privacy_summary">Local storage, sensitive fields and reset</string>
     <string name="diagnostics_summary">Typing speed, dictionary and crash log</string>
     <string name="about_summary">App details</string>

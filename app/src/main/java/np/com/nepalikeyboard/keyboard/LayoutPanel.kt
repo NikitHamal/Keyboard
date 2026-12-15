@@ -2,20 +2,24 @@ package np.com.nepalikeyboard.keyboard
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -26,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -114,15 +119,18 @@ fun LayoutPanel(
                 OneHandedChip(OneHandedSide.LEFT, state, sink, tokens, Modifier.weight(1f))
                 OneHandedChip(OneHandedSide.RIGHT, state, sink, tokens, Modifier.weight(1f))
             }
-            if (state.oneHanded != OneHandedSide.OFF) LabeledSlider(
-                title = stringResource(R.string.one_handed_width),
-                value = state.oneHandedWidthFraction.coerceIn(0.6f, 0.92f),
-                valueRange = 0.6f..0.92f,
-                tokens = tokens,
-                onValueChangeFinished = { value ->
-                    writer.write { setOneHandedWidthFraction(value) }
-                },
-            )
+            if (state.oneHanded != OneHandedSide.OFF) {
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val maxWidthFraction = (1f - 48.dp / maxWidth).coerceIn(0.6f, 0.92f)
+                    LabeledSlider(
+                        title = stringResource(R.string.one_handed_width),
+                        value = state.oneHandedWidthFraction.coerceIn(0.6f, maxWidthFraction),
+                        valueRange = 0.6f..maxWidthFraction,
+                        tokens = tokens,
+                        onValueChangeFinished = { value -> writer.write { setOneHandedWidthFraction(value) } },
+                    )
+                }
+            }
 
             SectionTitle(stringResource(R.string.setting_keyboard_height), tokens)
             LabeledSlider(
@@ -222,10 +230,10 @@ private fun ModeChip(
     }
     Box(
         modifier = modifier
-            .height(44.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(tokens.functionCornerRadius))
             .background(if (selected) tokens.suggestionChipSelected else tokens.functionKeyBackground)
-            .clickable { sink.onModeSelected(mode) },
+            .selectable(selected, role = Role.RadioButton, onClick = { sink.onModeSelected(mode) }),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -257,10 +265,10 @@ private fun OneHandedChip(
     }
     Box(
         modifier = modifier
-            .height(44.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(tokens.functionCornerRadius))
             .background(if (selected) tokens.suggestionChipSelected else tokens.functionKeyBackground)
-            .clickable { sink.onOneHandedChanged(side) },
+            .selectable(selected, role = Role.RadioButton, onClick = { sink.onOneHandedChanged(side) }),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -282,26 +290,20 @@ private fun ToggleChip(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(44.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(tokens.functionCornerRadius))
-            .background(if (checked) tokens.suggestionChipSelected else tokens.functionKeyBackground)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp),
+            .background(tokens.panelSurface)
+            .toggleable(checked, role = Role.Switch, onValueChange = { onClick() })
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = label,
             style = latinStyle(13.sp, FontWeight.Medium),
-            color = if (checked) tokens.suggestionChipSelectedText else tokens.functionKeyLabel,
+            color = tokens.functionKeyLabel,
             modifier = Modifier.weight(1f),
-            maxLines = 1,
         )
-        Text(
-            text = stringResource(if (checked) R.string.common_on else R.string.common_off),
-            style = latinStyle(14.sp, FontWeight.Medium),
-            color = if (checked) tokens.suggestionChipSelectedText else tokens.iconTint,
-            maxLines = 1,
-        )
+        Switch(checked = checked, onCheckedChange = null)
     }
 }
 
@@ -316,18 +318,21 @@ private fun LabeledSlider(
 ) {
     val current = remember { mutableFloatStateOf(value) }
     LaunchedEffect(value) { current.floatValue = value }
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Text(
-            text = title,
-            style = latinStyle(14.sp, FontWeight.Medium),
-            color = tokens.functionKeyLabel,
-            modifier = Modifier.width(100.dp),
-            maxLines = 1,
-        )
+    Column(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = title,
+                style = latinStyle(14.sp, FontWeight.Medium),
+                color = tokens.functionKeyLabel,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = "${(current.floatValue * 100).toInt()}%",
+                style = latinStyle(14.sp, FontWeight.Medium),
+                color = tokens.iconTintActive,
+                maxLines = 1,
+            )
+        }
         Slider(
             value = current.floatValue,
             onValueChange = { updated ->
@@ -336,15 +341,7 @@ private fun LabeledSlider(
             },
             onValueChangeFinished = { onValueChangeFinished(current.floatValue) },
             valueRange = valueRange,
-            modifier = Modifier
-                .weight(1f)
-                .height(40.dp),
-        )
-        Text(
-            text = "${(current.floatValue * 100).toInt()}%",
-            style = latinStyle(14.sp, FontWeight.Medium),
-            color = tokens.iconTintActive,
-            maxLines = 1,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         )
     }
 }
@@ -357,7 +354,7 @@ private fun PanelAction(
 ) {
     Box(
         modifier = Modifier
-            .height(tokens.toolbarHeight - 4.dp)
+            .heightIn(min = tokens.toolbarHeight)
             .clip(RoundedCornerShape(tokens.functionCornerRadius))
             .background(tokens.functionKeyBackground)
             .clickable(onClick = onClick)
