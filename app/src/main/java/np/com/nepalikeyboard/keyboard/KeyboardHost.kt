@@ -344,7 +344,7 @@ private fun ToolbarIconButton(
             .clip(CircleShape)
             .background(if (selected) tokens.functionKeyBackground else Color.Transparent)
             .clickable(role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = description; this.selected = selected },
+            .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
         Icon(
