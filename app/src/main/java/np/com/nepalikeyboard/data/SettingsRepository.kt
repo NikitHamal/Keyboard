@@ -93,6 +93,8 @@ class SettingsRepository(
 
     suspend fun setDefaultLayout(value: LayoutPreference) = write(Keys.DEFAULT_LAYOUT, value.name)
 
+    suspend fun setAutoTransliterate(value: Boolean) = write(Keys.AUTO_TRANSLITERATE, value)
+
     suspend fun setNumberRow(value: Boolean) = write(Keys.NUMBER_ROW, value)
 
     suspend fun setOneHanded(value: OneHandedSide) = write(Keys.ONE_HANDED, value.name)
@@ -159,6 +161,7 @@ class SettingsRepository(
             keyRoundnessScale = (prefs[Keys.ROUNDNESS_SCALE] ?: defaults.keyRoundnessScale)
                 .coerceIn(MIN_ROUNDNESS, MAX_ROUNDNESS),
             defaultLayout = prefs[Keys.DEFAULT_LAYOUT].toEnumOr(defaults.defaultLayout),
+            autoTransliterate = prefs[Keys.AUTO_TRANSLITERATE] ?: defaults.autoTransliterate,
             numberRow = prefs[Keys.NUMBER_ROW] ?: defaults.numberRow,
             oneHanded = prefs[Keys.ONE_HANDED].toEnumOr(defaults.oneHanded),
             oneHandedWidthFraction = (prefs[Keys.ONE_HANDED_WIDTH] ?: defaults.oneHandedWidthFraction)
@@ -191,6 +194,7 @@ class SettingsRepository(
         val HEIGHT_SCALE = floatPreferencesKey("height_scale")
         val ROUNDNESS_SCALE = floatPreferencesKey("roundness_scale")
         val DEFAULT_LAYOUT = stringPreferencesKey("default_layout")
+        val AUTO_TRANSLITERATE = booleanPreferencesKey("auto_transliterate")
         val NUMBER_ROW = booleanPreferencesKey("number_row")
         val ONE_HANDED = stringPreferencesKey("one_handed")
         val ONE_HANDED_WIDTH = floatPreferencesKey("one_handed_width")

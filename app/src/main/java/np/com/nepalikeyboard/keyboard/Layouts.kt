@@ -328,55 +328,51 @@ object LayoutCatalog {
     }
 
     private fun devanagari(numberRow: Boolean, devanagariNumerals: Boolean): KeyboardLayout {
-        val rows = ArrayList<KeyRow>(6)
-        if (numberRow) rows += numberRowKeys(devanagariNumerals, nepaliFlavoured = true)
-
-        // Row 1: dependent vowel signs (matras) + anusvara.
+        // Nepali Unicode Traditional layout: QWERTY positions follow the familiar
+        // Nepali Unicode standard. Shifted forms remain available by long press.
+        fun key(base: String, shifted: String): KeyDef = devanagariKey(
+            output = base,
+            longPress = listOf(shifted),
+        )
+        val rows = ArrayList<KeyRow>(5)
+        if (numberRow) {
+            rows += KeyRow((0..9).map { index ->
+                val asciiDigit = "1234567890"[index]
+                val digit = if (devanagariNumerals) {
+                    np.com.nepalikeyboard.engine.unicode.Devanagari.toDevanagariDigit(asciiDigit).toString()
+                } else asciiDigit.toString()
+                val upper = listOf("ज्ञ", "ई", "घ", "द्ध", "छ", "ट", "ठ", "ड", "ढ", "ण")[index]
+                devanagariKey(digit, longPress = listOf(upper))
+            })
+        }
+        rows += KeyRow(listOf(
+            key("त्र", "त्त"), key("ध", "ड्ढ"), key("भ", "ऐ"), key("च", "द्व"), key("त", "ट्ट"),
+            key("थ", "ठ्ठ"), key("ग", "ऊ"), key("ष", "क्ष"), key("य", "इ"), key("उ", "ए"),
+        ))
         rows += KeyRow(
             keys = listOf(
-                "\u093E", "\u093F", "\u0940", "\u0941", "\u0942",
-                "\u0947", "\u0948", "\u094B", "\u094C", "\u0902",
-            ).map { devanagariKeyWithLongPress(it) },
-        )
-        // Row 2 + 3: the workhorse consonants and the independent vowels that are
-        // not reachable from a matra long-press.
-        rows += KeyRow(
-            keys = listOf(
-                "\u0915", "\u0916", "\u0917", "\u0918", "\u091A",
-                "\u091B", "\u091C", "\u091F", "\u0920", "\u0921",
-            ).map { devanagariKeyWithLongPress(it) },
-        )
-        rows += KeyRow(
-            keys = listOf(
-                "\u0922", "\u0924", "\u0925", "\u0926", "\u0927",
-                "\u0928", "\u092A", "\u092B", "\u092C", "\u0913",
-            ).map { devanagariKeyWithLongPress(it) },
-        )
-        // Row 4: shift into the extended page, more consonants, backspace.
-        rows += KeyRow(
-            keys = buildList {
-                add(functionKey(KeyKind.SHIFT, weight = 1.5f, labelRes = R.string.key_shift))
-                for (letter in listOf("\u092D", "\u092E", "\u092F", "\u0930", "\u0932", "\u0935", "\u0938")) {
-                    add(devanagariKeyWithLongPress(letter))
-                }
-                add(backspaceKey())
-            },
-        )
-        // Row 5: halant, chandrabindu, space, danda, script switch, enter.
-        rows += KeyRow(
-            keys = listOf(
-                symbolsKey(1.5f),
-                devanagariKeyWithLongPress("\u094D"),
-                devanagariKeyWithLongPress("\u0901"),
-                spaceKey(3f),
-                punctKey(KeyKind.PERIOD, output = "\u0964", label = "\u0964", style = KeyLabelStyle.DEVANAGARI, longPress = listOf(".", "\u0965", "\u2026")),
-                functionKey(KeyKind.LAYOUT_SWITCH, weight = 1f, labelRes = R.string.key_layout),
-                enterKey(1.5f),
+                key("ब", "आ"), key("क", "ङ्क"), key("म", "ङ्ग"), key("ा", "ँ"), key("न", "द्द"),
+                key("ज", "झ"), key("व", "ो"), key("प", "फ"), key("ि", "ी"),
             ),
+            indentLeft = 0.5f,
+            indentRight = 0.5f,
         )
+        rows += KeyRow(listOf(
+            functionKey(KeyKind.SHIFT, weight = 1.5f, labelRes = R.string.key_shift),
+            key("श", "क्क"), key("ह", "ह्य"), key("अ", "ऋ"), key("ख", "ॐ"),
+            key("द", "ौ"), key("ल", "द्य"), key("ः", "ड्ड"), backspaceKey(1.5f),
+        ))
+        rows += KeyRow(listOf(
+            symbolsKey(1.4f),
+            punctKey(KeyKind.COMMA, output = "ऽ", label = "ऽ", style = KeyLabelStyle.DEVANAGARI, longPress = listOf("ङ", ",")),
+            punctKey(KeyKind.PERIOD, output = "।", label = "।", style = KeyLabelStyle.DEVANAGARI, longPress = listOf("श्र", ".")),
+            key("र", "रु"),
+            spaceKey(4f),
+            functionKey(KeyKind.LAYOUT_SWITCH, weight = 1f, labelRes = R.string.key_layout),
+            enterKey(1.6f),
+        ))
         return KeyboardLayout(LayoutId.DEVANAGARI, rows)
     }
-
     private fun devanagariAlt(): KeyboardLayout {
         val rows = ArrayList<KeyRow>(5)
         rows += KeyRow(

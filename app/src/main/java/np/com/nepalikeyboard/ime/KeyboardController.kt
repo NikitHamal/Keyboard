@@ -201,6 +201,17 @@ internal class KeyboardController(
             shift = initialShift()
         }
         oneHanded = settings.oneHanded
+        if (settings.autoTransliterate != previous.autoTransliterate && composer.hasRomanInput) {
+            val roman = composer.romanText()
+            val shown = if (settings.autoTransliterate) {
+                composer.previewTransliteration(settings.devanagariNumerals)
+            } else {
+                roman
+            }
+            host.inputConnection?.let { composer.applyBest(it, roman, shown) }
+            composingPreview = shown
+            refreshCandidates()
+        }
         if (settings.keyboardHeightScale != previous.keyboardHeightScale) {
             // The view applies its own size immediately; this keeps the persisted
             // value and the on-screen height in step without waiting for DataStore.
@@ -481,6 +492,17 @@ internal class KeyboardController(
             return
         }
 
+        if (!snapshot.autoTransliterate) {
+            composer.typeRoman(ic, text, snapshot.devanagariNumerals)
+            val roman = composer.romanText()
+            composer.applyBest(ic, roman, roman)
+            composingPreview = roman
+            seedRomanCandidates(roman, roman)
+            if (shift == ShiftState.AUTO || shift == ShiftState.ON) shift = ShiftState.OFF
+            refreshCandidates()
+            return
+        }
+
         val preview = composer.typeRoman(ic, text, snapshot.devanagariNumerals)
         composingPreview = preview ?: composer.previewTransliteration(snapshot.devanagariNumerals)
         seedRomanCandidates(composer.romanText(), composingPreview)
@@ -642,7 +664,7 @@ internal class KeyboardController(
         if (!composer.hasRomanInput) return ""
         val roman = composer.romanText()
         val transliteration = composer.previewTransliteration(snapshot.devanagariNumerals)
-        val best = if (correctedWord == null) tlmBest(roman) else null
+        val best = if (correctedWord == null && snapshot.autoTransliterate) tlmBest(roman) else null
         // Fallback is exactly what is on screen (WYSIWYG), never a silently different spelling.
         val payload = correctedWord ?: best?.text ?: composer.composingFieldText(transliteration)
         if (best?.joinPrev == true && snapshot.joinPadayog) {
@@ -682,6 +704,7 @@ internal class KeyboardController(
      */
     private fun bestCommitForm(): String? {
         val editor = host.editorDescriptor
+        if (!snapshot.autoTransliterate) return null
         if (runtime.tlm != null && !editor.sensitive) return null
         if (editor.sensitive || !editor.autoCorrectAllowed) return null
         val transliteration = composer.previewTransliteration(snapshot.devanagariNumerals)
@@ -1036,7 +1059,7 @@ internal class KeyboardController(
         }
         this.candidates = resolved
         this.candidatesLoading = false
-        if (!predictionOnly && composer.hasRomanInput) {
+        if (!predictionOnly && composer.hasRomanInput && snapshot.autoTransliterate) {
             val roman = composer.romanText()
             val tlmEngine = runtime.tlm
             // With TinyLM the strip leads with the letters as typed (Gboard order); the composing word shows the model pick right behind it.
@@ -1377,6 +1400,7 @@ internal class KeyboardController(
             toolbarVisible = snapshot.showToolbar,
             numberRow = snapshot.numberRow,
             devanagariNumerals = snapshot.devanagariNumerals,
+            autoTransliterate = snapshot.autoTransliterate,
             autoCorrect = snapshot.autoCorrect,
             longPressSymbols = snapshot.longPressSymbols,
             cursorDragEnabled = snapshot.cursorDragEnabled,
