@@ -45,10 +45,10 @@ try:
     touch(120,1790);screen('full')
     touch(750,1474);screen('layout-controls')
     touch(78,1620);screen('restored')
-    for x,y in [(702,1908),(108,1754),(809,1910),(108,1754),(216,1754),(486,1618),(270,1618)]: touch(x,y)
+    for x,y in [(640,1790),(165,1700),(742,1790),(165,1700),(263,1700),(540,1620),(365,1620)]: touch(x,y)
     screen('typing')
-    touch(580,2060);screen('committed')
-    committed=any('नमस्ते' in n.get('text','') for n in nodes if n.get('class')=='android.widget.EditText')
+    touch(580,1870);screen('committed')
+    committed=any(n.get('text','').strip()=='नमस्ते' for n in nodes if n.get('class')=='android.widget.EditText')
     shell('cmd','uimode','night','yes'); shell('settings','put','system','font_scale','1.3')
     time.sleep(2);screen('large-keyboard')
     if 'mInputShown=true' not in shell('dumpsys','input_method'):
