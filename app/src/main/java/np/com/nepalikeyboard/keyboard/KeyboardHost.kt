@@ -7,11 +7,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -22,16 +23,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.Fullscreen
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.ViewWeek
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.Icon
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -39,12 +38,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import np.com.nepalikeyboard.R
@@ -55,7 +55,6 @@ import np.com.nepalikeyboard.ime.KeyboardActionSink
 import np.com.nepalikeyboard.ime.KeyboardMode
 import np.com.nepalikeyboard.ui.theme.KeyboardTokens
 import np.com.nepalikeyboard.ui.theme.LocalKeyboardTokens
-import np.com.nepalikeyboard.ui.theme.latinStyle
 
 /**
  * The complete keyboard window.
@@ -64,8 +63,7 @@ import np.com.nepalikeyboard.ui.theme.latinStyle
  * ```
  * +--------------------------------------------------+
  * | suggestion strip (candidates, or the secure hint) |
- * | toolbar (script, layout, one-handed, emoji,       |
- * |          clipboard, settings, hide)               |
+ * | toolbar (mode, emoji, clipboard, layout, more)    |
  * +--------------------------------------------------+
  * | emoji / clipboard / layout panel  OR  the keys    |
  * +--------------------------------------------------+
@@ -207,8 +205,8 @@ fun KeyboardHost(
 // ---------------------------------------------------------------------------
 
 /**
- * One Gboard-style bar: a round toggle on the left swaps the suggestion strip for the tool row and
- * back. Typing collapses the tools again so suggestions are never hidden while composing.
+ * The left toggle swaps suggestions for the most-used tools. Secondary actions live in More so
+ * every primary control remains visible at phone width.
  */
 @Composable
 private fun TopBar(
@@ -229,7 +227,8 @@ private fun TopBar(
         if (state.toolbarVisible && showStrip) {
             val toggleLabel = stringResource(if (toolsShown) R.string.show_candidates else R.string.show_tools)
             Box(
-                Modifier.size(44.dp).clip(CircleShape).clickable { expanded = !expanded }
+                Modifier.size(tokens.toolbarHeight).clip(CircleShape)
+                    .clickable(role = Role.Button) { expanded = !expanded }
                     .padding(4.dp).background(tokens.accentKeyBackground, CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
@@ -252,96 +251,82 @@ private fun KeyboardToolbar(
     modifier: Modifier = Modifier,
 ) {
     val tokens = LocalKeyboardTokens.current
+    var moreExpanded by remember(state.panel) { mutableStateOf(false) }
     Row(
-        modifier = modifier.horizontalScroll(rememberScrollState()),
+        modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
     ) {
-        ToolbarTextButton(
-            label = scriptLabel,
-            description = stringResource(R.string.key_layout),
+        ToolbarIconButton(
+            icon = Icons.Filled.Language,
+            description = stringResource(R.string.key_change_mode, scriptLabel),
             tokens = tokens,
             onClick = { sink.onCycleModeRequested() },
         )
-        if (!state.isSecure) {
-            ToolbarIconButton(
-                icon = Icons.Filled.AutoFixHigh,
-                description = stringResource(R.string.key_write_tools),
-                tokens = tokens,
-                onClick = { sink.onPanelRequested(ImePanel.WRITE) },
-            )
-        }
         ToolbarIconButton(
             icon = Icons.Filled.EmojiEmotions,
             description = stringResource(R.string.key_emoji),
             tokens = tokens,
+            selected = state.panel == ImePanel.EMOJI,
             onClick = { sink.onPanelRequested(ImePanel.EMOJI) },
         )
         ToolbarIconButton(
             icon = Icons.Filled.ContentPaste,
             description = stringResource(R.string.key_clipboard),
             tokens = tokens,
+            selected = state.panel == ImePanel.CLIPBOARD,
             onClick = { sink.onPanelRequested(ImePanel.CLIPBOARD) },
         )
         ToolbarIconButton(
             icon = Icons.Filled.Tune,
             description = stringResource(R.string.layout_sheet_title),
             tokens = tokens,
+            selected = state.panel == ImePanel.LAYOUT,
             onClick = { sink.onPanelRequested(ImePanel.LAYOUT) },
         )
-        if (state.oneHanded == OneHandedSide.OFF) {
+        Box {
             ToolbarIconButton(
-                icon = Icons.Filled.ViewWeek,
-                description = stringResource(R.string.key_one_handed),
+                icon = Icons.Filled.MoreHoriz,
+                description = stringResource(R.string.key_more_actions),
                 tokens = tokens,
-                onClick = { sink.onOneHandedChanged(OneHandedSide.LEFT) },
+                selected = moreExpanded,
+                onClick = { moreExpanded = true },
             )
-        } else {
-            ToolbarIconButton(
-                icon = Icons.Filled.Fullscreen,
-                description = stringResource(R.string.key_expand),
-                tokens = tokens,
-                onClick = { sink.onOneHandedChanged(OneHandedSide.OFF) },
-            )
+            DropdownMenu(expanded = moreExpanded, onDismissRequest = { moreExpanded = false }) {
+                if (!state.isSecure) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.key_write_tools)) },
+                        onClick = { moreExpanded = false; sink.onPanelRequested(ImePanel.WRITE) },
+                    )
+                }
+                if (state.oneHanded == OneHandedSide.OFF) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.key_one_handed)) },
+                        onClick = { moreExpanded = false; sink.onOneHandedChanged(OneHandedSide.LEFT) },
+                    )
+                } else {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.key_expand)) },
+                        onClick = { moreExpanded = false; sink.onOneHandedChanged(OneHandedSide.OFF) },
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.key_switch_side)) },
+                        onClick = {
+                            moreExpanded = false
+                            sink.onOneHandedChanged(if (state.oneHanded == OneHandedSide.LEFT) OneHandedSide.RIGHT else OneHandedSide.LEFT)
+                        },
+                    )
+                }
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.key_settings)) },
+                    onClick = { moreExpanded = false; sink.onOpenSettings() },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.key_hide)) },
+                    onClick = { moreExpanded = false; sink.onHideKeyboard() },
+                )
+            }
         }
-        ToolbarIconButton(
-            icon = Icons.Filled.Settings,
-            description = stringResource(R.string.key_settings),
-            tokens = tokens,
-            onClick = { sink.onOpenSettings() },
-        )
-        ToolbarIconButton(
-            icon = Icons.Filled.KeyboardArrowDown,
-            description = stringResource(R.string.key_hide),
-            tokens = tokens,
-            onClick = { sink.onHideKeyboard() },
-        )
-    }
-}
-
-@Composable
-private fun ToolbarTextButton(
-    label: String,
-    description: String,
-    tokens: KeyboardTokens,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .height(40.dp)
-            .clip(RoundedCornerShape(50))
-            .background(tokens.suggestionChipSelected)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp)
-            .semantics { contentDescription = description },
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            style = latinStyle(12.sp, FontWeight.Medium),
-            color = tokens.suggestionChipSelectedText,
-            maxLines = 1,
-        )
     }
 }
 
@@ -350,20 +335,22 @@ private fun ToolbarIconButton(
     icon: ImageVector,
     description: String,
     tokens: KeyboardTokens,
+    selected: Boolean = false,
     onClick: () -> Unit,
 ) {
     Box(
         modifier = Modifier
             .size(tokens.toolbarHeight)
             .clip(CircleShape)
-            .clickable(onClick = onClick)
-            .semantics { contentDescription = description },
+            .background(if (selected) tokens.functionKeyBackground else Color.Transparent)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = description; this.selected = selected },
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = tokens.iconTint,
+            tint = if (selected) tokens.iconTintActive else tokens.iconTint,
             modifier = Modifier.size(21.dp),
         )
     }
@@ -395,12 +382,13 @@ private fun OneHandedFrame(
         return
     }
     val fraction = widthFraction.coerceIn(0.6f, 0.92f)
-    Box(modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier.fillMaxSize()) {
         val left = side == OneHandedSide.LEFT
+        val safeFraction = fraction.coerceAtMost((1f - 48.dp / maxWidth).coerceIn(0.6f, 0.92f))
         Box(Modifier.align(if (left) Alignment.CenterStart else Alignment.CenterEnd)
-            .fillMaxWidth(fraction).fillMaxHeight()) { content() }
+            .fillMaxWidth(safeFraction).fillMaxHeight()) { content() }
         Column(
-            Modifier.align(if (left) Alignment.CenterEnd else Alignment.CenterStart).fillMaxWidth(1f - fraction),
+            Modifier.align(if (left) Alignment.CenterEnd else Alignment.CenterStart).fillMaxWidth(1f - safeFraction),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -419,10 +407,10 @@ private fun HandleButton(
 ) {
     Box(
         modifier = Modifier
-            .size(42.dp)
+            .size(tokens.toolbarHeight)
             .clip(RoundedCornerShape(tokens.functionCornerRadius))
             .background(tokens.functionKeyBackground)
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick)
             .semantics { contentDescription = description },
         contentAlignment = Alignment.Center,
     ) {
