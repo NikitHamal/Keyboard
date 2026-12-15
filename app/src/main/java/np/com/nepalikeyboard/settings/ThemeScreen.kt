@@ -52,7 +52,7 @@ fun ThemeScreen(snapshot: SettingsSnapshot, writer: SettingsWriter, modifier: Mo
                 snapshot.dynamicColor, { value -> writer.write { it.setDynamicColor(value) } },
             )
             BoxWithConstraints(Modifier.fillMaxWidth().selectableGroup()) {
-                val columns = if (maxWidth < 320.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.25f) 1 else 2
+                val columns = if (maxWidth < 420.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.25f) 1 else 2
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     for (pair in PaletteId.entries.chunked(columns)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
