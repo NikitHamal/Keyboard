@@ -332,12 +332,13 @@ internal class TlmSeq2Seq(private val w: TlmWeights, val d: Int, private val hea
     private val encSc = FloatArray(64)
     private val encFf = FloatArray(ffDim)
 
-    fun encode(src: IntArray): Enc {
+    fun encode(src: IntArray, stale: (() -> Boolean)?): Enc {
         val s = src.size
         val x = FloatArray(s * d)
         for (i in 0 until s) for (j in 0 until d) x[i * d + j] = se[src[i] * d + j] * sqrtD + sp[i * d + j]
         val y = FloatArray(s * d); val q = FloatArray(s * d); val k = FloatArray(s * d); val v = FloatArray(s * d); val a = FloatArray(s * d); val tmp = FloatArray(d)
         for (l in enc) {
+            if (stale?.invoke() == true) throw TlmStale()
             for (i in 0 until s) { l.n1.apply(x, i * d, y, i * d); l.q.mv(y, i * d, q, i * d); l.k.mv(y, i * d, k, i * d); l.v.mv(y, i * d, v, i * d) }
             for (i in 0 until s) {
                 Nn.attend(q, i * d, k, v, s, a, i * d, heads, d, encSc)
@@ -430,7 +431,7 @@ class KtNeural(bytes: ByteArray, vocabSrc: List<String>, private val tgt: List<S
         ids.add(s2i["<$lang>"]!!)
         val w = if (lower) word.lowercase() else word
         for (c in w) s2i[c.toString()]?.let { ids.add(it) }
-        return net.encode(ids.take(maxSrc).toIntArray())
+        return net.encode(ids.take(maxSrc).toIntArray(), stale)
     }
 
     private fun scoreChunk(e: TlmSeq2Seq.Enc, order: IntArray, from: Int, to: Int, seqs: Array<IntArray?>, out: FloatArray, r: TlmSeq2Seq.Scr) {
@@ -443,6 +444,7 @@ class KtNeural(bytes: ByteArray, vocabSrc: List<String>, private val tgt: List<S
             val cl = r.consumedLen
             while (common < cl && common < t.size - 1 && r.consumed[common] == t[common]) common++
             for (j in common until t.size - 1) {
+                if (stale?.invoke() == true) throw TlmStale()
                 net.step(e, r.dec, t[j], j, r, r.lp[j])
                 r.consumed[j] = t[j]
             }
@@ -535,6 +537,7 @@ class KtNeural(bytes: ByteArray, vocabSrc: List<String>, private val tgt: List<S
             for (b in 0 until k) {
                 if (fin[b]) { cScore[m] = sc[b]; cB[m] = b; cV[m] = 0; m++; continue }
                 if (sc[b] < -5e8f) continue
+                if (stale?.invoke() == true) throw TlmStale()
                 net.step(e, states[b], ys[b][l - 1], l - 1, r, lp)
                 val base = sc[b]
                 for (v in 2 until V) { cScore[m] = base + lp[v]; cB[m] = b; cV[m] = v; m++ }

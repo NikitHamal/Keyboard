@@ -123,3 +123,11 @@ Not compiled locally (no JDK/kotlinc in the sandbox, CI only). CI run 4371464266
 - Upgraded on-device neural weights from the legacy 3-model ensemble (`s2s` + `m2` + `a4kd` + `subword_lm.tsv`, 21 MB) to unified `v6_pro` (`s2s.tlmw` 5.9 MB + `ctx.tlmw` 3.6 MB + `lex_ne.tsv` 3.9 MB = 14 MB total).
 - Single-pass ARM64 NEON inference with zero background ensemble lag.
 - Full 1:1 harness parity with `model/hybrid.py` and `docs/tlm.js`: ZWJ half-ra FSM, direct-stem vibhakti morphology, broadened `ये -> ए` canonicalization, `_ctx` JOIN-disambiguation & caching, and Padayog guards (`प्रति`, `सँगै`, `भन्दा`, `मा`).
+
+## v6 Pro prefix rankings and upstream sync
+
+The keyboard now ships 3,999 precomputed Roman prefix rankings from its own dictionaries, warm-up words and English keep list. `TlmPrefixTable` checks the model fingerprint and checksum on load. Unknown keys and unavailable tables use live inference. Sentence context, agreement and Padayog still run for each request. The table is 1,605,017 bytes before APK compression. Regeneration and replay instructions are in `tools/tlm_jvm_check/README.md`.
+
+`tools/sync_tlm.sh` now selects `docs/model/v6_pro` and the shared context and dictionary files. An isolated sync from `TransliterationLM` at `a0e2ed32` reproduced all seven model assets byte for byte. The Kotlin tokenizer preserves quoted words, mixed-case links and Unicode identifiers. Only one ordinary space allows a Padayog join.
+
+The JVM replay used 47 upstream Byakaran sentences and 887 incremental suggestion requests. The table covered 863 requests. Against `825d881`, the median of three runs per version gave mean latency of 13.97 → 1.25 ms and p95 of 39.87 → 1.15 ms. A separate 291-distinct-prefix run averaged 34.08 → 10.94 ms on the initial pass. Both comparisons matched every ordered suggestion and join flag. These are host JVM engine timings. Device latency and the release build still need Android verification.

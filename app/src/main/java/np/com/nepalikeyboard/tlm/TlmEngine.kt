@@ -123,20 +123,32 @@ class TlmLexicon(text: String) {
     }
 
     /** sorted phonetic skeleton keys for prefix completion */
-    val sortedKeys: Array<String> by lazy { full.keys.toTypedArray().also { it.sort() } }
+    val sortedKeys: Array<String> = full.keys.toTypedArray().also { it.sort() }
 
     /** Most frequent words whose skeleton key starts with [key] (excluding exact-key words), best first. */
     fun completions(key: String, n: Int): List<String> {
         val ks = sortedKeys
         var lo = 0; var hi = ks.size
         while (lo < hi) { val mid = (lo + hi) ushr 1; if (ks[mid] < key) lo = mid + 1 else hi = mid }
-        val out = ArrayList<Pair<String, Int>>(); var scanned = 0
+        // Keep just the best n in scan order. Equal frequencies retain the original stable tie break.
+        val out = ArrayList<String>(n)
+        var scanned = 0
         while (lo < ks.size && ks[lo].startsWith(key) && scanned < 700) {
-            if (ks[lo] != key) for (w in full[ks[lo]]!!.take(2)) out.add(w to (freq[w] ?: 0))
-            lo++; scanned++
+            val k = ks[lo++]
+            scanned++
+            if (k == key) continue
+            val words = full.getValue(k)
+            for (i in 0 until minOf(2, words.size)) {
+                val w = words[i]
+                val f = freq.getValue(w)
+                var pos = out.size
+                while (pos > 0 && freq.getValue(out[pos - 1]) < f) pos--
+                if (pos >= n) continue
+                if (out.size == n) out.removeAt(n - 1)
+                out.add(pos, w)
+            }
         }
-        out.sortByDescending { it.second }
-        return out.take(n).map { it.first }
+        return out
     }
 }
 
@@ -194,7 +206,7 @@ private val ALT_IRAKHE_RE = Regex("irakhe")
 private val WORD_RE = Regex("^[A-Za-z][A-Za-z0-9_']*$")
 private val NUM_RE = Regex("^\\d+(?:[.,]\\d+)*$")
 private val TOKEN_RE = Regex(
-    """https?://\S+|www\.\S+|[\p{L}\p{N}_.+-]+@[\p{L}\p{N}_-]+\.[\p{L}\p{N}_.-]+|[#@][\p{L}\p{N}_]+|[A-Za-z][A-Za-z0-9_']*|\d+(?:[.,]\d+)*|\s+|[\s\S]""",
+    """[Hh][Tt][Tt][Pp][Ss]?://\S+|[Ww][Ww][Ww]\.\S+|[\p{L}\p{M}\p{N}_.+-]+@[\p{L}\p{M}\p{N}_-]+\.[\p{L}\p{M}\p{N}_.-]+|[#@][\p{L}\p{M}\p{N}_]+|[A-Za-z][A-Za-z0-9_]*(?:'+[A-Za-z0-9_]+)*|\d+(?:[.,]\d+)*|\s+|[\s\S]""",
 )
 private val LEFT_TOKEN_RE = Regex("\\s+|[।?!,;:]|[^\\s।?!,;:]+")
 
@@ -260,6 +272,9 @@ class HybridEngine(
 
     /** Direct-table entries marked with '!' in direct_ne.tsv: Stage 2 never overrides them. */
     @Volatile var definitive: Set<String> = emptySet()
+
+    internal var modelFingerprint = 0L
+    internal var prefixes: TlmPrefixTable? = null
 
     private val cache = object : LinkedHashMap<String, TlmRanked>(256, 0.75f, true) {
         override fun removeEldestEntry(e: MutableMap.MutableEntry<String, TlmRanked>) = size > 4000
@@ -394,7 +409,7 @@ class HybridEngine(
 
     /**
      * Ranked candidates (word, score, kind), best first, for ONE roman word.
-     * [deep] = the 3-model ensemble (what the web app shows); otherwise only the main model answers (fast tier, the keystroke path).
+     * [deep] selects an ensemble if one is attached. The bundled v6 Pro model uses the same ranking in both modes.
      */
     @Synchronized
     fun rankWord(roman: String, topn: Int = 5, lang: String = "ne", sent: Boolean = false, deep: Boolean = true): TlmRanked {
@@ -406,14 +421,15 @@ class HybridEngine(
         val ck = if (useEns) deepKey else "$deepKey|s"
         val hit = cache[ck]
         if (hit != null) return hit.take(topn)
-        val res = rank(w, lang, sent, if (useEns) ens!! else neural)
+        val precomputed = if (!useEns && lang == "ne") prefixes?.lookup(w, sent) else null
+        val res = precomputed ?: rank(w, lang, sent, if (useEns) ens!! else neural)
         cache[ck] = res
         return res.take(topn)
     }
 
     private fun rank(w: String, lang: String, sent: Boolean, nn: Neural): TlmRanked {
-        val isCom = lang == "ne" && capCommon(w)
-        val capOn = sent && lang == "ne" && !isCom
+        val isCom = nn !== neural && lang == "ne" && capCommon(w)
+        val capOn = nn !== neural && sent && lang == "ne" && !isCom
         val cap = if (capOn) Ens.CAP else null
         val swc = !sent && isCom
         val e = nn.encodeCap(w, lang, cap, swc)
@@ -441,7 +457,9 @@ class HybridEngine(
         var mx = -1e9
         for (v in pool.values) mx = max(mx, v.lp ?: -1e9)
         val thr = if (sent && !p.shBeam.isNaN()) max(p.beamThr, p.shBeam) else p.beamThr
-        if (lang != "ne" || pool.isEmpty() || mx < thr) {
+        val forceBeam = lang != "ne" || pool.isEmpty()
+        val needsBeam = forceBeam || mx < thr
+        if (needsBeam) {
             if (lang == "ne") {
                 val c2 = comp2Cands(w).filter { it.key !in pool }
                 for ((n, kf) in c2) pool[n] = E(kf.first, kf.second, null)
@@ -470,6 +488,18 @@ class HybridEngine(
                 if (addW.isNotEmpty()) nn.score(ea, addW).forEachIndexed { i, s -> val v = pool[addW[i]]!!; v.lp = max(v.lp ?: -1e9, s.toDouble() - p.altPen) }
             }
         }
+        // The single model ignores ensemble caps. Both sentence modes can use this exact pool
+        // only when they agree on whether to run beam search. Apply the shield separately.
+        if (nn === neural && lang == "ne") {
+            val otherThr = if (!sent && !p.shBeam.isNaN()) max(p.beamThr, p.shBeam) else p.beamThr
+            if (needsBeam == (forceBeam || mx < otherThr)) {
+                cache[cacheKey(lang, !sent, w) + "|s"] = rankPool(w, lang, !sent, pool)
+            }
+        }
+        return rankPool(w, lang, sent, pool)
+    }
+
+    private fun rankPool(w: String, lang: String, sent: Boolean, pool: Map<String, E>): TlmRanked {
         val best = LinkedHashMap<String, Pair<Double, String>>()
         var gmx = -1e9; var gbn: String? = null; var hasStrongLex = false; var hasShortNasal = false; var isChhu = false
         for ((n, x) in pool) {
@@ -520,7 +550,7 @@ class HybridEngine(
                 }
                 NUM_RE.matches(t) && lang == "ne" -> segs.add(Seg(t, t.map { if (it.isDigit()) "०१२३४५६७८९"[it - '0'] else it }.joinToString(""), false))
                 t == "." -> {
-                    val nxt = toks.getOrElse(i + 1) { "" }; val prev = segs.lastOrNull()?.out ?: ""
+                    val nxt = toks.getOrElse(i + 1) { "" }; val prev = prevOf(segs, segs.size)
                     segs.add(Seg(t, if ((nxt.isEmpty() || isWs(nxt)) && prev.isNotEmpty() && isDeva(prev.last())) "।" else t, false))
                 }
                 else -> segs.add(Seg(t, t, false))
@@ -550,7 +580,7 @@ class HybridEngine(
             ) { // s14: थाकि सकेको -> थाकिसकेको
                 res.removeAt(n - 1); val pv = res.last()
                 pv.out = (if (pv.out.endsWith("ी")) pv.out.dropLast(1) + "ि" else pv.out) + g.out; pv.src += " " + g.src; pv.alts = listOf(pv.out); where[i] = res.size - 1
-            } else if (g.word && g.out in join && n >= 2 && isWs(res[n - 1].out) && res[n - 1].out.length == 1 && isDevl(res[n - 2].out.last()) && res[n - 2].out !in join) {
+            } else if (g.word && g.out in join && n >= 2 && res[n - 1].out == " " && isDevl(res[n - 2].out.last()) && res[n - 2].out !in join) {
                 var nxt = ""
                 for (j in i + 1 until segs.size) if (!isWs(segs[j].out)) { nxt = segs[j].out; break }
                 val prevOut = res[n - 2].out
@@ -846,10 +876,11 @@ class HybridEngine(
         val ranked = rk[i] ?: first
         val ordered = LinkedHashSet<String>()
         ordered.add(segs[i].out); ordered.addAll(segs[i].alts); ranked.forEach { ordered.add(it.first) }
-        if (roman.length >= 3) for (w in lex.completions(Keys.rkey(roman), 3)) ordered.add(w)
+        if (ordered.size < n && roman.length >= 3) for (w in lex.completions(Keys.rkey(roman), 3)) ordered.add(w)
         val words = ordered.take(n)
         val joins = BooleanArray(words.size)
-        if (byakaran && segs.size >= 3) for ((j, w) in words.withIndex()) {
+        if (byakaran && segs.size >= 3 && segs[i - 1].out == " ") for ((j, w) in words.withIndex()) {
+            if (w !in join && w !in hon && !SAK_RE.containsMatchIn(w)) continue
             val clone = ArrayList(segs.map { it.copy() }); clone[i].out = w
             val jn = joinSegs(clone); val k = jn.where[i] ?: continue
             joins[j] = jn.head[k] != i

@@ -6,11 +6,11 @@ import org.json.JSONObject
 /**
  * Builds the on-device TinyLM [HybridEngine] from `assets/tlm/`:
  *
- *  * `s2s.tlmw` - stage 1 character seq2seq transducer (1.9M params, int8) for the pure-Kotlin core in `TlmNet.kt`
+ *  * `s2s.tlmw` - v6 Pro character transducer for `TlmNet.kt`
  *  * `ctx.tlmw` + `ctx_vocab.txt` - stage 2 sentence-context scorer (homophones, म/मा, पनि/पानी ...)
- *  * `lex_ne.tsv` - 119k word frequency lexicon, `direct_ne.tsv` - slang / direct table
+ *  * `lex_ne.tsv` - word frequency lexicon, `direct_ne.tsv` - slang / direct table
+ *  * `prefixes.bin` - optional precomputed first-word and sentence rankings for common prefixes
  *
- * No native code is involved (ONNX Runtime was removed to shrink the APK by ~60 MB), so loading cannot crash the process.
  * Call [load] once per process from a background thread.
  */
 object TlmLoader {
@@ -21,25 +21,26 @@ object TlmLoader {
 
     /**
      * [read] returns the bytes of a file under `assets/tlm/` (Android assets in the app, plain files in the JVM harness).
-     * Phase 1 (this call) builds the engine around the main model only so typing works immediately;
-     * [attachExtras] then adds the m2 + a4kd ensemble members and the stem-bigram LM exactly like the web app.
-     * [full] = true does both in one blocking call (JVM harness).
+     * [full] also loads any optional ensemble or stem LM from older model configurations.
+     * Disable [usePrefixes] when regenerating the table so every score comes from the current model.
      */
-    fun load(read: (String) -> ByteArray, full: Boolean = true): HybridEngine {
-        val cfg = JSONObject(read.text("config.json"))
-        val vocab = JSONObject(read.text("vocab.json"))
+    fun load(read: (String) -> ByteArray, full: Boolean = true, usePrefixes: Boolean = true): HybridEngine {
+        val fingerprint = TlmPrefixTable.Fingerprint()
+        fun modelFile(name: String) = read(name).also { fingerprint.add(it) }
+        val cfg = JSONObject(modelFile("config.json").decodeToString())
+        val vocab = JSONObject(modelFile("vocab.json").decodeToString())
         val m = cfg.getJSONObject("cfg")
         val neural = KtNeural(
-            read("s2s.tlmw"),
+            modelFile("s2s.tlmw"),
             vocab.getJSONArray("src").strings(), vocab.getJSONArray("tgt").strings(),
             cfg.getInt("max_src"), m.getInt("d"), m.getInt("h"), m.getInt("enc"), m.getInt("dec"),
             lower = vocab.getJSONArray("src").length() < 50,
         )
 
-        val lex = TlmLexicon(read.text("lex_ne.tsv"))
+        val lex = TlmLexicon(modelFile("lex_ne.tsv").decodeToString())
         val direct = HashMap<String, List<String>>()
         val definitive = HashSet<String>()
-        for (line in read.text("direct_ne.tsv").lineSequence()) {
+        for (line in modelFile("direct_ne.tsv").decodeToString().lineSequence()) {
             val p = line.split('\t')
             if (p.size >= 2) {
                 val v = p.drop(1).toMutableList()
@@ -64,14 +65,22 @@ object TlmLoader {
 
         var ctx: CtxScorer? = null
         if (cfg.optBoolean("ctx", false)) {
-            val words = read.text("ctx_vocab.txt").split('\n').let { if (it.isNotEmpty() && it.last().isEmpty()) it.dropLast(1) else it }
+            val words = read.text("ctx_vocab.txt").lines().dropLastWhile { it.isEmpty() }
             ctx = KtCtx(read("ctx.tlmw"), words, cfg.optInt("ctx_heads", 4))
         }
         val engine = HybridEngine(neural, lex, direct, keep, suffixes, join, params, ctx)
+        engine.modelFingerprint = fingerprint.value
+        if (usePrefixes) {
+            try {
+                engine.prefixes = TlmPrefixTable(read("prefixes.bin"), fingerprint.value)
+            } catch (error: Exception) {
+                notes.add("Prefix table unavailable, using live inference: $error")
+            }
+        }
         engine.definitive = definitive
         mainNeural = neural
         if (full) attachExtras(engine, read)
-        // Warm the JIT so the first real keystroke is fast.
+        // Exercise context scoring and both ranking modes before the first real keystroke.
         engine.suggest("राम ", "namaste", deep = false)
         engine.suggest("", "ma", deep = false)
         return engine
@@ -79,7 +88,7 @@ object TlmLoader {
 
     @Volatile private var mainNeural: KtNeural? = null
 
-    /** Load problems of the optional parts (ensemble members, stem LM); empty when everything loaded. */
+    /** Load problems of the optional parts (prefix table, ensemble members, stem LM); empty when everything loaded. */
     val notes: MutableList<String> = java.util.Collections.synchronizedList(ArrayList())
 
     /** Adds the ensemble members listed in config.json (`ensemble`) and the compact LM (`lm_file`). Every part is optional and failure-tolerant. */
@@ -118,7 +127,7 @@ object TlmLoader {
         }
     }
 
-    private val WARMUP_WORDS = listOf(
+    internal val WARMUP_WORDS = listOf(
         "ma", "ho", "chha", "ra", "ko", "ka", "ki", "le", "lai", "ma", "hami", "timi", "tapai", "k", "ke", "kina", "kasari",
         "ramro", "namaste", "dhanyabad", "nepal", "ghar", "school", "aaja", "bholi", "hijo", "pani", "tara", "ani", "yo", "tyo",
         "jaane", "garne", "bhayo", "hunchha", "chhaina", "xa", "xaina", "khana", "kaam", "dherai", "thorai", "maya", "sathi",
@@ -131,8 +140,7 @@ object TlmLoader {
     )
 
     /**
-     * Ranks the most common typed words once, in the background, so (a) ART's JIT has compiled the inference kernels
-     * before the first real keystroke and (b) those words are already in the engine's LRU cache.
+     * Populate the in-memory ranking cache and exercise context scoring while the keyboard is idle.
      */
     fun warmup(engine: HybridEngine, pauseMs: Long = 6L, deepToo: Boolean = true, stop: () -> Boolean = { false }) {
         var left = ""
