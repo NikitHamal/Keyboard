@@ -100,6 +100,7 @@ internal class KeyboardController(
     private var symbolsAlt = false
     private var devanagariAlt = false
     private var oneHanded: OneHandedSide = OneHandedSide.OFF
+    private var voiceInputAvailable = false
 
     private var candidates: List<Candidate> = emptyList()
     private var candidatesLoading = false
@@ -249,6 +250,7 @@ internal class KeyboardController(
         composingPreview = ""
         justInsertedDanda = false
         composer.reset(host.inputConnection)
+        voiceInputAvailable = host.hasVoiceInputMethod()
         mode = modeForPreference(snapshot.defaultLayout)
         activeNepaliMode = resolveNepaliMode(mode)
         shift = initialShift()
@@ -388,6 +390,7 @@ internal class KeyboardController(
             KeyKind.CLIPBOARD -> togglePanel(ImePanel.CLIPBOARD)
             KeyKind.SETTINGS -> host.openSettings()
             KeyKind.HIDE -> host.hideInputView()
+            KeyKind.VOICE -> onVoiceInputRequested()
             KeyKind.ONE_HANDED -> toggleOneHanded()
             else -> Unit
         }
@@ -1318,6 +1321,21 @@ internal class KeyboardController(
         host.switchToNextInputMethod()
     }
 
+    override fun onVoiceInputRequested() {
+        flushPendingSpace()
+        if (host.editorDescriptor.sensitive) return
+        host.inputConnection?.let { ic ->
+            if (composer.hasRomanInput) {
+                commitRoman(ic, correctedWord = bestCommitForm())
+                candidates = emptyList()
+            }
+        }
+        panel = ImePanel.NONE
+        clearWrite()
+        publish()
+        host.switchToVoiceInputMethod()
+    }
+
     override fun onOneHandedChanged(side: OneHandedSide) {
         oneHanded = side
         scope.launch { runtime.settings.setOneHanded(side) }
@@ -1468,6 +1486,7 @@ internal class KeyboardController(
             composingPreview = composingPreview,
             suggestionsVisible = snapshot.showSuggestions,
             toolbarVisible = snapshot.showToolbar,
+            voiceInputAvailable = voiceInputAvailable,
             numberRow = snapshot.numberRow,
             devanagariNumerals = snapshot.devanagariNumerals,
             autoTransliterate = snapshot.autoTransliterate,

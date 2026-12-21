@@ -4,12 +4,14 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.inputmethodservice.InputMethodService
+import android.os.Build
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
+import android.view.inputmethod.InputMethodSubtype
 import android.widget.FrameLayout
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.AbstractComposeView
@@ -324,6 +326,70 @@ class NepaliImeService : InputMethodService(), ImeHost {
         } catch (error: RuntimeException) {
             KeyboardLog.w("showInputMethodPicker failed: ${error.message}")
         }
+    }
+
+    override fun hasVoiceInputMethod(): Boolean = findEnabledVoiceSubtype() != null
+
+    override fun switchToVoiceInputMethod() {
+        val manager = try {
+            getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        } catch (error: RuntimeException) {
+            KeyboardLog.w("InputMethodManager lookup failed: ${error.message}")
+            null
+        }
+        val target = if (manager != null) findEnabledVoiceSubtype(manager) else null
+        val token = try {
+            window?.window?.attributes?.token
+        } catch (error: RuntimeException) {
+            KeyboardLog.w("IME window token lookup failed: ${error.message}")
+            null
+        }
+        VoiceImeHandoff.switchToVoiceSubtype(
+            sdkInt = Build.VERSION.SDK_INT,
+            target = target,
+            windowToken = token,
+            switchApi28 = { id, subtype ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    switchInputMethod(id, subtype)
+                }
+            },
+            switchLegacy = { windowToken, id, subtype ->
+                @Suppress("DEPRECATION")
+                manager?.setInputMethodAndSubtype(windowToken, id, subtype)
+            },
+            showPicker = { switchToNextInputMethod() },
+            onError = { error -> KeyboardLog.w("switchToVoiceInputMethod failed: ${error.message}") },
+        )
+    }
+
+    private fun findEnabledVoiceSubtype(
+        providedManager: InputMethodManager? = null,
+    ): VoiceImeHandoff.Target<InputMethodSubtype>? = try {
+        val manager = providedManager
+            ?: (getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
+        if (manager == null) {
+            null
+        } else {
+            val enabledImes = manager.enabledInputMethodList.orEmpty()
+            VoiceImeHandoff.findFirstVoiceTarget(
+                enabledImes = enabledImes,
+                ownPackageName = packageName,
+                imeIdOf = { it.id },
+                packageNameOf = { it.packageName },
+                subtypesOf = { imi ->
+                    try {
+                        manager.getEnabledInputMethodSubtypeList(imi, true).orEmpty()
+                    } catch (error: RuntimeException) {
+                        KeyboardLog.w("getEnabledInputMethodSubtypeList failed for ${imi.id}: ${error.message}")
+                        emptyList()
+                    }
+                },
+                modeOf = { it.mode },
+            )
+        }
+    } catch (error: RuntimeException) {
+        KeyboardLog.w("Voice IME subtype detection failed: ${error.message}")
+        null
     }
 
     // -----------------------------------------------------------------------

@@ -28,6 +28,12 @@ interface ImeHost {
 
     /** Switches to the next input method (system picker when only one is enabled). */
     fun switchToNextInputMethod()
+
+    /** True when at least one enabled system IME exposes a voice subtype. */
+    fun hasVoiceInputMethod(): Boolean
+
+    /** Switches directly to an enabled system voice IME subtype, falling back to the picker. */
+    fun switchToVoiceInputMethod()
 }
 
 /**
