@@ -93,6 +93,7 @@ internal class KeyboardController(
     private var defaultLayoutApplied = false
 
     private var mode: KeyboardMode = KeyboardMode.ROMAN
+    private var activeNepaliMode: KeyboardMode = KeyboardMode.ROMAN
     private var shift: ShiftState = ShiftState.AUTO
     private var panel: ImePanel = ImePanel.NONE
     private var showingSymbols = false
@@ -197,6 +198,7 @@ internal class KeyboardController(
         if (!defaultLayoutApplied || settings.defaultLayout != previous.defaultLayout) {
             defaultLayoutApplied = true
             mode = modeForPreference(settings.defaultLayout)
+            activeNepaliMode = resolveNepaliMode(mode)
             shift = initialShift()
         }
         oneHanded = settings.oneHanded
@@ -393,6 +395,8 @@ internal class KeyboardController(
                 publish(layout = layoutForCurrentState())
             }
 
+            KeyKind.LAYOUT_SWITCH -> togglePanel(ImePanel.LAYOUT)
+
             else -> Unit
         }
     }
@@ -515,7 +519,7 @@ internal class KeyboardController(
         val prevRoman = if (hadWord) composer.romanText() else ""
         val isNumericOrLatin = hadWord && (
             composer.isDigitOnlyBuffer() ||
-                runtime.tlm?.keepsLatin(prevRoman) == true
+                keepsLatin(prevRoman)
             )
         if (hadWord) {
             commitRoman(ic, correctedWord = if (isNumericOrLatin) prevRoman else null)
@@ -704,6 +708,8 @@ internal class KeyboardController(
         if (!snapshot.autoTransliterate) return null
         if (runtime.tlm != null && !editor.sensitive) return null
         if (editor.sensitive || !editor.autoCorrectAllowed) return null
+        val roman = composer.romanText()
+        if (keepsLatin(roman)) return roman
         val transliteration = composer.previewTransliteration(snapshot.devanagariNumerals)
         if (transliteration.isEmpty()) return null
         val lexicon = runtime.lexicon ?: return null
@@ -744,13 +750,19 @@ internal class KeyboardController(
 
     private var spaceWaitMs = SPACE_WAIT_MS
 
+    private fun keepsLatin(roman: String): Boolean {
+        if (runtime.tlm?.keepsLatin(roman) == true) return true
+        if (host.editorDescriptor.sensitive) return false
+        return runtime.learning.keepsLatin(roman)
+    }
+
     /** True when the worker has not yet produced its final answer for the word on screen. */
     private fun shouldDeferSpace(): Boolean {
         if (runtime.tlm == null || host.editorDescriptor.sensitive) return false
         val roman = composer.romanText()
         if (submittedRoman != roman || submittedGeneration != generation) return false
         for (c in roman) if (!(c in 'a'..'z' || c in 'A'..'Z' || c == '\'')) return false
-        if (runtime.tlm?.keepsLatin(roman) == true) return false
+        if (keepsLatin(roman)) return false
         return !engine.isFinal(generation)
     }
 
@@ -773,7 +785,9 @@ internal class KeyboardController(
         val tlm = runtime.tlm ?: return null
         if (host.editorDescriptor.sensitive) return null
         for (c in roman) if (!(c in 'a'..'z' || c in 'A'..'Z' || c == '\'')) return null
-        if (tlm.keepsLatin(roman)) return Candidate(text = roman, kind = CandidateKind.LITERAL)
+        if (tlm.keepsLatin(roman) || runtime.learning.keepsLatin(roman)) {
+            return Candidate(text = roman, kind = CandidateKind.LITERAL)
+        }
         if (submittedRoman != roman || submittedGeneration != generation) return null
         val list = engine.awaitPublished(submittedGeneration, spaceWaitMs) ?: return null
         return list.firstOrNull { it.kind == CandidateKind.TRANSLITERATION }
@@ -791,6 +805,15 @@ internal class KeyboardController(
             }
             val previous = lastCommittedWord
             learnWord(candidate.text, roman)
+            if (!host.editorDescriptor.sensitive) {
+                if (candidate.kind == CandidateKind.LITERAL && isAsciiLatinMatch(candidate.text, roman)) {
+                    runtime.learning.recordLatinSelection(roman)
+                    scheduleLearningFlush()
+                } else if (candidate.usesDevanagari) {
+                    runtime.learning.demoteLatinSelection(roman)
+                    scheduleLearningFlush()
+                }
+            }
             if (previous != null && previous != candidate.text) {
                 runtime.learning.recordBigram(previous, candidate.text)
             }
@@ -829,13 +852,7 @@ internal class KeyboardController(
     // -----------------------------------------------------------------------
 
     private fun cycleMode() {
-        setMode(
-            when (mode) {
-                KeyboardMode.ROMAN -> KeyboardMode.NATIVE
-                KeyboardMode.NATIVE -> KeyboardMode.ENGLISH
-                KeyboardMode.ENGLISH -> KeyboardMode.ROMAN
-            },
-        )
+        setMode(nextToggledMode(mode, activeNepaliMode))
     }
 
     override fun onCycleModeRequested() {
@@ -848,6 +865,9 @@ internal class KeyboardController(
 
     /** Switching scripts mid-sentence finishes the word in progress first. */
     private fun setMode(next: KeyboardMode) {
+        if (next == KeyboardMode.ROMAN || next == KeyboardMode.NATIVE) {
+            activeNepaliMode = next
+        }
         if (next == mode) {
             panel = ImePanel.NONE
             clearWrite()
@@ -977,7 +997,7 @@ internal class KeyboardController(
         val shown = composer.composingFieldText(preview)
         val list = ArrayList<Candidate>(2)
         list += Candidate(text = roman, kind = CandidateKind.LITERAL, score = Int.MAX_VALUE)
-        val keepLat = runtime.tlm?.keepsLatin(roman) == true
+        val keepLat = keepsLatin(roman)
         if (!keepLat && shown.isNotEmpty() && shown != roman) {
             list += Candidate(
                 text = shown,
@@ -1060,7 +1080,7 @@ internal class KeyboardController(
             val roman = composer.romanText()
             val tlmEngine = runtime.tlm
             // With TinyLM the strip leads with the letters as typed (Gboard order); the composing word shows the model pick right behind it.
-            val top = if (tlmEngine != null && !tlmEngine.keepsLatin(roman)) {
+            val top = if (tlmEngine != null && !keepsLatin(roman)) {
                 resolved.firstOrNull { it.kind != CandidateKind.LITERAL } ?: resolved.firstOrNull()
             } else {
                 resolved.firstOrNull()
@@ -1423,7 +1443,7 @@ internal class KeyboardController(
         if (next != current) _state.value = next
     }
 
-    private companion object {
+    internal companion object {
         const val CONTEXT_LOOKBACK = 64
         const val LEFT_CONTEXT_CHARS = 120
         const val SPACE_WAIT_MS = 12L
@@ -1435,5 +1455,28 @@ internal class KeyboardController(
         const val LEARNING_FLUSH_DELAY_MS = 4_000L
         const val HEIGHT_PERSIST_DELAY_MS = 220L
         const val WRITE_WAIT_MS = 15_000L
+
+        internal fun resolveNepaliMode(mode: KeyboardMode): KeyboardMode = when (mode) {
+            KeyboardMode.ROMAN, KeyboardMode.NATIVE -> mode
+            KeyboardMode.ENGLISH -> KeyboardMode.ROMAN
+        }
+
+        internal fun nextToggledMode(current: KeyboardMode, activeNepaliMode: KeyboardMode): KeyboardMode =
+            if (current == KeyboardMode.ENGLISH) resolveNepaliMode(activeNepaliMode) else KeyboardMode.ENGLISH
+
+        internal fun isAsciiLatinMatch(candidateText: String, roman: String): Boolean {
+            if (roman.length < 2) return false
+            if (!candidateText.equals(roman, ignoreCase = true)) return false
+            var hasLetter = false
+            for (index in roman.indices) {
+                val c = roman[index]
+                when {
+                    c in 'a'..'z' || c in 'A'..'Z' -> hasLetter = true
+                    c == '\'' -> Unit
+                    else -> return false
+                }
+            }
+            return hasLetter
+        }
     }
 }
