@@ -50,15 +50,17 @@ interface ImeHost {
  */
 internal class CompositionController(
     private val host: ImeHost,
-    private val clock: () -> Long = { SystemClock.uptimeMillis() },
+    private val uptimeMillis: () -> Long = SystemClock::uptimeMillis,
 ) {
 
     private val buffer = StringBuilder(INITIAL_BUFFER)
     private val previewBuilder = StringBuilder(INITIAL_BUFFER * 2)
-    private val extractedRequest = ExtractedTextRequest().also {
-        it.flags = 0
-        it.hintMaxChars = EXTRACT_HINT_CHARS
-        it.hintMaxLines = 1
+    private val extractedRequest by lazy(LazyThreadSafetyMode.NONE) {
+        ExtractedTextRequest().also {
+            it.flags = 0
+            it.hintMaxChars = EXTRACT_HINT_CHARS
+            it.hintMaxLines = 1
+        }
     }
 
     private var composingActive = false
@@ -85,7 +87,7 @@ internal class CompositionController(
     }
 
     /** True when the current selection callback is outside our recent self-edit window (user/app moved the caret). */
-    fun isExternalSelectionUpdate(): Boolean = clock() - lastSelfEditAt > SELF_EDIT_WINDOW_MS
+    fun isExternalSelectionUpdate(): Boolean = uptimeMillis() - lastSelfEditAt > SELF_EDIT_WINDOW_MS
 
     /** Called for every `onUpdateSelection`: an update long after our last edit is the user/app moving the caret. */
     fun noteSelectionUpdate() {
@@ -93,7 +95,7 @@ internal class CompositionController(
     }
 
     private fun touched() {
-        lastSelfEditAt = clock()
+        lastSelfEditAt = uptimeMillis()
     }
 
     private fun mirrorAppend(text: String) {
@@ -175,9 +177,6 @@ internal class CompositionController(
 
     private fun resetField() {
         fieldText = ""
-        bestRoman = ""
-        bestText = ""
-        sessionBest.clear()
     }
 
     /**
@@ -213,9 +212,6 @@ internal class CompositionController(
             buffer.setLength(0)
             buffer.append(roman)
             fieldText = word
-            bestRoman = roman
-            bestText = word
-            sessionBest[roman] = word
             composingActive = true
             true
         } catch (_: RuntimeException) {
@@ -223,12 +219,6 @@ internal class CompositionController(
             false
         }
     }
-
-    /**
-     * Model spellings already shown for prefixes of the word being typed. Backspacing (or retyping) back to a prefix
-     * therefore shows the model's spelling on the very same frame instead of flashing the rule-based preview.
-     */
-    private val sessionBest = HashMap<String, String>()
 
     /**
      * Called from `onUpdateSelection`. When the framework reports that our
@@ -265,19 +255,19 @@ internal class CompositionController(
     // Romanized (phonetic) input
     // -----------------------------------------------------------------------
 
-    /** Appends a roman character and re-renders the preview. Returns the preview. */
-    fun typeRoman(ic: InputConnection, text: String, devanagariDigits: Boolean): String? {
+    /** Appends a roman character and updates the composing region with the literal Roman text. */
+    fun typeRoman(ic: InputConnection, text: String): String? {
         if (text.isEmpty()) return null
         if (buffer.length + text.length > MAX_BUFFER) {
             // Extremely long uncommitted word: flush instead of growing forever.
             commitComposition(ic, buffer.toString())
         }
         buffer.append(text)
-        return render(ic, devanagariDigits)
+        return renderRoman(ic)
     }
 
-    /** Removes one roman code point. Returns the new preview, or null when empty. */
-    fun backspaceRoman(ic: InputConnection, devanagariDigits: Boolean): String? {
+    /** Removes one roman code point. Returns the remaining Roman text, or empty string when cleared. */
+    fun backspaceRoman(ic: InputConnection): String? {
         if (buffer.isEmpty()) return null
         val deleteCount = if (buffer.length >= 2 &&
             Character.isLowSurrogate(buffer[buffer.length - 1]) &&
@@ -299,7 +289,7 @@ internal class CompositionController(
             resetField()
             return ""
         }
-        return render(ic, devanagariDigits)
+        return renderRoman(ic)
     }
 
     /** Transliteration of the current buffer without touching the editor. */
@@ -311,48 +301,17 @@ internal class CompositionController(
     }
 
     /**
-     * What the composing region currently shows. Devanagari at all times (like Gboard's Hindi transliteration):
-     * the rule-based preview appears instantly on each keystroke and is upgraded in place to the TinyLM pick the
-     * moment the model answers ([applyBest]). Nothing but this string is ever committed on Space.
+     * What the composing region currently shows. Kept as literal Roman text while typing so the editor is
+     * only replaced with Devanagari when the user presses Space or selects a suggestion.
      */
     private var fieldText: String = ""
-    private var bestRoman: String = ""
-    private var bestText: String = ""
 
     /** Exactly what the composing region currently shows. */
     fun composingFieldText(fallbackPreview: String): String =
         if (composingActive && fieldText.isNotEmpty()) fieldText else fallbackPreview
 
-    /**
-     * Upgrades the composing region to the model's pick for [roman]. No-op when the buffer has moved on, when the
-     * text is already on screen, or when the composition is gone. Returns true when the editor was touched.
-     */
-    fun applyBest(ic: InputConnection, roman: String, text: String): Boolean {
-        if (!composingActive || text.isEmpty() || buffer.length != roman.length) return false
-        if (buffer.toString() != roman) return false
-        bestRoman = roman
-        bestText = text
-        sessionBest[roman] = text
-        if (text == fieldText) return false
-        return try {
-            ic.setComposingText(text, 1)
-            touched()
-            fieldText = text
-            true
-        } catch (_: RuntimeException) {
-            false
-        }
-    }
-
-    private fun render(ic: InputConnection, devanagariDigits: Boolean): String {
-        previewBuilder.setLength(0)
-        PhoneticEngine.transliterateInto(buffer, previewBuilder, devanagariDigits)
-        val preview = previewBuilder.toString()
-        val shown = if (bestText.isNotEmpty() && bestRoman.length == buffer.length && bestRoman.contentEquals(buffer)) {
-            bestText
-        } else {
-            sessionBest[buffer.toString()] ?: preview
-        }
+    private fun renderRoman(ic: InputConnection): String {
+        val shown = buffer.toString()
         try {
             if (shown != fieldText || !composingActive) ic.setComposingText(shown, 1)
             touched()
@@ -361,7 +320,7 @@ internal class CompositionController(
         } catch (_: RuntimeException) {
             composingActive = false
         }
-        return preview
+        return shown
     }
 
     /**
@@ -598,10 +557,12 @@ internal class CompositionController(
     /** Text a writing tool works on, with its absolute range in the document. */
     class ToolTarget(val text: String, val start: Int, val end: Int, val selection: Boolean)
 
-    private val toolRequest = ExtractedTextRequest().also {
-        it.flags = 0
-        it.hintMaxChars = TOOL_MAX_CHARS + 1
-        it.hintMaxLines = Int.MAX_VALUE
+    private val toolRequest by lazy(LazyThreadSafetyMode.NONE) {
+        ExtractedTextRequest().also {
+            it.flags = 0
+            it.hintMaxChars = TOOL_MAX_CHARS + 1
+            it.hintMaxLines = Int.MAX_VALUE
+        }
     }
 
     /** The selection, or the whole field when nothing is selected; null if the app exposes no text or it is too long. */

@@ -89,7 +89,7 @@ class CompositionControllerTest {
         val rewritten = "म घर गएँ।"
         val ic = FakeInputConnection(initialText = original, caret = original.length)
         var now = 1_000L
-        val controller = CompositionController(FakeImeHost(ic), clock = { now })
+        val controller = CompositionController(FakeImeHost(ic), uptimeMillis = { now })
 
         val target = controller.readToolTarget(ic)
         assertNotNull(target)

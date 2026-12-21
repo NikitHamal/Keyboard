@@ -235,12 +235,13 @@ class CandidateEngine(
         // the intended transliteration, so it is pinned here - which makes the
         // strip, the space bar and auto-correct all agree on one word. Unknown
         // words (names, transliterated English) keep the literal rendering.
+        val keepLatin = learning.keepsLatin(buffer)
         val devanagari = exactEntry?.word ?: transliteration
         if (devanagari.isNotEmpty() && devanagari != buffer) {
             result += Candidate(
                 text = devanagari,
-                hint = buffer,
-                kind = CandidateKind.TRANSLITERATION,
+                hint = if (keepLatin) null else buffer,
+                kind = if (keepLatin) CandidateKind.LEXICAL else CandidateKind.TRANSLITERATION,
                 score = LITERAL_TRANSLITERATION_SCORE,
             )
         }
@@ -303,7 +304,7 @@ class CandidateEngine(
         return buffer.length <= 34
     }
 
-    /** TinyLM path: stage-1 ranked words, stage-2 context rerank, Padayog flags; literal chip last. */
+    /** TinyLM path: stage-1 ranked words, stage-2 context rerank, Padayog flags; literal chip first. */
     private fun handleTlm(tlm: HybridEngine, request: Request.Roman, deep: Boolean): List<Candidate> {
         val buffer = request.buffer
         val generation = request.generation
@@ -312,29 +313,14 @@ class CandidateEngine(
             stale = { latestGeneration.get() != generation },
         )
         pendingDeep = !deep && suggestion.pending
-        val result = ArrayList<Candidate>(MAX_CANDIDATES)
-        val seen = HashSet<String>()
-        // The letters exactly as typed always lead the strip (Gboard order); the TinyLM pick is the highlighted chip right after it.
-        result += Candidate(text = buffer, kind = CandidateKind.LITERAL, score = Int.MAX_VALUE)
-        for ((index, word) in suggestion.words.withIndex()) {
-            if (!seen.add(word)) continue
-            result += Candidate(
-                text = word,
-                hint = if (index == 0) buffer else null,
-                kind = if (index == 0) CandidateKind.TRANSLITERATION else CandidateKind.LEXICAL,
-                score = 10_000 - index,
-                joinPrev = suggestion.joins.getOrElse(index) { false },
-            )
-        }
-        // A word the user taught the keyboard for exactly this roman key goes right behind the top pick.
-        val lowercase = PhoneticEngine.asciiLowercase(buffer)
-        val personal = learning.personalState.value.firstOrNull {
-            it.roman.isNotEmpty() && it.roman.lowercase() == lowercase && it.word !in seen
-        }
-        if (personal != null) {
-            result.add(minOf(1, result.size), Candidate(text = personal.word, hint = personal.roman, kind = CandidateKind.PERSONAL, score = 9_000))
-        }
-        return if (result.size > MAX_CANDIDATES) ArrayList(result.subList(0, MAX_CANDIDATES)) else result
+        val keepLatin = tlm.keepsLatin(buffer) || learning.keepsLatin(buffer)
+        return buildTlmCandidates(
+            buffer = buffer,
+            words = suggestion.words,
+            joins = suggestion.joins,
+            keepLatin = keepLatin,
+            personalWords = learning.personalState.value,
+        )
     }
 
     private fun handlePrediction(request: Request.Prediction): List<Candidate> {
@@ -457,5 +443,51 @@ class CandidateEngine(
         /** Devanagari digits helper reused by the IME when committing numbers. */
         fun localizeDigits(text: String, devanagari: Boolean): String =
             if (devanagari) Devanagari.digitsToDevanagari(text) else text
+
+        internal fun buildTlmCandidates(
+            buffer: String,
+            words: List<String>,
+            joins: BooleanArray,
+            keepLatin: Boolean,
+            personalWords: List<np.com.nepalikeyboard.data.PersonalWord>,
+        ): List<Candidate> {
+            val result = ArrayList<Candidate>(MAX_CANDIDATES)
+            val seen = HashSet<String>()
+            val lowercase = PhoneticEngine.asciiLowercase(buffer)
+            // The letters exactly as typed always lead the strip (Gboard order); the TinyLM pick is the highlighted chip right after it unless kept Latin.
+            result += Candidate(text = buffer, kind = CandidateKind.LITERAL, score = Int.MAX_VALUE)
+            seen.add(buffer)
+            seen.add(lowercase)
+            var emitted = 0
+            for ((index, word) in words.withIndex()) {
+                if (word.equals(buffer, ignoreCase = true) || !seen.add(word)) continue
+                val isPrimaryTransliteration = !keepLatin && emitted == 0
+                result += Candidate(
+                    text = word,
+                    hint = if (isPrimaryTransliteration) buffer else null,
+                    kind = if (isPrimaryTransliteration) CandidateKind.TRANSLITERATION else CandidateKind.LEXICAL,
+                    score = 10_000 - index,
+                    joinPrev = joins.getOrElse(index) { false },
+                )
+                emitted++
+            }
+            // A word the user taught the keyboard for exactly this roman key goes right behind the top pick,
+            // except when the literal Latin chip itself is the promoted target or matches the personal word.
+            if (!keepLatin) {
+                val personal = personalWords.firstOrNull {
+                    it.roman.isNotEmpty() &&
+                        it.roman.lowercase() == lowercase &&
+                        !it.word.equals(buffer, ignoreCase = true) &&
+                        it.word !in seen
+                }
+                if (personal != null) {
+                    result.add(
+                        minOf(1, result.size),
+                        Candidate(text = personal.word, hint = personal.roman, kind = CandidateKind.PERSONAL, score = 9_000),
+                    )
+                }
+            }
+            return if (result.size > MAX_CANDIDATES) ArrayList(result.subList(0, MAX_CANDIDATES)) else result
+        }
     }
 }
