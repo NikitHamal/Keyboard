@@ -128,10 +128,12 @@ class SandboxController(
         activeNepaliMode = if (mode == KeyboardMode.NATIVE) KeyboardMode.NATIVE else KeyboardMode.ROMAN
         scope.launch {
             runtime.settings.snapshotState.collect { settings ->
-                val transliterationChanged = settings.autoTransliterate != snapshot.autoTransliterate
+                val transliterationChanged = settings.autoTransliterate != snapshot.autoTransliterate ||
+                    settings.nepanglishChatKeep != snapshot.nepanglishChatKeep
                 val utilitiesChanged = settings.smartUtilitiesEnabled != snapshot.smartUtilitiesEnabled ||
                     settings.devanagariNumerals != snapshot.devanagariNumerals
                 snapshot = settings
+                runtime.tlm?.chatKeepEnabled = settings.nepanglishChatKeep
                 oneHanded = settings.oneHanded
                 if (transliterationChanged && roman.isNotEmpty()) {
                     preview = roman.toString()

@@ -81,6 +81,9 @@ fun TypingScreen(modifier: Modifier = Modifier) {
                 TextButton(
                     onClick = { scope.launch { runtime.settings.setAutoTransliterate(!settings.autoTransliterate) } },
                 ) { Text(stringResource(if (settings.autoTransliterate) R.string.transliteration_on else R.string.transliteration_off)) }
+                TextButton(
+                    onClick = { scope.launch { runtime.settings.setNepanglishChatKeep(!settings.nepanglishChatKeep) } },
+                ) { Text(stringResource(if (settings.nepanglishChatKeep) R.string.chat_keep_on else R.string.chat_keep_off)) }
                 TextButton(onClick = controller::clear, enabled = !empty) {
                     Text(stringResource(R.string.sandbox_clear))
                 }
