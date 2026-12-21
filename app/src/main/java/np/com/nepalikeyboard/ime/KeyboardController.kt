@@ -109,6 +109,7 @@ internal class KeyboardController(
     private var justInsertedDanda = false
 
     private var clipboardEntries: List<ClipboardEntry> = emptyList()
+    private var inputViewVisible = false
     private var clipboardObserving = false
     private var emojiRecents: List<String> = emptyList()
     private var emojiQuery = ""
@@ -235,6 +236,7 @@ internal class KeyboardController(
     /** Input view became visible: a fresh session starts here. */
     fun onInputViewShown() {
         cancelPendingSpace()
+        inputViewVisible = true
         defaultLayoutApplied = false
         panel = ImePanel.NONE
         clearWrite()
@@ -258,6 +260,7 @@ internal class KeyboardController(
     /** Input view hidden: nothing may keep writing into the editor. */
     fun onInputViewHidden() {
         cancelPendingSpace()
+        inputViewVisible = false
         composer.reset(host.inputConnection)
         panel = ImePanel.NONE
         clearWrite()
@@ -290,6 +293,7 @@ internal class KeyboardController(
         symbolsAlt = false
         devanagariAlt = false
         shift = initialShift()
+        syncClipboardObservation()
         publish(layout = layoutForCurrentState())
         refreshCandidates()
     }
@@ -297,14 +301,24 @@ internal class KeyboardController(
     /** The editor went away with no successor. */
     fun editorFinished() {
         cancelPendingSpace()
+        inputViewVisible = false
         composer.reset(host.inputConnection)
         composer.clearBuffer()
         candidates = emptyList()
         composingPreview = ""
         justInsertedDanda = false
         generation++
+        syncClipboardObservation()
         publish()
         flushLearning()
+    }
+
+    /** Service is being torn down: release any external listeners immediately. */
+    fun onDestroy() {
+        cancelPendingSpace()
+        inputViewVisible = false
+        clipboardObserving = false
+        runtime.clipboard.stopObservation()
     }
 
     /**
@@ -1379,7 +1393,11 @@ internal class KeyboardController(
     // -----------------------------------------------------------------------
 
     private fun syncClipboardObservation() {
-        val shouldObserve = snapshot.clipboardEnabled
+        val shouldObserve = shouldObserveClipboard(
+            inputViewVisible = inputViewVisible,
+            clipboardEnabled = snapshot.clipboardEnabled,
+            editorSensitive = host.editorDescriptor.sensitive,
+        )
         if (shouldObserve == clipboardObserving) return
         clipboardObserving = shouldObserve
         if (shouldObserve) {
@@ -1432,6 +1450,7 @@ internal class KeyboardController(
     private fun publish(layout: KeyboardLayout? = null) {
         val current = _state.value
         val resolvedLayout = layout ?: current.layout ?: layoutForCurrentState()
+        val editor = host.editorDescriptor
         val next = ImeUiState(
             ready = ready,
             mode = mode,
@@ -1442,7 +1461,7 @@ internal class KeyboardController(
             showingSymbols = showingSymbols,
             symbolsAlt = symbolsAlt,
             devanagariAlt = devanagariAlt,
-            editor = host.editorDescriptor,
+            editor = editor,
             candidates = candidates,
             candidatesLoading = candidatesLoading,
             romanBuffer = composer.romanText(),
@@ -1466,8 +1485,8 @@ internal class KeyboardController(
             oneHandedWidthFraction = snapshot.oneHandedWidthFraction,
             keyboardHeightScale = snapshot.keyboardHeightScale,
             keyRoundnessScale = snapshot.keyRoundnessScale,
-            clipboardEntries = clipboardEntries,
-            clipboardEnabled = snapshot.clipboardEnabled,
+            clipboardEntries = if (editor.sensitive) emptyList() else clipboardEntries,
+            clipboardEnabled = snapshot.clipboardEnabled && !editor.sensitive,
             emojiRecents = emojiRecents,
             emojiQuery = emojiQuery,
             emojiCategory = emojiCategory,
@@ -1489,6 +1508,12 @@ internal class KeyboardController(
         const val LEARNING_FLUSH_DELAY_MS = 4_000L
         const val HEIGHT_PERSIST_DELAY_MS = 220L
         const val WRITE_WAIT_MS = 15_000L
+
+        internal fun shouldObserveClipboard(
+            inputViewVisible: Boolean,
+            clipboardEnabled: Boolean,
+            editorSensitive: Boolean,
+        ): Boolean = inputViewVisible && clipboardEnabled && !editorSensitive
 
         internal fun resolveNepaliMode(mode: KeyboardMode): KeyboardMode = when (mode) {
             KeyboardMode.ROMAN, KeyboardMode.NATIVE -> mode
