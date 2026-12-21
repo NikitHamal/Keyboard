@@ -10,6 +10,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import np.com.nepalikeyboard.data.LearningRepository
 import np.com.nepalikeyboard.engine.unicode.Devanagari
+import np.com.nepalikeyboard.engine.utility.UtilityEngine
 import np.com.nepalikeyboard.tlm.HybridEngine
 import np.com.nepalikeyboard.tlm.TlmStale
 import np.com.nepalikeyboard.util.WorkerThreads
@@ -52,6 +53,7 @@ class CandidateEngine(
             val previousWord: String?,
             val devanagariDigits: Boolean,
             val leftContext: String,
+            val smartUtilitiesEnabled: Boolean = true,
             val submittedAt: Long = System.nanoTime(),
         ) : Request
 
@@ -59,6 +61,9 @@ class CandidateEngine(
             val generation: Long,
             val previousWord: String?,
             val devanagariPrefix: String?,
+            val devanagariDigits: Boolean = false,
+            val leftContext: String = "",
+            val smartUtilitiesEnabled: Boolean = true,
         ) : Request
     }
 
@@ -165,6 +170,7 @@ class CandidateEngine(
         previousWord: String?,
         devanagariDigits: Boolean,
         leftContext: String = "",
+        smartUtilitiesEnabled: Boolean = true,
     ) {
         latestGeneration.set(generation)
         np.com.nepalikeyboard.tlm.TlmTuning.lastKeystrokeNanos = System.nanoTime()
@@ -175,18 +181,29 @@ class CandidateEngine(
                 previousWord = previousWord,
                 devanagariDigits = devanagariDigits,
                 leftContext = leftContext,
+                smartUtilitiesEnabled = smartUtilitiesEnabled,
             ),
         )
     }
 
     /** Queues next-word prediction work for an empty composition. */
-    fun submitPrediction(generation: Long, previousWord: String?, devanagariPrefix: String? = null) {
+    fun submitPrediction(
+        generation: Long,
+        previousWord: String?,
+        devanagariPrefix: String? = null,
+        devanagariDigits: Boolean = false,
+        leftContext: String = "",
+        smartUtilitiesEnabled: Boolean = true,
+    ) {
         latestGeneration.set(generation)
         requests.trySend(
             Request.Prediction(
                 generation = generation,
                 previousWord = previousWord,
                 devanagariPrefix = devanagariPrefix,
+                devanagariDigits = devanagariDigits,
+                leftContext = leftContext,
+                smartUtilitiesEnabled = smartUtilitiesEnabled,
             ),
         )
     }
@@ -204,10 +221,20 @@ class CandidateEngine(
         val buffer = request.buffer
         if (buffer.isEmpty()) return emptyList()
 
+        val utilityCandidates = if (request.smartUtilitiesEnabled) {
+            UtilityEngine.match(
+                buffer = buffer,
+                leftContext = request.leftContext,
+                devanagariDigits = request.devanagariDigits,
+            )
+        } else {
+            emptyList()
+        }
+
         val tlm = tlmProvider()
         if (tlm != null && isTlmWord(buffer)) {
             try {
-                return handleTlm(tlm, request, deep)
+                return mergeUtilityCandidates(handleTlm(tlm, request, deep), utilityCandidates)
             } catch (error: TlmStale) {
                 throw error
             } catch (error: Throwable) {
@@ -296,7 +323,7 @@ class CandidateEngine(
             if (candidate.text == buffer || candidate.text == devanagari) continue
             result += candidate
         }
-        return result
+        return mergeUtilityCandidates(result, utilityCandidates)
     }
 
     private fun isTlmWord(buffer: String): Boolean {
@@ -324,6 +351,20 @@ class CandidateEngine(
     }
 
     private fun handlePrediction(request: Request.Prediction): List<Candidate> {
+        val utilityCandidates = if (request.smartUtilitiesEnabled) {
+            UtilityEngine.match(
+                buffer = "",
+                leftContext = request.leftContext,
+                devanagariDigits = request.devanagariDigits,
+            )
+        } else {
+            emptyList()
+        }
+        val base = computePredictions(request)
+        return mergeUtilityCandidates(base, utilityCandidates)
+    }
+
+    private fun computePredictions(request: Request.Prediction): List<Candidate> {
         val lexicon = lexiconProvider()
         val previous = request.previousWord
         val prefix = request.devanagariPrefix
@@ -488,6 +529,42 @@ class CandidateEngine(
                 }
             }
             return if (result.size > MAX_CANDIDATES) ArrayList(result.subList(0, MAX_CANDIDATES)) else result
+        }
+
+        /**
+         * Inserts [utilities] right after the primary transliteration pick (keeping literal and
+         * transliteration first) without duplicating existing candidates or exceeding [maxCandidates].
+         */
+        internal fun mergeUtilityCandidates(
+            base: List<Candidate>,
+            utilities: List<Candidate>,
+            maxCandidates: Int = MAX_CANDIDATES,
+        ): List<Candidate> {
+            if (utilities.isEmpty()) return base
+            val insertAt = when {
+                base.size >= 2 &&
+                    base[0].kind == CandidateKind.LITERAL &&
+                    base[1].kind == CandidateKind.TRANSLITERATION -> 2
+                base.isNotEmpty() &&
+                    (base[0].kind == CandidateKind.LITERAL || base[0].kind == CandidateKind.TRANSLITERATION) -> 1
+                else -> 0
+            }
+            val merged = ArrayList<Candidate>(minOf(base.size + utilities.size, maxCandidates))
+            val seen = HashSet<String>(maxCandidates * 2)
+            for (i in 0 until insertAt) {
+                val c = base[i]
+                if (seen.add(c.text)) merged += c
+            }
+            for (u in utilities) {
+                if (merged.size >= maxCandidates) break
+                if (seen.add(u.text)) merged += u
+            }
+            for (i in insertAt until base.size) {
+                if (merged.size >= maxCandidates) break
+                val c = base[i]
+                if (seen.add(c.text)) merged += c
+            }
+            return merged
         }
     }
 }
