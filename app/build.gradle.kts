@@ -18,8 +18,6 @@ android {
         versionCode = 1
         versionName = "1.0.0"
 
-        vectorDrawables.useSupportLibrary = true
-
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -118,7 +116,6 @@ kotlin {
         freeCompilerArgs.addAll(
             "-Xjvm-default=all",
             "-Xconsistent-data-class-copy-visibility",
-            "-opt-in=kotlin.RequiresOptIn",
         )
     }
 }
