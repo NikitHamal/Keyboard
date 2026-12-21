@@ -44,9 +44,8 @@ internal interface EditorTarget {
     fun noteSelectionUpdate() = Unit
     fun reconcileSelection(composingStart: Int, composingEnd: Int, selectionStart: Int, selectionEnd: Int): Boolean = false
     fun invalidateMirror() = Unit
-    fun typeRoman(text: String, devanagariDigits: Boolean): String?
-    fun backspaceRoman(devanagariDigits: Boolean): String?
-    fun applyBest(roman: String, text: String): Boolean
+    fun typeRoman(text: String): String?
+    fun backspaceRoman(): String?
     fun commitComposition(text: String?): String
     fun commitJoined(text: String): String
     fun popRecentCommitIfMatches(trailingWord: String): String?
@@ -62,6 +61,8 @@ internal interface EditorTarget {
     fun readTextBefore(count: Int): String?
     fun isAtSentenceStart(): Boolean
     fun trailingWord(text: String): String? = trailingWordOf(text)
+    fun trailingAsciiWordAtCaret(): String?
+    fun hasWordCharAfterCaret(): Boolean
     fun readToolTarget(): ToolTarget?
     fun replaceToolTarget(target: ToolTarget, replacement: String): Boolean
     fun performEditorAction() = Unit
@@ -77,9 +78,6 @@ internal class CompositionBuffer {
     private val previewBuilder = StringBuilder(128)
     var composingActive = false
     var fieldText = ""
-    var bestRoman = ""
-    var bestText = ""
-    val sessionBest = HashMap<String, String>()
     private val recentCommits = ArrayDeque<Pair<String, String>>(16)
 
     val hasRomanInput: Boolean get() = roman.isNotEmpty()
@@ -97,7 +95,7 @@ internal class CompositionBuffer {
         if (composingActive && fieldText.isNotEmpty()) fieldText else fallbackPreview
 
     fun resetField() {
-        fieldText = ""; bestRoman = ""; bestText = ""; sessionBest.clear()
+        fieldText = ""
     }
 
     fun clear() {
@@ -125,18 +123,8 @@ internal class CompositionBuffer {
 
     fun setReopened(word: String, romanKey: String) {
         roman.setLength(0); roman.append(romanKey)
-        fieldText = word; bestRoman = romanKey; bestText = word
-        sessionBest[romanKey] = word; composingActive = true
-    }
-
-    fun computeShown(devanagariDigits: Boolean): Pair<String, String> {
-        val preview = previewTransliteration(devanagariDigits)
-        val shown = if (bestText.isNotEmpty() && bestRoman.length == roman.length && bestRoman.contentEquals(roman)) {
-            bestText
-        } else {
-            sessionBest[roman.toString()] ?: preview
-        }
-        return preview to shown
+        fieldText = word
+        composingActive = true
     }
 
     fun backspaceCodePoint(): Boolean {
@@ -147,12 +135,6 @@ internal class CompositionBuffer {
         ) 2 else 1
         roman.setLength(roman.length - n)
         return true
-    }
-
-    fun canApplyBest(romanKey: String, text: String): Boolean {
-        if (!composingActive || text.isEmpty() || roman.length != romanKey.length || roman.toString() != romanKey) return false
-        bestRoman = romanKey; bestText = text; sessionBest[romanKey] = text
-        return text != fieldText
     }
 }
 
@@ -174,12 +156,10 @@ internal class LiveEditorTarget(
     override fun reconcileSelection(composingStart: Int, composingEnd: Int, selectionStart: Int, selectionEnd: Int): Boolean =
         composer.reconcileSelection(composingStart, composingEnd, selectionStart, selectionEnd)
     override fun invalidateMirror() = composer.invalidateMirror()
-    override fun typeRoman(text: String, devanagariDigits: Boolean): String? =
-        host.inputConnection?.let { composer.typeRoman(it, text, devanagariDigits) }
-    override fun backspaceRoman(devanagariDigits: Boolean): String? =
-        host.inputConnection?.let { composer.backspaceRoman(it, devanagariDigits) }
-    override fun applyBest(roman: String, text: String): Boolean =
-        host.inputConnection?.let { composer.applyBest(it, roman, text) } ?: false
+    override fun typeRoman(text: String): String? =
+        host.inputConnection?.let { composer.typeRoman(it, text) }
+    override fun backspaceRoman(): String? =
+        host.inputConnection?.let { composer.backspaceRoman(it) }
     override fun commitComposition(text: String?): String =
         host.inputConnection?.let { composer.commitComposition(it, text) } ?: ""
     override fun commitJoined(text: String): String =
@@ -201,6 +181,10 @@ internal class LiveEditorTarget(
     override fun leftContextText(max: Int): String = host.inputConnection?.let { composer.leftContextText(it, max) } ?: ""
     override fun readTextBefore(count: Int): String? = host.inputConnection?.let { composer.readTextBefore(it, count) }
     override fun isAtSentenceStart(): Boolean = host.inputConnection?.let { composer.isAtSentenceStart(it) } ?: false
+    override fun trailingAsciiWordAtCaret(): String? =
+        host.inputConnection?.let { composer.trailingAsciiWordAtCaret(it) }
+    override fun hasWordCharAfterCaret(): Boolean =
+        host.inputConnection?.let { composer.hasWordCharAfterCaret(it) } ?: false
     override fun readToolTarget(): ToolTarget? = host.inputConnection?.let { composer.readToolTarget(it) }
     override fun replaceToolTarget(target: ToolTarget, replacement: String): Boolean =
         host.inputConnection?.let { composer.replaceToolTarget(it, target, replacement) } ?: false

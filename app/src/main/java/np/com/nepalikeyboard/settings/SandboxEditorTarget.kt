@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import np.com.nepalikeyboard.engine.unicode.Devanagari
 import np.com.nepalikeyboard.engine.unicode.Graphemes
 import np.com.nepalikeyboard.ime.CompositionBuffer
+import np.com.nepalikeyboard.ime.CompositionController
 import np.com.nepalikeyboard.ime.EditorDescriptor
 import np.com.nepalikeyboard.ime.EditorTarget
 import np.com.nepalikeyboard.ime.ToolTarget
@@ -47,23 +48,17 @@ internal class SandboxEditorTarget(
     override fun clearBuffer() = comp.clear()
     override fun popRecentCommitIfMatches(trailingWord: String): String? = comp.popRecentCommitIfMatches(trailingWord)
 
-    override fun typeRoman(text: String, devanagariDigits: Boolean): String? {
+    override fun typeRoman(text: String): String? {
         if (text.isEmpty()) return null
         if (comp.roman.length + text.length > MAX_BUFFER) commitComposition(comp.romanText())
         comp.roman.append(text)
-        return renderRoman(devanagariDigits)
+        return renderRoman()
     }
 
-    override fun backspaceRoman(devanagariDigits: Boolean): String? {
+    override fun backspaceRoman(): String? {
         if (!comp.backspaceCodePoint()) return null
         if (comp.roman.isEmpty()) { comp.clear(); return "" }
-        return renderRoman(devanagariDigits)
-    }
-
-    override fun applyBest(roman: String, text: String): Boolean {
-        if (!comp.canApplyBest(roman, text)) return false
-        comp.fieldText = text
-        return true
+        return renderRoman()
     }
 
     override fun commitComposition(text: String?): String {
@@ -172,6 +167,15 @@ internal class SandboxEditorTarget(
 
     override fun isAtSentenceStart(): Boolean = isSentenceStartText(readTextBefore(CAPITALIZATION_LOOKBACK))
 
+    override fun trailingAsciiWordAtCaret(): String? =
+        CompositionController.trailingAsciiWord(readTextBefore(PREVIOUS_WORD_LOOKBACK))
+
+    override fun hasWordCharAfterCaret(): Boolean {
+        if (caret < 0 || caret >= text.length) return false
+        val c = text[caret]
+        return c in 'a'..'z' || c in 'A'..'Z' || Devanagari.isDevanagariBlock(c)
+    }
+
     override fun readToolTarget(): ToolTarget? {
         val s = text.toString()
         return if (s.isBlank() || s.length > TOOL_MAX_CHARS) null else ToolTarget(s, 0, s.length, selection = false)
@@ -188,10 +192,11 @@ internal class SandboxEditorTarget(
         reset(); text.setLength(0); caret = 0; emitSandbox()
     }
 
-    private fun renderRoman(devanagariDigits: Boolean): String {
-        val (preview, shown) = comp.computeShown(devanagariDigits)
-        comp.fieldText = shown; comp.composingActive = true
-        return preview
+    private fun renderRoman(): String {
+        val shown = comp.romanText()
+        comp.fieldText = shown
+        comp.composingActive = true
+        return shown
     }
 
     private fun insert(value: String) {
@@ -208,6 +213,7 @@ internal class SandboxEditorTarget(
     private companion object {
         const val MAX_BUFFER = 128
         const val CAPITALIZATION_LOOKBACK = 16
+        const val PREVIOUS_WORD_LOOKBACK = 64
         const val TOOL_MAX_CHARS = 20_000
     }
 }

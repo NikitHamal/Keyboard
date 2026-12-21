@@ -14,16 +14,17 @@ class SandboxEditorTargetTest {
     fun romanCompositionAndCommitUpdatesSandboxState() {
         val target = SandboxEditorTarget()
 
-        val preview = target.typeRoman("namaste", devanagariDigits = false)
-        assertEquals("नमस्ते", preview)
+        val shown = target.typeRoman("namaste")
+        assertEquals("namaste", shown)
         assertTrue(target.hasRomanInput)
         assertEquals("namaste", target.romanText())
-        assertEquals("नमस्ते", target.composingFieldText(""))
+        assertEquals("नमस्ते", target.previewTransliteration(devanagariDigits = false))
+        assertEquals("namaste", target.composingFieldText(""))
         // Uncommitted composition is rendered via ImeUiState.composingPreview, not sandbox.text.
         assertEquals("", target.sandbox.value.text)
         assertEquals(0, target.sandbox.value.caret)
 
-        val committed = target.commitComposition(null)
+        val committed = target.commitComposition("नमस्ते")
         assertEquals("नमस्ते", committed)
         assertFalse(target.hasRomanInput)
         assertEquals("नमस्ते", target.sandbox.value.text)
@@ -32,23 +33,21 @@ class SandboxEditorTargetTest {
     }
 
     @Test
-    fun applyBestAndBackspaceRomanPreserveCompositionState() {
+    fun backspaceRomanPreservesLiteralCompositionState() {
         val target = SandboxEditorTarget()
 
-        target.typeRoman("nepal", devanagariDigits = false)
-        assertTrue(target.applyBest("nepal", "नेपाल"))
-        assertEquals("नेपाल", target.composingFieldText("नेपल"))
-        assertFalse(target.applyBest("nepal", "नेपाल"))
+        target.typeRoman("nepal")
+        assertEquals("nepal", target.composingFieldText(""))
 
-        val afterBackspace = target.backspaceRoman(devanagariDigits = false)
-        assertNotNull(afterBackspace)
+        val afterBackspace = target.backspaceRoman()
+        assertEquals("nepa", afterBackspace)
         assertEquals("nepa", target.romanText())
 
         // Backspace remaining 4 chars to empty composition.
-        repeat(3) { target.backspaceRoman(devanagariDigits = false) }
-        assertEquals("", target.backspaceRoman(devanagariDigits = false))
+        repeat(3) { target.backspaceRoman() }
+        assertEquals("", target.backspaceRoman())
         assertFalse(target.hasRomanInput)
-        assertNull(target.backspaceRoman(devanagariDigits = false))
+        assertNull(target.backspaceRoman())
     }
 
     @Test
@@ -57,7 +56,7 @@ class SandboxEditorTargetTest {
         target.commitText("राम", addSpaceAfter = true)
         assertEquals("राम ", target.sandbox.value.text)
 
-        target.typeRoman("ko", devanagariDigits = false)
+        target.typeRoman("ko")
         target.commitJoined("को")
         assertEquals("रामको", target.sandbox.value.text)
         assertEquals("रामको".length, target.sandbox.value.caret)
@@ -66,8 +65,8 @@ class SandboxEditorTargetTest {
     @Test
     fun reopenCompositionRestoresWordAndRomanBuffer() {
         val target = SandboxEditorTarget()
-        target.typeRoman("ram", devanagariDigits = false)
-        target.commitComposition(null)
+        target.typeRoman("ram")
+        target.commitComposition("रम")
         target.commitText(" ")
 
         assertEquals(" ", target.deleteClusterAndReturn())
@@ -133,10 +132,22 @@ class SandboxEditorTargetTest {
         target.commitText("नमस्ते। ")
         assertTrue(target.isAtSentenceStart())
 
-        target.typeRoman("k", devanagariDigits = false)
-        assertEquals("नमस्ते। क", target.readTextBefore(32))
+        target.typeRoman("k")
+        assertEquals("नमस्ते। k", target.readTextBefore(32))
         assertEquals("नमस्ते। ", target.leftContextText(32))
         assertFalse(target.isAtSentenceStart())
+    }
+
+    @Test
+    fun trailingAsciiWordAndWordCharAfterCaretWorkAtCaret() {
+        val target = SandboxEditorTarget()
+        target.commitText("hello guys")
+        assertEquals("guys", target.trailingAsciiWordAtCaret())
+        assertFalse(target.hasWordCharAfterCaret())
+
+        assertTrue(target.moveCursor(-1))
+        assertEquals("guy", target.trailingAsciiWordAtCaret())
+        assertTrue(target.hasWordCharAfterCaret())
     }
 
     @Test
@@ -164,7 +175,7 @@ class SandboxEditorTargetTest {
     fun clearDropsTextCaretAndRomanBuffer() {
         val target = SandboxEditorTarget()
         target.commitText("नमस्ते ")
-        target.typeRoman("nepal", devanagariDigits = false)
+        target.typeRoman("nepal")
 
         target.clear()
         assertEquals("", target.sandbox.value.text)

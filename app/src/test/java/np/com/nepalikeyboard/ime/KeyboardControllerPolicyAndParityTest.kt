@@ -56,6 +56,8 @@ class KeyboardControllerPolicyAndParityTest {
         var recordWordCalls = 0
         var addPersonalWordCalls = 0
         var recordBigramCalls = 0
+        var recordLatinSelectionCalls = 0
+        var demoteLatinSelectionCalls = 0
         var flushLearningCalls = 0
         var recordEmojiCalls = 0
         var startClipboardObservationCalls = 0
@@ -87,6 +89,15 @@ class KeyboardControllerPolicyAndParityTest {
 
         override fun recordBigram(first: String, second: String) {
             recordBigramCalls++
+        }
+
+        override fun recordLatinSelection(roman: String): Boolean {
+            recordLatinSelectionCalls++
+            return false
+        }
+
+        override fun demoteLatinSelection(roman: String) {
+            demoteLatinSelectionCalls++
         }
 
         override suspend fun flushLearning() {
@@ -153,6 +164,8 @@ class KeyboardControllerPolicyAndParityTest {
 
             typeWordAndSpace(controller, "namaste")
             typeWordAndSpace(controller, "nepal")
+            for (c in "docker") controller.onKeyReleased(charKey(c.toString()))
+            controller.onCandidateSelected(Candidate(text = "docker", kind = CandidateKind.LITERAL))
             controller.onCandidateSelected(Candidate(text = "काठमाडौं", kind = CandidateKind.LEXICAL))
             controller.onEmojiSelected("🙏")
             controller.onOneHandedChanged(OneHandedSide.LEFT)
@@ -162,6 +175,8 @@ class KeyboardControllerPolicyAndParityTest {
             assertEquals(0, runtime.recordWordCalls)
             assertEquals(0, runtime.addPersonalWordCalls)
             assertEquals(0, runtime.recordBigramCalls)
+            assertEquals(0, runtime.recordLatinSelectionCalls)
+            assertEquals(0, runtime.demoteLatinSelectionCalls)
             assertEquals(0, runtime.flushLearningCalls)
             assertEquals(0, runtime.recordEmojiCalls)
             assertEquals(0, runtime.startClipboardObservationCalls)
@@ -281,7 +296,7 @@ class KeyboardControllerPolicyAndParityTest {
             // 2. Digit-only buffer + period -> ASCII '.' (not danda).
             target.clear()
             controller.clearSession()
-            target.typeRoman("123", devanagariDigits = false)
+            target.typeRoman("123")
             controller.onKeyReleased(periodKey())
             assertEquals("123.", target.sandbox.value.text)
 
