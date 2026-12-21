@@ -49,7 +49,7 @@ object LayoutCatalog {
             LayoutId.URI -> qwerty(LayoutId.URI, shifted, numberRow, devanagariNumerals, urlRow = URI_ROW)
             LayoutId.DEVANAGARI -> devanagari(numberRow, devanagariNumerals)
             LayoutId.DEVANAGARI_ALT -> devanagariAlt()
-            LayoutId.SYMBOLS -> symbols(numberRow)
+            LayoutId.SYMBOLS -> symbols(numberRow, devanagariNumerals)
             LayoutId.SYMBOLS_ALT -> symbolsAlt(numberRow)
             LayoutId.NUMERIC -> numeric()
             LayoutId.PHONE -> phone()
@@ -194,11 +194,23 @@ object LayoutCatalog {
             )
         }
 
-        if (numberRow) rows += numberRowKeys(devanagariNumerals, nepaliFlavoured = false)
+        val nepaliFlavoured = id == LayoutId.ROMAN
+        if (numberRow) rows += numberRowKeys(devanagariNumerals, nepaliFlavoured = nepaliFlavoured)
 
+        val useDevanagariTopDigits = nepaliFlavoured && devanagariNumerals
         rows += KeyRow(
             keys = "qwertyuiop".mapIndexed { index, letter ->
-                latinLetter(letter, shifted, digit = if (numberRow) null else ((index + 1) % 10).toString())
+                val digit = if (numberRow) {
+                    null
+                } else {
+                    val asciiDigit = '0' + ((index + 1) % 10)
+                    if (useDevanagariTopDigits) {
+                        np.com.nepalikeyboard.engine.unicode.Devanagari.toDevanagariDigit(asciiDigit).toString()
+                    } else {
+                        asciiDigit.toString()
+                    }
+                }
+                latinLetter(letter, shifted, digit = digit)
             },
         )
         rows += KeyRow(
@@ -418,10 +430,19 @@ object LayoutCatalog {
 
     // Page 2 ("=\\<"): currencies, maths and brackets.
     private val SYMBOLS_ALT_ROW_1 = listOf("~", "`", "|", "\u2022", "\u221A", "\u03C0", "\u00F7", "\u00D7", "<", ">")
-    private val SYMBOLS_ALT_ROW_2 = listOf("\u20B9", "\u00A2", "\u20AC", "\u00A5", "^", "\u00B0", "=", "{", "}", "\\")
+    private val SYMBOLS_ALT_ROW_2 = listOf("\u0930\u0942", "\u20B9", "\u20AC", "\u00A5", "^", "\u00B0", "=", "{", "}", "\\")
     private val SYMBOLS_ALT_ROW_3 = listOf("%", "\u00A9", "\u00AE", "\u2122", "\u2713", "[", "]")
 
-    private fun symbolRow(keys: List<String>) = KeyRow(keys.map { charKey(it) })
+    private val SYMBOL_LONG_PRESS: Map<String, List<String>> = mapOf(
+        "$" to listOf("\u0930\u0942", "\u20B9", "\u00A2", "\u20AC", "\u00A5"),
+    )
+
+    private fun symbolRow(keys: List<String>) = KeyRow(
+        keys.map { symbol ->
+            val style = if (symbol == "\u0930\u0942") KeyLabelStyle.DEVANAGARI else KeyLabelStyle.LATIN
+            charKey(symbol, style = style, longPress = SYMBOL_LONG_PRESS[symbol].orEmpty())
+        },
+    )
 
     /** Left key of the third row: flips between the two symbol pages. */
     private fun pageKey(label: String): KeyDef =
@@ -441,9 +462,9 @@ object LayoutCatalog {
         ),
     )
 
-    private fun symbols(numberRow: Boolean): KeyboardLayout {
+    private fun symbols(numberRow: Boolean, devanagariNumerals: Boolean): KeyboardLayout {
         val rows = ArrayList<KeyRow>(4)
-        rows += numberRowKeys(devanagariNumerals = false, nepaliFlavoured = false)
+        rows += numberRowKeys(devanagariNumerals = devanagariNumerals, nepaliFlavoured = true)
         rows += symbolRow(SYMBOLS_ROW_2)
         rows += KeyRow(
             keys = buildList {
