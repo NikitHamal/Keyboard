@@ -112,20 +112,186 @@ object Keys {
     }
 }
 
-class TlmLexicon(text: String) {
-    val freq = HashMap<String, Int>(); val full = HashMap<String, MutableList<String>>(); val nn = HashMap<String, MutableList<String>>(); val snap = HashMap<String, String>()
-    init {
+class TlmLexicon {
+    val freq: HashMap<String, Int>
+    val full: HashMap<String, MutableList<String>>
+    val nn: HashMap<String, MutableList<String>>
+    val snap: HashMap<String, String>
+
+    /** sorted phonetic skeleton keys for prefix completion */
+    val sortedKeys: Array<String>
+
+    constructor(text: String) {
         val rows = ArrayList<Pair<String, Int>>()
-        for (l in text.lineSequence()) { val p = l.split('\t'); if (p.size < 2) continue; val c = p[1].toIntOrNull() ?: continue; freq[p[0]] = c; rows.add(p[0] to c) }
+        val freqMap = HashMap<String, Int>()
+        for (l in text.lineSequence()) {
+            val p = l.split('\t')
+            if (p.size < 2) continue
+            val c = p[1].toIntOrNull() ?: continue
+            freqMap[p[0]] = c
+            rows.add(p[0] to c)
+        }
         rows.sortWith(compareBy<Pair<String, Int>>({ -it.second }, { it.first }))
+        val fullMap = HashMap<String, MutableList<String>>()
+        val nnMap = HashMap<String, MutableList<String>>()
+        val snapMap = HashMap<String, String>()
         for ((w, _) in rows) {
-            val k = Keys.dkey(w); full.getOrPut(k) { ArrayList() }.add(w); nn.getOrPut(Keys.nokey(k)) { ArrayList() }.add(w)
-            snap.putIfAbsent(Keys.hdkey(w), w)
+            val k = Keys.dkey(w)
+            fullMap.getOrPut(k) { ArrayList() }.add(w)
+            nnMap.getOrPut(Keys.nokey(k)) { ArrayList() }.add(w)
+            snapMap.putIfAbsent(Keys.hdkey(w), w)
+        }
+        freq = freqMap
+        full = fullMap
+        nn = nnMap
+        snap = snapMap
+        sortedKeys = fullMap.keys.toTypedArray().also { it.sort() }
+    }
+
+    /**
+     * Loads a pre-compiled `TLX1` binary lexicon index directly into pre-sized collections
+     * without TSV splitting, sorting, or phonetic key computation.
+     */
+    constructor(bytes: ByteArray, expectedSourceSize: Int = -1, expectedSourceCrc32: Int = 0) {
+        require(bytes.size >= 16) { "Truncated binary lexicon (${bytes.size} bytes)" }
+        require(
+            bytes[0] == 'T'.code.toByte() &&
+                bytes[1] == 'L'.code.toByte() &&
+                bytes[2] == 'X'.code.toByte() &&
+                bytes[3] == '1'.code.toByte(),
+        ) { "Unsupported binary lexicon header" }
+
+        val limit = bytes.size - 4
+        val storedCrc = readIntLe(bytes, limit)
+        val computedCrc = java.util.zip.CRC32().apply { update(bytes, 0, limit) }.value.toInt()
+        require(storedCrc == computedCrc) { "Invalid binary lexicon checksum" }
+
+        val sourceSize = readIntLe(bytes, 4)
+        val sourceCrc = readIntLe(bytes, 8)
+        if (expectedSourceSize >= 0) {
+            require(sourceSize == expectedSourceSize && sourceCrc == expectedSourceCrc32) {
+                "Binary lexicon fingerprint mismatch with source TSV"
+            }
+        }
+
+        val cursor = TlxCursor(bytes, limit)
+
+        val wordCount = cursor.varInt()
+        require(wordCount in 0..MAX_ENTRIES) { "Invalid word count: $wordCount" }
+        val words = arrayOfNulls<String>(wordCount)
+        val freqMap = HashMap<String, Int>(hashCapacity(wordCount))
+        if (wordCount > 0) {
+            var curFreq = cursor.varInt()
+            for (i in 0 until wordCount) {
+                val w = cursor.utf8(cursor.varInt())
+                if (i > 0) curFreq -= cursor.varInt()
+                words[i] = w
+                freqMap[w] = curFreq
+            }
+        }
+
+        val fullCount = cursor.varInt()
+        val nnCount = cursor.varInt()
+        require(fullCount in 0..MAX_ENTRIES && nnCount in 0..MAX_ENTRIES) {
+            "Invalid index counts: full=$fullCount nn=$nnCount"
+        }
+        val fullMap = HashMap<String, MutableList<String>>(hashCapacity(fullCount))
+        val nnMap = HashMap<String, MutableList<String>>(hashCapacity(nnCount))
+        val keys = Array(fullCount) { "" }
+
+        for (i in 0 until fullCount) {
+            val key = cursor.utf8(cursor.varInt())
+            keys[i] = key
+            val sizeAndFlag = cursor.varInt()
+            val sameAsNn = (sizeAndFlag and 1) != 0
+            val bucketSize = sizeAndFlag ushr 1
+            val list = ArrayList<String>(bucketSize)
+            var prev = 0
+            for (j in 0 until bucketSize) {
+                val wid = prev + cursor.varInt()
+                require(wid in 0 until wordCount) { "Word id out of bounds: $wid" }
+                list.add(words[wid]!!)
+                prev = wid
+            }
+            fullMap[key] = list
+            if (sameAsNn) nnMap[key] = list
+        }
+
+        val extraNnCount = cursor.varInt()
+        require(extraNnCount in 0..nnCount) { "Invalid extra nn count: $extraNnCount" }
+        for (i in 0 until extraNnCount) {
+            val key = cursor.utf8(cursor.varInt())
+            val bucketSize = cursor.varInt()
+            val list = ArrayList<String>(bucketSize)
+            var prev = 0
+            for (j in 0 until bucketSize) {
+                val wid = prev + cursor.varInt()
+                require(wid in 0 until wordCount) { "Word id out of bounds: $wid" }
+                list.add(words[wid]!!)
+                prev = wid
+            }
+            nnMap[key] = list
+        }
+
+        val snapCount = cursor.varInt()
+        require(snapCount in 0..wordCount) { "Invalid snap count: $snapCount" }
+        val snapMap = HashMap<String, String>(hashCapacity(snapCount))
+        var prevWid = -1
+        for (i in 0 until snapCount) {
+            val wid = prevWid + 1 + cursor.varInt()
+            require(wid in 0 until wordCount) { "Snap word id out of bounds: $wid" }
+            prevWid = wid
+            val word = words[wid]!!
+            val keyLen = cursor.varInt()
+            val key = if (keyLen == 0) word else cursor.utf8(keyLen)
+            snapMap[key] = word
+        }
+
+        require(cursor.pos == limit) { "Unexpected trailing bytes in binary lexicon (${cursor.pos} != $limit)" }
+        freq = freqMap
+        full = fullMap
+        nn = nnMap
+        snap = snapMap
+        sortedKeys = keys
+    }
+
+    private class TlxCursor(private val bytes: ByteArray, private val limit: Int) {
+        var pos = 12
+
+        fun varInt(): Int {
+            if (pos >= limit) throw IllegalArgumentException("Malformed varint in binary lexicon")
+            val b0 = bytes[pos++].toInt()
+            if (b0 >= 0) return b0
+            var result = b0 and 0x7F
+            var shift = 7
+            while (true) {
+                if (pos >= limit || shift > 28) throw IllegalArgumentException("Malformed varint in binary lexicon")
+                val b = bytes[pos++].toInt()
+                result = result or ((b and 0x7F) shl shift)
+                if (b >= 0) return result
+                shift += 7
+            }
+        }
+
+        fun utf8(len: Int): String {
+            if (len < 0 || pos + len > limit) throw IllegalArgumentException("Malformed string length in binary lexicon")
+            val s = String(bytes, pos, len, Charsets.UTF_8)
+            pos += len
+            return s
         }
     }
 
-    /** sorted phonetic skeleton keys for prefix completion */
-    val sortedKeys: Array<String> = full.keys.toTypedArray().also { it.sort() }
+    companion object {
+        private const val MAX_ENTRIES = 2_000_000
+
+        private fun hashCapacity(count: Int): Int = ((count.toLong() * 4L) / 3L + 2L).toInt().coerceAtLeast(16)
+
+        private fun readIntLe(bytes: ByteArray, offset: Int): Int =
+            (bytes[offset].toInt() and 0xFF) or
+                ((bytes[offset + 1].toInt() and 0xFF) shl 8) or
+                ((bytes[offset + 2].toInt() and 0xFF) shl 16) or
+                ((bytes[offset + 3].toInt() and 0xFF) shl 24)
+    }
 
     /** Most frequent words whose skeleton key starts with [key] (excluding exact-key words), best first. */
     fun completions(key: String, n: Int): List<String> {
