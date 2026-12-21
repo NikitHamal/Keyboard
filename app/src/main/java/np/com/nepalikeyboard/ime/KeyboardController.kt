@@ -208,9 +208,12 @@ internal class KeyboardController(
             shift = initialShift()
         }
         oneHanded = settings.oneHanded
-        if (settings.autoTransliterate != previous.autoTransliterate && composer.hasRomanInput) {
+        runtime.tlm?.chatKeepEnabled = settings.nepanglishChatKeep
+        if ((settings.autoTransliterate != previous.autoTransliterate ||
+                settings.nepanglishChatKeep != previous.nepanglishChatKeep) && composer.hasRomanInput
+        ) {
             val roman = composer.romanText()
-            composingPreview = if (settings.autoTransliterate) {
+            composingPreview = if (settings.autoTransliterate && !keepsLatin(roman)) {
                 composer.previewTransliteration(usesDevanagariNumerals())
             } else {
                 roman

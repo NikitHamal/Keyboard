@@ -335,4 +335,8 @@
     <string name="guide_danda_label">Purna biram (full stop)</string>
     <string name="guide_danda_roman">. or |</string>
     <string name="guide_danda_example">namaste. → नमस्ते।</string>
+    <string name="setting_nepanglish_chat_keep">Keep English chat slang</string>
+    <string name="setting_nepanglish_chat_keep_desc">Keep chat terms like lmao, idk, ngl, bro, and lol in English. Devanagari remains available in suggestions.</string>
+    <string name="chat_keep_on">Chat: EN</string>
+    <string name="chat_keep_off">Chat: ने</string>
 </resources>

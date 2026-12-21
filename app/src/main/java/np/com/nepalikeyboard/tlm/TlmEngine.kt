@@ -268,11 +268,26 @@ class HybridEngine(
     private val neural: Neural, private val lex: TlmLexicon, private val direct: Map<String, List<String>>, keep: Set<String>,
     private val suffixes: List<Pair<String, String>>, private val join: Set<String>, private val p: Params = Params(),
     private val ctx: CtxScorer? = null,
+    keepTiers: Map<String, Set<String>> = emptyMap(),
 ) {
     /** The word-frequency lexicon, shared read-only with [TextTools]. */
     val lexicon: TlmLexicon get() = lex
 
-    private val keep = keep
+    private val baseKeep: Set<String> = keep
+    private val chatKeepWords: Set<String> = keepTiers["chat"].orEmpty()
+    private val combinedKeep: Set<String> = if (chatKeepWords.isEmpty()) baseKeep else baseKeep + chatKeepWords
+
+    @Volatile
+    private var activeKeep: Set<String> = baseKeep
+
+    /** When enabled, Nepanglish chat slang tokens (keep_tiers.chat) stay in Latin by default on the next keystroke. */
+    @Volatile
+    var chatKeepEnabled: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            activeKeep = if (value) combinedKeep else baseKeep
+        }
 
     /** Full 3-model ensemble; until it is attached (background load) the engine runs on [neural] alone. */
     @Volatile var ensemble: Neural? = null
@@ -543,7 +558,7 @@ class HybridEngine(
     private fun isWord(t: String): Boolean {
         if (!WORD_RE.matches(t)) return false
         if (t.any { it.isDigit() } && (!NEPALI_6_RE.matches(t) || t.equals("6am", ignoreCase = true))) return false
-        if (t.lowercase().trimEnd('\'') in keep || (t.length >= 2 && t == t.uppercase())) return false
+        if (keepsLatin(t)) return false
         return true
     }
 
@@ -901,7 +916,7 @@ class HybridEngine(
     }
 
     /** English/technical tokens (email, app, NEB ...) stay Latin: the literal chip leads for these. */
-    fun keepsLatin(t: String) = t.lowercase().trimEnd('\'') in keep || (t.length >= 2 && t == t.uppercase())
+    fun keepsLatin(t: String) = t.lowercase().trimEnd('\'') in activeKeep || (t.length >= 2 && t == t.uppercase())
 
     fun transliterate(text: String, byakaran: Boolean = true): String = analyze(text, byakaran).joinToString("") { it.out }
 }
