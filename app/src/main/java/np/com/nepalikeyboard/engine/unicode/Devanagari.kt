@@ -31,14 +31,6 @@ object Devanagari {
     private const val VEDIC_START = 0x1CD0
     private const val VEDIC_END = 0x1CFF
 
-    private const val INDEPENDENT_VOWEL_START = 0x0904
-    private const val INDEPENDENT_VOWEL_END = 0x0914
-    private const val CONSONANT_START = 0x0915
-    private const val CONSONANT_END = 0x0939
-    private const val NUKTA_CONSONANT_START = 0x0958
-    private const val NUKTA_CONSONANT_END = 0x095F
-    private const val EXTRA_CONSONANT_START = 0x0978
-    private const val EXTRA_CONSONANT_END = 0x097F
     private const val VOWEL_SIGN_START = 0x093E
     private const val VOWEL_SIGN_END = 0x094C
     private const val DIGIT_START = 0x0966
@@ -69,18 +61,6 @@ object Devanagari {
         0x200C, 0x200D -> true // ZWNJ, ZWJ
         0x00A0 -> true // no-break space binds clusters apart but never splits
         else -> false
-    }
-
-    /** Combining marks that change a consonant into a full syllable (matras). */
-    fun isVowelSign(c: Char): Boolean = c.code in VOWEL_SIGN_START..VOWEL_SIGN_END
-
-    fun isIndependentVowel(c: Char): Boolean = c.code in INDEPENDENT_VOWEL_START..INDEPENDENT_VOWEL_END
-
-    fun isConsonant(c: Char): Boolean {
-        val code = c.code
-        return code in CONSONANT_START..CONSONANT_END ||
-            code in NUKTA_CONSONANT_START..NUKTA_CONSONANT_END ||
-            code in EXTRA_CONSONANT_START..EXTRA_CONSONANT_END
     }
 
     fun isDigit(c: Char): Boolean = c.code in DIGIT_START..DIGIT_END
@@ -126,31 +106,5 @@ object Devanagari {
         val builder = StringBuilder(text.length)
         for (index in 0 until text.length) builder.append(toAsciiDigit(text[index]))
         return builder.toString()
-    }
-
-    /** True when the (already cluster-aligned) sequence ends with a halant. */
-    fun hasTrailingVirama(text: CharSequence, end: Int = text.length): Boolean =
-        end > 0 && text[end - 1] == VIRAMA
-
-    /**
-     * Removes a dangling virama, which is what a half-typed conjunct looks like
-     * while the user is still typing. Used when committing a romanized word.
-     */
-    fun stripDanglingVirama(text: String): String =
-        if (text.isNotEmpty() && text[text.length - 1] == VIRAMA) text.substring(0, text.length - 1) else text
-
-    /**
-     * Counts grapheme clusters between [from] and [to] without allocating.
-     * Latin: one cluster per code point (surrogate pairs counted once).
-     * Devanagari: base + all combining marks + virama-joined consonants = one.
-     */
-    fun countClusters(text: CharSequence, from: Int = 0, to: Int = text.length): Int {
-        var count = 0
-        var index = from
-        while (index < to) {
-            index = Graphemes.nextBoundary(text, index, to)
-            count++
-        }
-        return count
     }
 }

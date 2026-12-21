@@ -178,21 +178,7 @@ class ImeRuntime private constructor(
         }
     }
 
-    /** Blocking variant used by the settings sandbox and unit tests. */
-    suspend fun awaitLexicon(): Lexicon? {
-        ensureLexicon()
-        lexicon?.let { return it }
-        var waited = 0L
-        while (lexicon == null && waited < LEXICON_WAIT_MS) {
-            kotlinx.coroutines.delay(16L)
-            waited += 16L
-        }
-        return lexicon
-    }
-
     companion object {
-        private const val LEXICON_WAIT_MS = 2_000L
-
         @Volatile
         private var instance: ImeRuntime? = null
 

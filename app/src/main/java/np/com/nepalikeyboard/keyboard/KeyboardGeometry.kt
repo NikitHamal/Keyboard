@@ -113,8 +113,6 @@ class KeyboardGeometry {
         return -1
     }
 
-    fun isInside(x: Float, y: Float): Boolean = x >= 0f && x < widthPx && y >= 0f && y < heightPx
-
     fun left(index: Int): Int = if (index in 0 until keyCount) xs[index] else 0
 
     fun top(index: Int): Int = if (index in 0 until keyCount) ys[index] else 0
@@ -122,15 +120,6 @@ class KeyboardGeometry {
     fun width(index: Int): Int = if (index in 0 until keyCount) ws[index] else 0
 
     fun height(index: Int): Int = if (index in 0 until keyCount) hs[index] else 0
-
-    fun centerXFraction(index: Int): Float {
-        if (index !in 0 until keyCount || widthPx == 0) return 0.5f
-        return (xs[index] + ws[index] / 2f) / widthPx
-    }
-
-    fun rowTop(row: Int): Int = if (row in 0 until rowCount) rowTops[row] else 0
-
-    fun rowBottom(row: Int): Int = if (row in 0 until rowCount) rowBottoms[row] else 0
 
     /**
      * Nearest key index for a pointer that left its original key during a slide

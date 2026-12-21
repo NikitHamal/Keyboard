@@ -727,7 +727,6 @@ class LearningRepository internal constructor(
             .map { PersonalWord(word = it.key, hits = it.value) }
             .toList()
     }
-
     // -----------------------------------------------------------------------
     // Personal dictionary
     // -----------------------------------------------------------------------

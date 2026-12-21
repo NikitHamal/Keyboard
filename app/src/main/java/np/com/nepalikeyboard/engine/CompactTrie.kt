@@ -68,8 +68,6 @@ internal class CompactTrie internal constructor(
     /** Payload stored at [node], or [NONE] when the node does not terminate a key. */
     fun payloadOf(node: Int): Int = if (node == NONE) NONE else terminalPayload[node]
 
-    fun hasChildren(node: Int): Boolean = childCount[node] > 0
-
     companion object {
         const val NONE: Int = -1
         const val ROOT: Int = 0
