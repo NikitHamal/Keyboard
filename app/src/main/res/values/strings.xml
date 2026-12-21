@@ -279,7 +279,7 @@
     <string name="practice_preview">Your text appears here and is cleared when you leave.</string>
     <string name="transliteration_on">Turn off</string>
     <string name="transliteration_off">Turn on</string>
-    <string name="transliteration_on_short">Roman keys become Nepali as you type</string>
+    <string name="transliteration_on_short">Press Space, punctuation, or tap a suggestion to convert</string>
     <string name="transliteration_off_short">Keep English text; tap a suggestion to convert</string>
     <string name="clipboard_off">Clipboard history is off. Turn it on in Settings under Typing.</string>
     <string name="clipboard_unpin">Unpin item</string>
@@ -300,4 +300,35 @@
     <string name="typing_help">Typing assistance</string>
     <string name="clipboard_description">Keep recently copied text on this device for quick pasting.</string>
     <string name="secure_title">Sensitive fields</string>
+
+    <!-- Phonetic guide -->
+    <string name="nav_guide">Phonetic guide</string>
+    <string name="guide_summary">Vowels, consonants, conjuncts and special marks</string>
+    <string name="guide_button">Guide</string>
+    <string name="guide_tab_vowels">Vowels</string>
+    <string name="guide_tab_consonants">Consonants</string>
+    <string name="guide_tab_specials">Specials</string>
+    <string name="guide_intro">Type Roman letters phonetically to write Nepali. Browse vowels, consonants, conjuncts and special marks below.</string>
+    <string name="guide_ksha_label">Conjunct ksha</string>
+    <string name="guide_ksha_example">kshya → क्ष्य</string>
+    <string name="guide_tra_label">Conjunct tra</string>
+    <string name="guide_tra_example">patra → पत्र</string>
+    <string name="guide_gya_label">Conjunct gya</string>
+    <string name="guide_gya_example">gyaan → ज्ञान</string>
+    <string name="guide_shra_label">Conjunct shra</string>
+    <string name="guide_shra_example">shram → श्रम</string>
+    <string name="guide_ri_label">Vocalic ri</string>
+    <string name="guide_ri_example">rishi → ऋषि</string>
+    <string name="guide_halanta_label">Halanta (half-letter)</string>
+    <string name="guide_halanta_roman">c + c</string>
+    <string name="guide_halanta_example">namaste → नमस्ते</string>
+    <string name="guide_chandrabindu_label">Chandrabindu</string>
+    <string name="guide_chandrabindu_roman">nasal</string>
+    <string name="guide_chandrabindu_example">gaun → गाउँ</string>
+    <string name="guide_anusvara_label">Anusvara</string>
+    <string name="guide_anusvara_roman">n / M</string>
+    <string name="guide_anusvara_example">sanga → संग</string>
+    <string name="guide_danda_label">Purna biram (full stop)</string>
+    <string name="guide_danda_roman">. or |</string>
+    <string name="guide_danda_example">namaste. → नमस्ते।</string>
 </resources>
