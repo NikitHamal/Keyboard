@@ -1,0 +1,170 @@
+package np.com.nepalikeyboard
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import np.com.nepalikeyboard.engine.CandidateEngine
+import np.com.nepalikeyboard.engine.CandidateKind
+import np.com.nepalikeyboard.tlm.HybridEngine
+import np.com.nepalikeyboard.tlm.Neural
+import np.com.nepalikeyboard.tlm.Params
+import np.com.nepalikeyboard.tlm.TlmLexicon
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+class SlangAndTieredKeepTest {
+
+    private class StubNeural : Neural {
+        override fun encode(word: String, lang: String): Any = word
+        override fun score(enc: Any, cands: List<String>): FloatArray = FloatArray(cands.size) { -0.5f }
+        override fun beam(enc: Any, k: Int): List<Pair<String, Float>> = emptyList()
+    }
+
+    private fun assetFile(name: String): File {
+        val candidates = listOf(
+            File("src/main/assets/tlm/$name"),
+            File("app/src/main/assets/tlm/$name"),
+        )
+        return candidates.first { it.exists() }
+    }
+
+    private fun buildEngine(stripKeepTiers: Boolean = false): Pair<HybridEngine, Map<String, List<String>>> {
+        val cfg = Json.parseToJsonElement(assetFile("config.json").readText(Charsets.UTF_8)).jsonObject
+        val lex = TlmLexicon(assetFile("lex_ne.tsv").readText(Charsets.UTF_8))
+        val direct = HashMap<String, List<String>>()
+        val definitive = HashSet<String>()
+        for (line in assetFile("direct_ne.tsv").readText(Charsets.UTF_8).lineSequence()) {
+            val p = line.split('\t')
+            if (p.size >= 2) {
+                val v = p.drop(1).toMutableList()
+                if (v[0].startsWith("!")) {
+                    v[0] = v[0].substring(1)
+                    definitive.add(p[0])
+                }
+                direct[p[0]] = v
+            }
+        }
+        val keep = cfg["keep"]!!.jsonArray.map { it.jsonPrimitive.content }.toSet()
+        val keepTiers: Map<String, Set<String>> = if (stripKeepTiers) {
+            emptyMap()
+        } else {
+            cfg["keep_tiers"]?.jsonObject?.mapValues { (_, v) ->
+                v.jsonArray.map { it.jsonPrimitive.content }.toSet()
+            }.orEmpty()
+        }
+        val suffixes = cfg["suffixes"]?.jsonObject?.map { (k, v) -> k to v.jsonPrimitive.content }.orEmpty()
+        val join = cfg["join"]?.jsonArray?.map { it.jsonPrimitive.content }?.toSet().orEmpty()
+        val engine = HybridEngine(
+            neural = StubNeural(),
+            lex = lex,
+            direct = direct,
+            keep = keep,
+            suffixes = suffixes,
+            join = join,
+            p = Params(),
+            ctx = null,
+            keepTiers = keepTiers,
+        )
+        engine.definitive = definitive
+        return engine to direct
+    }
+
+    @Test
+    fun curatedNepaliSlangHitsLayer1Lookup() {
+        val (engine, _) = buildEngine()
+        val expected = mapOf(
+            "lastai" to "लास्टै",
+            "babal" to "बबाल",
+            "dammi" to "दामी",
+            "dami" to "दामी",
+            "torpe" to "तोर्पे",
+            "chwak" to "च्वाँक",
+            "laligurase" to "लालीगुराँसे",
+            "laligurasey" to "लालीगुराँसे",
+            "rutine" to "रुटिने",
+            "routiney" to "रुटिने",
+            "gwaade" to "ग्वाँदे",
+            "jholey" to "झोले",
+            "guff" to "गफ",
+            "solti" to "सोल्टी",
+            "badda" to "बड्डा",
+        )
+        for ((rom, dev) in expected) {
+            val cands = engine.candidates(rom, n = 12)
+            assertTrue("Expected $dev in Layer-1 candidates for $rom, got $cands", dev in cands)
+        }
+        assertEquals("गफ", engine.candidates("guff", n = 3).first())
+        assertEquals("झोले", engine.candidates("jholey", n = 3).first())
+        assertEquals("दामी", engine.candidates("dammi", n = 3).first())
+    }
+
+    @Test
+    fun baseKeepTierAndKeepDropConsistency() {
+        val (engine, _) = buildEngine()
+        val baseTech = listOf("preeti", "unicode", "gboard", "reddit", "iphone", "ipad", "keyboard", "font", "browser", "mac")
+        for (tok in baseTech) {
+            assertTrue("Expected base keep token $tok to stay Latin", engine.keepsLatin(tok))
+            assertEquals(tok, engine.transliterate(tok))
+        }
+        // KEEP_DROP words must not be present in base keep
+        for (dropped in listOf("app", "computer", "file", "internet", "password")) {
+            assertFalse("KEEP_DROP token $dropped must not be kept in Latin", engine.keepsLatin(dropped))
+        }
+    }
+
+    @Test
+    fun chatKeepTierTogglesInstantlyAndPreservesDevanagariChips() {
+        val (engine, _) = buildEngine()
+        val chatTokens = listOf("gng", "unc", "pfp", "lowkey", "ngl", "idk", "lmao", "dm", "wtf", "vibe", "cringe", "bro", "lol", "msg", "fr")
+
+        // Disabled by default: bro/lol/msg retain Devanagari direct mappings
+        assertFalse(engine.chatKeepEnabled)
+        for ((rom, dev) in listOf("bro" to "ब्रो", "lol" to "लोल", "msg" to "म्यासेज")) {
+            assertFalse(engine.keepsLatin(rom))
+            assertEquals(dev, engine.transliterate(rom))
+        }
+
+        // Enable chat tier: takes effect immediately without reloading
+        engine.chatKeepEnabled = true
+        for (tok in chatTokens) {
+            assertTrue("Expected chat token $tok to stay Latin when chat tier enabled", engine.keepsLatin(tok))
+            assertEquals(tok, engine.transliterate(tok))
+        }
+
+        // Secondary Devanagari chip still offered for bro/lol/msg when chat tier is active
+        for ((rom, dev) in listOf("bro" to "ब्रो", "lol" to "लोल", "msg" to "म्यासेज")) {
+            val words = engine.candidates(rom, n = 4)
+            assertEquals(dev, words.first())
+            val chips = CandidateEngine.buildTlmCandidates(
+                buffer = rom,
+                words = words,
+                joins = BooleanArray(words.size),
+                keepLatin = engine.keepsLatin(rom),
+                personalWords = emptyList(),
+            )
+            assertEquals(rom, chips[0].text)
+            assertEquals(CandidateKind.LITERAL, chips[0].kind)
+            assertEquals(dev, chips[1].text)
+            assertEquals(CandidateKind.LEXICAL, chips[1].kind)
+        }
+
+        // Disabling restores formal behavior immediately
+        engine.chatKeepEnabled = false
+        assertEquals("ब्रो", engine.transliterate("bro"))
+        assertEquals("लोल", engine.transliterate("lol"))
+        assertEquals("म्यासेज", engine.transliterate("msg"))
+    }
+
+    @Test
+    fun loadsCleanlyWithoutKeepTiers() {
+        val (engine, _) = buildEngine(stripKeepTiers = true)
+        engine.chatKeepEnabled = true
+        assertTrue(engine.keepsLatin("preeti"))
+        assertFalse(engine.keepsLatin("bro"))
+        assertEquals("ब्रो", engine.transliterate("bro"))
+    }
+}

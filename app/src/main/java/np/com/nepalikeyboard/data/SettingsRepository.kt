@@ -112,6 +112,8 @@ class SettingsRepository(
 
     suspend fun setJoinPadayog(value: Boolean) = write(Keys.JOIN_PADAYOG, value)
 
+    suspend fun setNepanglishChatKeep(value: Boolean) = write(Keys.NEPANGLISH_CHAT_KEEP, value)
+
     suspend fun setDevanagariNumerals(value: Boolean) = write(Keys.DEVANAGARI_NUMERALS, value)
 
     suspend fun setHapticsEnabled(value: Boolean) = write(Keys.HAPTICS_ENABLED, value)
@@ -171,6 +173,7 @@ class SettingsRepository(
             autoCapitalize = prefs[Keys.AUTO_CAPITALIZE] ?: defaults.autoCapitalize,
             autoCorrect = prefs[Keys.AUTO_CORRECT] ?: defaults.autoCorrect,
             joinPadayog = prefs[Keys.JOIN_PADAYOG] ?: defaults.joinPadayog,
+            nepanglishChatKeep = prefs[Keys.NEPANGLISH_CHAT_KEEP] ?: defaults.nepanglishChatKeep,
             devanagariNumerals = prefs[Keys.DEVANAGARI_NUMERALS] ?: defaults.devanagariNumerals,
             hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: defaults.hapticsEnabled,
             hapticStrength = prefs[Keys.HAPTIC_STRENGTH].toEnumOr(defaults.hapticStrength),
@@ -203,6 +206,7 @@ class SettingsRepository(
         val AUTO_CAPITALIZE = booleanPreferencesKey("auto_capitalize")
         val AUTO_CORRECT = booleanPreferencesKey("auto_correct")
         val JOIN_PADAYOG = booleanPreferencesKey("join_padayog")
+        val NEPANGLISH_CHAT_KEEP = booleanPreferencesKey("nepanglish_chat_keep")
         val DEVANAGARI_NUMERALS = booleanPreferencesKey("devanagari_numerals")
         val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
         val HAPTIC_STRENGTH = stringPreferencesKey("haptic_strength")

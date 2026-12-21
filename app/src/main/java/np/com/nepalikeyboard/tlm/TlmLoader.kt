@@ -19,6 +19,18 @@ object TlmLoader {
 
     private fun JSONArray.strings(): List<String> = List(length()) { getString(it) }
 
+    internal fun parseKeepTiers(cfg: JSONObject): Map<String, Set<String>> {
+        val tiersObj = cfg.optJSONObject("keep_tiers") ?: return emptyMap()
+        val out = HashMap<String, Set<String>>()
+        val keys = tiersObj.keys()
+        while (keys.hasNext()) {
+            val tier = keys.next()
+            val arr = tiersObj.optJSONArray(tier) ?: continue
+            out[tier] = arr.strings().toSet()
+        }
+        return out
+    }
+
     /**
      * [read] returns the bytes of a file under `assets/tlm/` (Android assets in the app, plain files in the JVM harness).
      * [full] also loads any optional ensemble or stem LM from older model configurations.
@@ -61,6 +73,7 @@ object TlmLoader {
         }
         val join = cfg.optJSONArray("join")?.strings()?.toSet() ?: emptySet()
         val keep = cfg.getJSONArray("keep").strings().toSet()
+        val keepTiers = parseKeepTiers(cfg)
         val params = paramsFromConfig(cfg.optJSONObject("hybrid") ?: JSONObject())
 
         var ctx: CtxScorer? = null
@@ -68,7 +81,7 @@ object TlmLoader {
             val words = read.text("ctx_vocab.txt").lines().dropLastWhile { it.isEmpty() }
             ctx = KtCtx(read("ctx.tlmw"), words, cfg.optInt("ctx_heads", 4))
         }
-        val engine = HybridEngine(neural, lex, direct, keep, suffixes, join, params, ctx)
+        val engine = HybridEngine(neural, lex, direct, keep, suffixes, join, params, ctx, keepTiers)
         engine.modelFingerprint = fingerprint.value
         if (usePrefixes) {
             try {

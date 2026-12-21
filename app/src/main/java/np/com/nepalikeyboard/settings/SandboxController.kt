@@ -126,14 +126,17 @@ class SandboxController(
         activeNepaliMode = if (mode == KeyboardMode.NATIVE) KeyboardMode.NATIVE else KeyboardMode.ROMAN
         scope.launch {
             runtime.settings.snapshotState.collect { settings ->
-                val transliterationChanged = settings.autoTransliterate != snapshot.autoTransliterate
+                val transliterationChanged = settings.autoTransliterate != snapshot.autoTransliterate ||
+                    settings.nepanglishChatKeep != snapshot.nepanglishChatKeep
                 snapshot = settings
+                runtime.tlm?.chatKeepEnabled = settings.nepanglishChatKeep
                 oneHanded = settings.oneHanded
                 if (transliterationChanged && roman.isNotEmpty()) {
-                    preview = if (settings.autoTransliterate) {
+                    val romanStr = roman.toString()
+                    preview = if (settings.autoTransliterate && runtime.tlm?.keepsLatin(romanStr) != true && !runtime.learning.keepsLatin(romanStr)) {
                         PhoneticEngine.transliterate(roman, settings.devanagariNumerals)
                     } else {
-                        roman.toString()
+                        romanStr
                     }
                     refreshCandidates()
                 }
