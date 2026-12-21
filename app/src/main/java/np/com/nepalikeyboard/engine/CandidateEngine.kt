@@ -167,6 +167,7 @@ class CandidateEngine(
         leftContext: String = "",
     ) {
         latestGeneration.set(generation)
+        np.com.nepalikeyboard.tlm.TlmTuning.setGeneration(generation)
         np.com.nepalikeyboard.tlm.TlmTuning.lastKeystrokeNanos = System.nanoTime()
         requests.trySend(
             Request.Roman(
@@ -182,6 +183,7 @@ class CandidateEngine(
     /** Queues next-word prediction work for an empty composition. */
     fun submitPrediction(generation: Long, previousWord: String?, devanagariPrefix: String? = null) {
         latestGeneration.set(generation)
+        np.com.nepalikeyboard.tlm.TlmTuning.setGeneration(generation)
         requests.trySend(
             Request.Prediction(
                 generation = generation,
@@ -311,6 +313,8 @@ class CandidateEngine(
         val suggestion = tlm.suggest(
             request.leftContext, buffer, MAX_CANDIDATES - 1, deep = deep,
             stale = { latestGeneration.get() != generation },
+            cancelFlagPtr = np.com.nepalikeyboard.tlm.TlmTuning.cancelFlagPtr,
+            expectedGen = generation,
         )
         pendingDeep = !deep && suggestion.pending
         val keepLatin = tlm.keepsLatin(buffer) || learning.keepsLatin(buffer)
