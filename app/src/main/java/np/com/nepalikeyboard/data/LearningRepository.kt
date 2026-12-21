@@ -7,8 +7,12 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -17,6 +21,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import np.com.nepalikeyboard.util.KeyboardLog
 
@@ -34,6 +40,45 @@ data class PersonalWord(
 )
 
 /**
+ * Immutable point-in-time snapshot of all learned state.
+ *
+ * Published atomically by the single-writer background actor and read wait-free
+ * from candidate ranking and persistence paths with zero locking.
+ *
+ * Unchanged maps are structurally shared across consecutive snapshots; inner
+ * bigram successor buckets are treated as immutable maps and replaced on write.
+ */
+internal data class LearningSnapshot(
+    val version: Long = 0L,
+    val wordCounts: Map<String, Int> = emptyMap(),
+    val bigramsByFirst: Map<String, Map<String, Int>> = emptyMap(),
+    val personalWords: Map<String, PersonalWord> = emptyMap(),
+    val keptLatinWords: Set<String> = emptySet(),
+)
+
+internal interface LearningStorage {
+    suspend fun readPayload(): String?
+    suspend fun writePayload(encoded: String)
+}
+
+private class DataStoreLearningStorage(private val context: Context) : LearningStorage {
+    override suspend fun readPayload(): String? {
+        val prefs = context.learningDataStore.data.first()
+        return prefs[PAYLOAD_KEY]
+    }
+
+    override suspend fun writePayload(encoded: String) {
+        context.learningDataStore.edit { prefs ->
+            prefs[PAYLOAD_KEY] = encoded
+        }
+    }
+
+    private companion object {
+        val PAYLOAD_KEY = stringPreferencesKey("learning_json")
+    }
+}
+
+/**
  * Adaptive, entirely offline learning model.
  *
  * Two signals are maintained:
@@ -41,27 +86,48 @@ data class PersonalWord(
  *  - bigram counts: how often word B followed word A.
  *
  * Both feed the candidate ranking in [np.com.nepalikeyboard.engine.CandidateEngine].
- * Writes happen on the main thread (keystroke path) through `synchronized`
- * blocks and allocation-free `HashMap` updates; reads happen on
- * Dispatchers.Default from the candidate worker. Nothing here can block for
- * longer than a map lookup.
+ *
+ * Concurrency model:
+ *  - All mutable collections are owned exclusively by a single-threaded coroutine
+ *    actor running on `Dispatchers.IO.limitedParallelism(1)`.
+ *  - Main-thread mutations (`recordWord`, `recordBigram`, etc.) enqueue commands
+ *    onto an unbounded channel without blocking or scanning maps.
+ *  - The actor drains burst commands together and publishes an immutable
+ *    [LearningSnapshot] via [AtomicReference].
+ *  - All read methods and background [flush] read the immutable snapshot with
+ *    zero locking.
  *
  * Sensitive (password) fields never call into this class at all.
  */
-class LearningRepository(
-    private val context: Context?,
+class LearningRepository internal constructor(
+    private val storage: LearningStorage?,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    actorDispatcher: CoroutineDispatcher = defaultActorDispatcher(),
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val flushDebounceMs: Long = FLUSH_DEBOUNCE_MS,
 ) {
 
-    private val lock = Any()
-    private val wordCounts = HashMap<String, Int>(256)
-    private val bigramsByFirst = HashMap<String, HashMap<String, Int>>(256)
-    private val personalWords = LinkedHashMap<String, PersonalWord>(32)
-    private val latinSelectionCounts = HashMap<String, Int>(32)
-    private val keptLatinWords = HashSet<String>(32)
+    constructor(
+        context: Context?,
+        scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    ) : this(
+        storage = context?.let(::DataStoreLearningStorage),
+        scope = scope,
+    )
 
-    @Volatile
-    private var hasKeptLatinWords = false
+    private sealed interface Command {
+        data class RecordWord(val word: String, val roman: String) : Command
+        data class RecordBigram(val first: String, val second: String) : Command
+        data class RecordLatinSelection(val key: String) : Command
+        data class DemoteLatinSelection(val key: String) : Command
+        data class AddPersonalWord(val word: String, val roman: String) : Command
+        data class RemovePersonalWord(val word: String, val latinKey: String) : Command
+        data object ClearLearning : Command
+        data class Restore(val payload: LearningPayloadDto) : Command
+        data class Barrier(val completed: CompletableDeferred<LearningSnapshot>) : Command
+    }
+
+    private val snapshotRef = AtomicReference(LearningSnapshot())
 
     private val _personalState = MutableStateFlow<List<PersonalWord>>(emptyList())
     val personalState: StateFlow<List<PersonalWord>> = _personalState.asStateFlow()
@@ -69,14 +135,299 @@ class LearningRepository(
     private val _learnedCountState = MutableStateFlow(0)
     val learnedCountState: StateFlow<Int> = _learnedCountState.asStateFlow()
 
+    private val commands = Channel<Command>(Channel.UNLIMITED)
     private val flushRequests = Channel<Unit>(Channel.CONFLATED)
+    private val flushMutex = Mutex()
+    private var lastFlushedVersion: Long = 0L
+
+    private val actorJob = scope.launch(actorDispatcher) {
+        val wordCounts = HashMap<String, Int>(256)
+        val bigramsByFirst = object : LinkedHashMap<String, Map<String, Int>>(
+            256,
+            0.75f,
+            true,
+        ) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, Map<String, Int>>?,
+            ): Boolean = size > MAX_BIGRAM_HEADS
+        }
+        val personalWords = LinkedHashMap<String, PersonalWord>(32)
+        val latinSelectionCounts = HashMap<String, Int>(32)
+        val keptLatinWords = HashSet<String>(32)
+
+        fun prune() {
+            val survivors = wordCounts.entries
+                .sortedByDescending { it.value }
+                .take((MAX_LEARNED_WORDS * KEEP_RATIO).toInt())
+                .map { it.key }
+                .toHashSet()
+            wordCounts.keys.retainAll(survivors)
+            bigramsByFirst.keys.retainAll(survivors)
+            val iterator = bigramsByFirst.entries.iterator()
+            while (iterator.hasNext()) {
+                val entry = iterator.next()
+                val bucket = entry.value
+                var needsFilter = false
+                for (second in bucket.keys) {
+                    if (second !in survivors) {
+                        needsFilter = true
+                        break
+                    }
+                }
+                if (needsFilter) {
+                    val filtered = HashMap<String, Int>(bucket.size)
+                    for ((k, v) in bucket) {
+                        if (k in survivors) filtered[k] = v
+                    }
+                    if (filtered.isEmpty()) {
+                        iterator.remove()
+                    } else {
+                        entry.setValue(filtered)
+                    }
+                }
+            }
+        }
+
+        fun publishSnapshot(dirtyMask: Int, bumpVersion: Boolean) {
+            val prev = snapshotRef.get()
+            val nextWords = if ((dirtyMask and DIRTY_WORDS) != 0) HashMap(wordCounts) else prev.wordCounts
+            val nextBigrams = if ((dirtyMask and DIRTY_BIGRAMS) != 0) HashMap(bigramsByFirst) else prev.bigramsByFirst
+            val nextPersonal = if ((dirtyMask and DIRTY_PERSONAL) != 0) LinkedHashMap(personalWords) else prev.personalWords
+            val nextLatin = if ((dirtyMask and DIRTY_LATIN) != 0) HashSet(keptLatinWords) else prev.keptLatinWords
+            val nextVersion = if (bumpVersion) prev.version + 1L else prev.version
+
+            snapshotRef.set(
+                LearningSnapshot(
+                    version = nextVersion,
+                    wordCounts = nextWords,
+                    bigramsByFirst = nextBigrams,
+                    personalWords = nextPersonal,
+                    keptLatinWords = nextLatin,
+                ),
+            )
+
+            if ((dirtyMask and DIRTY_PERSONAL) != 0) {
+                _personalState.value = nextPersonal.values.sortedByDescending { it.hits }
+            }
+            if ((dirtyMask and DIRTY_WORDS) != 0) {
+                _learnedCountState.value = nextWords.size
+            }
+        }
+
+        fun applyMutation(cmd: Command): Int {
+            var dirty = 0
+            when (cmd) {
+                is Command.RecordWord -> {
+                    val count = (wordCounts[cmd.word] ?: 0) + 1
+                    wordCounts[cmd.word] = count
+                    dirty = dirty or DIRTY_WORDS
+                    if (count == PROMOTION_HITS) {
+                        val trimmed = cmd.word.trim()
+                        if (trimmed.isNotEmpty()) {
+                            val existing = personalWords[trimmed]
+                            personalWords[trimmed] = PersonalWord(
+                                word = trimmed,
+                                roman = cmd.roman.trim().ifEmpty { existing?.roman.orEmpty() },
+                                hits = (existing?.hits ?: 0) + 1,
+                                createdAt = existing?.createdAt ?: System.currentTimeMillis(),
+                            )
+                            dirty = dirty or DIRTY_PERSONAL
+                        }
+                    }
+                    if (wordCounts.size > MAX_LEARNED_WORDS) {
+                        prune()
+                        dirty = dirty or DIRTY_BIGRAMS
+                    }
+                }
+
+                is Command.RecordBigram -> {
+                    val existing = bigramsByFirst[cmd.first]
+                    val updated = if (existing == null) {
+                        HashMap<String, Int>(4).apply { put(cmd.second, 1) }
+                    } else {
+                        HashMap<String, Int>(existing.size + 1).apply {
+                            putAll(existing)
+                            put(cmd.second, (existing[cmd.second] ?: 0) + 1)
+                        }
+                    }
+                    bigramsByFirst[cmd.first] = updated
+                    dirty = dirty or DIRTY_BIGRAMS
+                }
+
+                is Command.RecordLatinSelection -> {
+                    if (!keptLatinWords.contains(cmd.key)) {
+                        val next = (latinSelectionCounts[cmd.key] ?: 0) + 1
+                        latinSelectionCounts[cmd.key] = next
+                        if (next >= LATIN_PROMOTION_HITS) {
+                            keptLatinWords.add(cmd.key)
+                            dirty = dirty or DIRTY_LATIN
+                        }
+                    }
+                }
+
+                is Command.DemoteLatinSelection -> {
+                    var changed = false
+                    if (latinSelectionCounts.remove(cmd.key) != null) changed = true
+                    if (keptLatinWords.remove(cmd.key)) {
+                        dirty = dirty or DIRTY_LATIN
+                        changed = true
+                    }
+                    if (changed && personalWords.isNotEmpty()) {
+                        val iterator = personalWords.entries.iterator()
+                        while (iterator.hasNext()) {
+                            val entry = iterator.next().value
+                            if (entry.word.equals(cmd.key, ignoreCase = true) &&
+                                (entry.roman.isEmpty() || entry.roman.equals(cmd.key, ignoreCase = true))
+                            ) {
+                                iterator.remove()
+                                dirty = dirty or DIRTY_PERSONAL
+                            }
+                        }
+                    }
+                }
+
+                is Command.AddPersonalWord -> {
+                    val existing = personalWords[cmd.word]
+                    personalWords[cmd.word] = PersonalWord(
+                        word = cmd.word,
+                        roman = cmd.roman.ifEmpty { existing?.roman.orEmpty() },
+                        hits = (existing?.hits ?: 0) + 1,
+                        createdAt = existing?.createdAt ?: System.currentTimeMillis(),
+                    )
+                    wordCounts[cmd.word] = (wordCounts[cmd.word] ?: 0) + 1
+                    dirty = dirty or DIRTY_PERSONAL or DIRTY_WORDS
+                    if (wordCounts.size > MAX_LEARNED_WORDS) {
+                        prune()
+                        dirty = dirty or DIRTY_BIGRAMS
+                    }
+                }
+
+                is Command.RemovePersonalWord -> {
+                    if (personalWords.remove(cmd.word) != null) {
+                        dirty = dirty or DIRTY_PERSONAL
+                    }
+                    if (cmd.latinKey.isNotEmpty()) {
+                        latinSelectionCounts.remove(cmd.latinKey)
+                        if (keptLatinWords.remove(cmd.latinKey)) {
+                            dirty = dirty or DIRTY_LATIN
+                        }
+                    }
+                }
+
+                Command.ClearLearning -> {
+                    wordCounts.clear()
+                    bigramsByFirst.clear()
+                    personalWords.clear()
+                    latinSelectionCounts.clear()
+                    keptLatinWords.clear()
+                    dirty = DIRTY_ALL
+                }
+
+                is Command.Restore -> {
+                    val payload = cmd.payload
+                    for (dto in payload.words) {
+                        if (dto.word.isBlank()) continue
+                        wordCounts[dto.word] = (wordCounts[dto.word] ?: 0) + dto.hits.coerceAtLeast(1)
+                        dirty = dirty or DIRTY_WORDS
+                        if (dto.personal && !personalWords.containsKey(dto.word)) {
+                            personalWords[dto.word] = PersonalWord(dto.word, dto.roman, dto.hits, dto.createdAt)
+                            dirty = dirty or DIRTY_PERSONAL
+                        }
+                    }
+                    if (payload.bigrams.isNotEmpty()) {
+                        val grouped = LinkedHashMap<String, HashMap<String, Int>>()
+                        for (dto in payload.bigrams) {
+                            if (dto.first.isBlank() || dto.second.isBlank()) continue
+                            val bucket = grouped.getOrPut(dto.first) { HashMap(4) }
+                            bucket[dto.second] = (bucket[dto.second] ?: 0) + dto.count
+                        }
+                        for ((first, restoredBucket) in grouped) {
+                            val existing = bigramsByFirst[first]
+                            val merged = if (existing == null) {
+                                restoredBucket
+                            } else {
+                                HashMap<String, Int>(existing.size + restoredBucket.size).apply {
+                                    putAll(existing)
+                                    for ((k, v) in restoredBucket) {
+                                        put(k, (this[k] ?: 0) + v)
+                                    }
+                                }
+                            }
+                            bigramsByFirst[first] = merged
+                            dirty = dirty or DIRTY_BIGRAMS
+                        }
+                    }
+                    for (rawLatin in payload.latinWords) {
+                        val key = normalizeLatinKey(rawLatin)
+                        if (key.isEmpty()) continue
+                        keptLatinWords.add(key)
+                        latinSelectionCounts[key] = maxOf(latinSelectionCounts[key] ?: 0, LATIN_PROMOTION_HITS)
+                        dirty = dirty or DIRTY_LATIN
+                    }
+                }
+
+                is Command.Barrier -> {
+                    // Handled directly in the receive loop.
+                }
+            }
+            return dirty
+        }
+
+        try {
+            for (first in commands) {
+                var dirty = 0
+                var hasUserMutation = false
+
+                fun processOne(cmd: Command) {
+                    if (cmd is Command.Barrier) {
+                        if (dirty != 0) {
+                            publishSnapshot(dirty, bumpVersion = hasUserMutation)
+                            if (hasUserMutation) requestFlush()
+                            dirty = 0
+                            hasUserMutation = false
+                        }
+                        cmd.completed.complete(snapshotRef.get())
+                    } else {
+                        val cmdDirty = applyMutation(cmd)
+                        if (cmdDirty != 0) {
+                            dirty = dirty or cmdDirty
+                            if (cmd !is Command.Restore) {
+                                hasUserMutation = true
+                            }
+                        }
+                    }
+                }
+
+                processOne(first)
+                // Coalesce any commands already queued in the channel into a single snapshot publication.
+                while (true) {
+                    val next = commands.tryReceive().getOrNull() ?: break
+                    processOne(next)
+                }
+                if (dirty != 0) {
+                    publishSnapshot(dirty, bumpVersion = hasUserMutation)
+                    if (hasUserMutation) requestFlush()
+                }
+            }
+        } finally {
+            while (true) {
+                val cmd = commands.tryReceive().getOrNull() ?: break
+                if (cmd is Command.Barrier) {
+                    cmd.completed.complete(snapshotRef.get())
+                }
+            }
+        }
+    }
 
     init {
-        if (context != null) {
-            scope.launch { restore() }
-            scope.launch {
+        if (storage != null) {
+            scope.launch(ioDispatcher) { restore() }
+            scope.launch(ioDispatcher) {
                 for (ignored in flushRequests) {
-                    delay(FLUSH_DEBOUNCE_MS)
+                    delay(flushDebounceMs)
+                    while (flushRequests.tryReceive().isSuccess) {
+                        // Drain coalesced flush signals that arrived during the debounce window.
+                    }
                     flush()
                 }
             }
@@ -84,42 +435,33 @@ class LearningRepository(
     }
 
     // -----------------------------------------------------------------------
-    // Recording (main thread, allocation-light)
+    // Recording (main thread, non-blocking enqueue)
     // -----------------------------------------------------------------------
 
-    /** Records a committed word. Returns the new hit count for that word. */
-    fun recordWord(word: String): Int {
-        if (word.isEmpty()) return 0
-        val count: Int
-        synchronized(lock) {
-            count = (wordCounts[word] ?: 0) + 1
-            wordCounts[word] = count
-            if (wordCounts.size > MAX_LEARNED_WORDS) pruneLocked()
-        }
-        _learnedCountState.value = learnedCountLocked()
-        requestFlush()
-        return count
+    /**
+     * Records a committed word asynchronously on the background actor.
+     *
+     * Automatically promotes the word to the personal dictionary when it reaches
+     * [PROMOTION_HITS].
+     */
+    fun recordWord(word: String, roman: String = "") {
+        if (word.isEmpty()) return
+        commands.trySend(Command.RecordWord(word, roman))
     }
 
     /** Records that [second] directly followed [first] in committed text. */
     fun recordBigram(first: String, second: String) {
         if (first.isEmpty() || second.isEmpty()) return
-        synchronized(lock) {
-            val bucket = bigramsByFirst.getOrPut(first) { HashMap(4) }
-            val count = (bucket[second] ?: 0) + 1
-            bucket[second] = count
-            if (bigramsByFirst.size > MAX_BIGRAM_HEADS) {
-                // Drop the least-connected head to stay bounded.
-                val weakest = bigramsByFirst.minByOrNull { entry -> entry.value.values.sum() }
-                if (weakest != null && weakest.key != first) bigramsByFirst.remove(weakest.key)
-            }
-        }
-        requestFlush()
+        commands.trySend(Command.RecordBigram(first, second))
     }
 
-    fun hitCount(word: String): Int = synchronized(lock) { wordCounts[word] ?: 0 }
+    // -----------------------------------------------------------------------
+    // Wait-free reads (immutable snapshot, zero locking)
+    // -----------------------------------------------------------------------
 
-    fun isPersonal(word: String): Boolean = synchronized(lock) { personalWords.containsKey(word) }
+    fun hitCount(word: String): Int = snapshotRef.get().wordCounts[word] ?: 0
+
+    fun isPersonal(word: String): Boolean = snapshotRef.get().personalWords.containsKey(word)
 
     /**
      * Returns true when [roman] has been promoted as a user-learned literal Latin word.
@@ -128,41 +470,22 @@ class LearningRepository(
      * no Latin words have been promoted.
      */
     fun keepsLatin(roman: String): Boolean {
-        if (!hasKeptLatinWords || roman.length < MIN_LATIN_LENGTH) return false
+        val kept = snapshotRef.get().keptLatinWords
+        if (kept.isEmpty() || roman.length < MIN_LATIN_LENGTH) return false
         val key = normalizeLatinKey(roman)
         if (key.isEmpty()) return false
-        return synchronized(lock) { keptLatinWords.contains(key) }
+        return kept.contains(key)
     }
 
     /**
      * Records an explicit tap on a literal Latin candidate chip for [roman].
      *
      * Promotes [roman] to kept Latin once it reaches [LATIN_PROMOTION_HITS] selections.
-     * Returns true when the word is promoted (now or previously).
      */
-    fun recordLatinSelection(roman: String): Boolean {
+    fun recordLatinSelection(roman: String) {
         val key = normalizeLatinKey(roman)
-        if (key.isEmpty()) return false
-        var promotedNow = false
-        val isKept: Boolean
-        synchronized(lock) {
-            if (keptLatinWords.contains(key)) {
-                isKept = true
-            } else {
-                val next = (latinSelectionCounts[key] ?: 0) + 1
-                latinSelectionCounts[key] = next
-                if (next >= LATIN_PROMOTION_HITS) {
-                    keptLatinWords.add(key)
-                    hasKeptLatinWords = true
-                    promotedNow = true
-                    isKept = true
-                } else {
-                    isKept = false
-                }
-            }
-        }
-        if (promotedNow) requestFlush()
-        return isKept
+        if (key.isEmpty()) return
+        commands.trySend(Command.RecordLatinSelection(key))
     }
 
     /**
@@ -172,29 +495,7 @@ class LearningRepository(
     fun demoteLatinSelection(roman: String) {
         val key = normalizeLatinKey(roman)
         if (key.isEmpty()) return
-        var changed = false
-        var personalChanged = false
-        synchronized(lock) {
-            if (latinSelectionCounts.remove(key) != null) changed = true
-            if (keptLatinWords.remove(key)) {
-                hasKeptLatinWords = keptLatinWords.isNotEmpty()
-                changed = true
-            }
-            if (changed && personalWords.isNotEmpty()) {
-                val iterator = personalWords.entries.iterator()
-                while (iterator.hasNext()) {
-                    val entry = iterator.next().value
-                    if (entry.word.equals(key, ignoreCase = true) &&
-                        (entry.roman.isEmpty() || entry.roman.equals(key, ignoreCase = true))
-                    ) {
-                        iterator.remove()
-                        personalChanged = true
-                    }
-                }
-            }
-        }
-        if (personalChanged) publishPersonal()
-        if (changed) requestFlush()
+        commands.trySend(Command.DemoteLatinSelection(key))
     }
 
     /**
@@ -202,31 +503,34 @@ class LearningRepository(
      * membership and observed usage. Bounded so that a heavily used word cannot
      * swamp a much more frequent dictionary word.
      */
-    fun personalBoost(word: String): Int = synchronized(lock) {
-        val personal = personalWords[word]
-        if (personal != null) return@synchronized PERSONAL_BASE + personal.hits * 4
-        val hits = wordCounts[word] ?: return@synchronized 0
-        (hits * 3).coerceAtMost(MAX_LEARNED_BOOST)
+    fun personalBoost(word: String): Int {
+        val snap = snapshotRef.get()
+        val personal = snap.personalWords[word]
+        if (personal != null) return PERSONAL_BASE + personal.hits * 4
+        val hits = snap.wordCounts[word] ?: return 0
+        return (hits * 3).coerceAtMost(MAX_LEARNED_BOOST)
     }
 
     /** Bigram score for `first -> second`, 0 when unseen. */
-    fun bigramScore(first: String, second: String): Int = synchronized(lock) {
-        bigramsByFirst[first]?.get(second) ?: 0
-    }
+    fun bigramScore(first: String, second: String): Int =
+        snapshotRef.get().bigramsByFirst[first]?.get(second) ?: 0
 
     /** Most likely successors of [first], best first. */
     fun nextWords(first: String, limit: Int): List<PersonalWord> {
-        val bucket = synchronized(lock) { bigramsByFirst[first]?.entries?.map { it.key to it.value } } ?: return emptyList()
-        return bucket.asSequence()
-            .sortedByDescending { it.second }
+        if (limit <= 0) return emptyList()
+        val bucket = snapshotRef.get().bigramsByFirst[first] ?: return emptyList()
+        if (bucket.isEmpty()) return emptyList()
+        return bucket.entries.asSequence()
+            .sortedByDescending { it.value }
             .take(limit)
             .map { (word, count) -> PersonalWord(word = word, hits = count) }
             .toList()
     }
 
-    /** Learned words ending with [suffixHint] are of no interest; kept for API symmetry. */
-    fun learnedWordsSnapshot(limit: Int): List<PersonalWord> = synchronized(lock) {
-        wordCounts.entries.asSequence()
+    /** Learned words snapshot, most frequent first. */
+    fun learnedWordsSnapshot(limit: Int): List<PersonalWord> {
+        if (limit <= 0) return emptyList()
+        return snapshotRef.get().wordCounts.entries.asSequence()
             .sortedByDescending { it.value }
             .take(limit)
             .map { PersonalWord(word = it.key, hits = it.value) }
@@ -240,151 +544,110 @@ class LearningRepository(
     fun addPersonalWord(word: String, roman: String = "") {
         val trimmed = word.trim()
         if (trimmed.isEmpty()) return
-        synchronized(lock) {
-            val existing = personalWords[trimmed]
-            personalWords[trimmed] = PersonalWord(
-                word = trimmed,
-                roman = roman.trim().ifEmpty { existing?.roman.orEmpty() },
-                hits = (existing?.hits ?: 0) + 1,
-                createdAt = existing?.createdAt ?: System.currentTimeMillis(),
-            )
-            wordCounts[trimmed] = (wordCounts[trimmed] ?: 0) + 1
-        }
-        publishPersonal()
-        requestFlush()
+        commands.trySend(Command.AddPersonalWord(trimmed, roman.trim()))
     }
 
     fun removePersonalWord(word: String) {
-        val latinKey = normalizeLatinKey(word)
-        synchronized(lock) {
-            personalWords.remove(word)
-            if (latinKey.isNotEmpty()) {
-                latinSelectionCounts.remove(latinKey)
-                if (keptLatinWords.remove(latinKey)) {
-                    hasKeptLatinWords = keptLatinWords.isNotEmpty()
-                }
-            }
-        }
-        publishPersonal()
-        requestFlush()
+        commands.trySend(Command.RemovePersonalWord(word, normalizeLatinKey(word)))
     }
 
     /** Forgets everything learned and the personal dictionary. */
     fun clearLearning() {
-        synchronized(lock) {
-            wordCounts.clear()
-            bigramsByFirst.clear()
-            personalWords.clear()
-            latinSelectionCounts.clear()
-            keptLatinWords.clear()
-            hasKeptLatinWords = false
-        }
-        publishPersonal()
-        _learnedCountState.value = 0
-        requestFlush()
+        commands.trySend(Command.ClearLearning)
     }
 
     // -----------------------------------------------------------------------
     // Persistence
     // -----------------------------------------------------------------------
 
-    private fun publishPersonal() {
-        _personalState.value = synchronized(lock) {
-            personalWords.values.sortedByDescending { it.hits }
-        }
-        _learnedCountState.value = learnedCountLocked()
-    }
-
-    private fun learnedCountLocked(): Int = synchronized(lock) { wordCounts.size }
-
     private fun requestFlush() {
         flushRequests.trySend(Unit)
     }
 
-    suspend fun flush() = withContext(Dispatchers.IO) {
-        val ctx = context ?: return@withContext
-        val payload = synchronized(lock) {
-            val learned = wordCounts.entries.asSequence()
-                .sortedByDescending { it.value }
-                .take(MAX_PERSISTED_LEARNED)
-                .map { PersonalWordDto(word = it.key, hits = it.value, personal = false) }
-                .toList()
-            val curated = personalWords.values.map { PersonalWordDto(it.word, it.roman, it.hits, it.createdAt, personal = true) }
-            val pairs = ArrayList<BigramDto>(512)
-            for ((first, bucket) in bigramsByFirst) {
-                for ((second, count) in bucket) {
-                    if (count >= MIN_PERSISTED_BIGRAM) pairs += BigramDto(first, second, count)
-                }
-            }
-            val latin = keptLatinWords.toList()
-            LearningPayloadDto(words = curated + learned, bigrams = pairs, latinWords = latin)
+    internal suspend fun awaitSnapshot(): LearningSnapshot {
+        if (!actorJob.isActive) return snapshotRef.get()
+        val deferred = CompletableDeferred<LearningSnapshot>()
+        if (commands.trySend(Command.Barrier(deferred)).isFailure) {
+            return snapshotRef.get()
         }
-        try {
-            ctx.learningDataStore.edit { prefs ->
-                prefs[PAYLOAD_KEY] = KeyboardJson.encodeToString(LearningPayloadDto.serializer(), payload)
-            }
-        } catch (error: Exception) {
-            KeyboardLog.w("Learning persist failed: ${error.message}")
+        val handle = actorJob.invokeOnCompletion { deferred.complete(snapshotRef.get()) }
+        return try {
+            deferred.await()
+        } finally {
+            handle.dispose()
         }
     }
 
-    private suspend fun restore() = withContext(Dispatchers.IO) {
-        val ctx = context ?: return@withContext
+    internal fun currentSnapshot(): LearningSnapshot = snapshotRef.get()
+
+    suspend fun flush() = withContext(ioDispatcher) {
+        flushMutex.withLock {
+            val snapshot = awaitSnapshot()
+            val store = storage ?: return@withContext
+            if (snapshot.version == lastFlushedVersion) return@withContext
+            val payload = buildPayload(snapshot)
+            try {
+                store.writePayload(KeyboardJson.encodeToString(LearningPayloadDto.serializer(), payload))
+                lastFlushedVersion = snapshot.version
+            } catch (error: Exception) {
+                KeyboardLog.w("Learning persist failed: ${error.message}")
+            }
+        }
+    }
+
+    private fun buildPayload(snapshot: LearningSnapshot): LearningPayloadDto {
+        val learned = snapshot.wordCounts.entries.asSequence()
+            .sortedByDescending { it.value }
+            .take(MAX_PERSISTED_LEARNED)
+            .map { PersonalWordDto(word = it.key, hits = it.value, personal = false) }
+            .toList()
+        val curated = snapshot.personalWords.values.map {
+            PersonalWordDto(it.word, it.roman, it.hits, it.createdAt, personal = true)
+        }
+        val pairs = ArrayList<BigramDto>(512)
+        for ((first, bucket) in snapshot.bigramsByFirst) {
+            for ((second, count) in bucket) {
+                if (count >= MIN_PERSISTED_BIGRAM) pairs += BigramDto(first, second, count)
+            }
+        }
+        val latin = snapshot.keptLatinWords.toList()
+        return LearningPayloadDto(words = curated + learned, bigrams = pairs, latinWords = latin)
+    }
+
+    private suspend fun restore() = withContext(ioDispatcher) {
+        val store = storage ?: return@withContext
         val payload = try {
-            val prefs = ctx.learningDataStore.data.first()
-            val raw = prefs[PAYLOAD_KEY] ?: return@withContext
+            val raw = store.readPayload() ?: return@withContext
             KeyboardJson.decodeFromString(LearningPayloadDto.serializer(), raw)
         } catch (error: Exception) {
             KeyboardLog.w("Learning restore failed: ${error.message}")
             return@withContext
         }
-        synchronized(lock) {
-            for (dto in payload.words) {
-                if (dto.word.isBlank()) continue
-                wordCounts[dto.word] = dto.hits.coerceAtLeast(1)
-                if (dto.personal) {
-                    personalWords[dto.word] = PersonalWord(dto.word, dto.roman, dto.hits, dto.createdAt)
-                }
-            }
-            for (dto in payload.bigrams) {
-                if (dto.first.isBlank() || dto.second.isBlank()) continue
-                bigramsByFirst.getOrPut(dto.first) { HashMap(4) }[dto.second] = dto.count
-            }
-            for (rawLatin in payload.latinWords) {
-                val key = normalizeLatinKey(rawLatin)
-                if (key.isEmpty()) continue
-                keptLatinWords.add(key)
-                latinSelectionCounts[key] = LATIN_PROMOTION_HITS
-            }
-            hasKeptLatinWords = keptLatinWords.isNotEmpty()
-        }
-        publishPersonal()
-    }
-
-    /** Keeps the strongest [KEEP_RATIO] of learned words when the cap is hit. */
-    private fun pruneLocked() {
-        val survivors = wordCounts.entries
-            .sortedByDescending { it.value }
-            .take((MAX_LEARNED_WORDS * KEEP_RATIO).toInt())
-            .map { it.key }
-            .toHashSet()
-        wordCounts.keys.retainAll(survivors)
-        bigramsByFirst.keys.retainAll(survivors)
-        for (bucket in bigramsByFirst.values) bucket.keys.retainAll(survivors)
+        commands.trySend(Command.Restore(payload))
     }
 
     companion object {
-        private const val MAX_LEARNED_WORDS = 4_000
-        private const val MAX_BIGRAM_HEADS = 3_000
-        private const val MAX_PERSISTED_LEARNED = 2_500
-        private const val MIN_PERSISTED_BIGRAM = 2
-        private const val KEEP_RATIO = 0.75f
-        private const val PERSONAL_BASE = 900
-        private const val MAX_LEARNED_BOOST = 600
-        private const val FLUSH_DEBOUNCE_MS = 1_500L
+        internal const val MAX_LEARNED_WORDS = 4_000
+        internal const val MAX_BIGRAM_HEADS = 3_000
+        internal const val MAX_PERSISTED_LEARNED = 2_500
+        internal const val MIN_PERSISTED_BIGRAM = 2
+        internal const val KEEP_RATIO = 0.75f
+        internal const val PERSONAL_BASE = 900
+        internal const val MAX_LEARNED_BOOST = 600
+        internal const val FLUSH_DEBOUNCE_MS = 1_500L
+        internal const val PROMOTION_HITS = 2
         internal const val LATIN_PROMOTION_HITS = 2
         private const val MIN_LATIN_LENGTH = 2
-        private val PAYLOAD_KEY = stringPreferencesKey("learning_json")
+
+        private const val DIRTY_WORDS = 1 shl 0
+        private const val DIRTY_BIGRAMS = 1 shl 1
+        private const val DIRTY_PERSONAL = 1 shl 2
+        private const val DIRTY_LATIN = 1 shl 3
+        private const val DIRTY_ALL = DIRTY_WORDS or DIRTY_BIGRAMS or DIRTY_PERSONAL or DIRTY_LATIN
+
+        @OptIn(ExperimentalCoroutinesApi::class)
+        private fun defaultActorDispatcher(): CoroutineDispatcher =
+            Dispatchers.IO.limitedParallelism(1)
 
         internal fun normalizeLatinKey(roman: String): String {
             var start = 0
