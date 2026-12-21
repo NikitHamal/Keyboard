@@ -104,6 +104,8 @@ class SettingsRepository(
 
     suspend fun setShowSuggestions(value: Boolean) = write(Keys.SHOW_SUGGESTIONS, value)
 
+    suspend fun setSmartUtilitiesEnabled(value: Boolean) = write(Keys.SMART_UTILITIES, value)
+
     suspend fun setShowToolbar(value: Boolean) = write(Keys.SHOW_TOOLBAR, value)
 
     suspend fun setAutoCapitalize(value: Boolean) = write(Keys.AUTO_CAPITALIZE, value)
@@ -167,6 +169,7 @@ class SettingsRepository(
             oneHandedWidthFraction = (prefs[Keys.ONE_HANDED_WIDTH] ?: defaults.oneHandedWidthFraction)
                 .coerceIn(0.6f, 0.92f),
             showSuggestions = prefs[Keys.SHOW_SUGGESTIONS] ?: defaults.showSuggestions,
+            smartUtilitiesEnabled = prefs[Keys.SMART_UTILITIES] ?: defaults.smartUtilitiesEnabled,
             showToolbar = prefs[Keys.SHOW_TOOLBAR] ?: defaults.showToolbar,
             autoCapitalize = prefs[Keys.AUTO_CAPITALIZE] ?: defaults.autoCapitalize,
             autoCorrect = prefs[Keys.AUTO_CORRECT] ?: defaults.autoCorrect,
@@ -199,6 +202,7 @@ class SettingsRepository(
         val ONE_HANDED = stringPreferencesKey("one_handed")
         val ONE_HANDED_WIDTH = floatPreferencesKey("one_handed_width")
         val SHOW_SUGGESTIONS = booleanPreferencesKey("show_suggestions")
+        val SMART_UTILITIES = booleanPreferencesKey("smart_utilities")
         val SHOW_TOOLBAR = booleanPreferencesKey("show_toolbar")
         val AUTO_CAPITALIZE = booleanPreferencesKey("auto_capitalize")
         val AUTO_CORRECT = booleanPreferencesKey("auto_correct")
