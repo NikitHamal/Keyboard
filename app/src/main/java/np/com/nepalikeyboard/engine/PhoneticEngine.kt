@@ -87,45 +87,6 @@ object PhoneticEngine {
         }
     }
 
-    /**
-     * True when the roman buffer is a complete, committable word: it contains at
-     * least one vowel-producing rule or is longer than a single stray consonant.
-     * Used to decide whether "space" commits or just inserts a space.
-     */
-    fun isCommittable(roman: CharSequence): Boolean {
-        if (roman.isEmpty()) return false
-        var vowels = 0
-        var index = 0
-        val end = roman.length
-        while (index < end) {
-            val rule = PhoneticRules.match(roman, index, end)
-            if (rule == null) {
-                index++
-                continue
-            }
-            if (rule.kind == UnitKind.VOWEL) vowels++
-            index += rule.roman.length
-        }
-        return vowels > 0 || roman.length > 2
-    }
-
-    /**
-     * The keyboard needs a "capitalize the first letter" hint for the roman
-     * strip. This returns the roman buffer with an ASCII capital on the first
-     * letter, which is how auto-capitalization is displayed without altering the
-     * transliteration (capitals are transliteration-significant, so the buffer
-     * itself always stores the effective, shift-resolved characters).
-     */
-    fun displayForm(roman: CharSequence): String {
-        if (roman.isEmpty()) return ""
-        val first = roman[0]
-        if (first !in 'a'..'z') return roman.toString()
-        val builder = StringBuilder(roman.length)
-        builder.append(first - 32)
-        builder.append(roman, 1, roman.length)
-        return builder.toString()
-    }
-
     /** Lowercases only ASCII, leaving any Devanagari untouched. */
     fun asciiLowercase(text: CharSequence): String {
         var needs = false

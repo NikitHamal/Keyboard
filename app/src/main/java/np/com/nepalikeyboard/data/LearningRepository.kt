@@ -110,10 +110,6 @@ class LearningRepository(
         requestFlush()
     }
 
-    fun hitCount(word: String): Int = synchronized(lock) { wordCounts[word] ?: 0 }
-
-    fun isPersonal(word: String): Boolean = synchronized(lock) { personalWords.containsKey(word) }
-
     /**
      * Ranking bonus for a candidate word, derived from personal dictionary
      * membership and observed usage. Bounded so that a heavily used word cannot
@@ -138,15 +134,6 @@ class LearningRepository(
             .sortedByDescending { it.second }
             .take(limit)
             .map { (word, count) -> PersonalWord(word = word, hits = count) }
-            .toList()
-    }
-
-    /** Learned words ending with [suffixHint] are of no interest; kept for API symmetry. */
-    fun learnedWordsSnapshot(limit: Int): List<PersonalWord> = synchronized(lock) {
-        wordCounts.entries.asSequence()
-            .sortedByDescending { it.value }
-            .take(limit)
-            .map { PersonalWord(word = it.key, hits = it.value) }
             .toList()
     }
 
