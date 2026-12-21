@@ -109,6 +109,7 @@ internal class KeyboardController(
     private var justInsertedDanda = false
 
     private var clipboardEntries: List<ClipboardEntry> = emptyList()
+    private var inputViewVisible = false
     private var clipboardObserving = false
     private var emojiRecents: List<String> = emptyList()
     private var emojiQuery = ""
@@ -205,13 +206,12 @@ internal class KeyboardController(
         oneHanded = settings.oneHanded
         if (settings.autoTransliterate != previous.autoTransliterate && composer.hasRomanInput) {
             val roman = composer.romanText()
-            val shown = if (settings.autoTransliterate) {
+            composingPreview = if (settings.autoTransliterate) {
                 composer.previewTransliteration(settings.devanagariNumerals)
             } else {
                 roman
             }
-            host.inputConnection?.let { composer.applyBest(it, roman, shown) }
-            composingPreview = shown
+            seedRomanCandidates(roman, composingPreview)
             refreshCandidates()
         }
         if (settings.keyboardHeightScale != previous.keyboardHeightScale) {
@@ -236,6 +236,7 @@ internal class KeyboardController(
     /** Input view became visible: a fresh session starts here. */
     fun onInputViewShown() {
         cancelPendingSpace()
+        inputViewVisible = true
         defaultLayoutApplied = false
         panel = ImePanel.NONE
         clearWrite()
@@ -259,6 +260,7 @@ internal class KeyboardController(
     /** Input view hidden: nothing may keep writing into the editor. */
     fun onInputViewHidden() {
         cancelPendingSpace()
+        inputViewVisible = false
         composer.reset(host.inputConnection)
         panel = ImePanel.NONE
         clearWrite()
@@ -291,6 +293,7 @@ internal class KeyboardController(
         symbolsAlt = false
         devanagariAlt = false
         shift = initialShift()
+        syncClipboardObservation()
         publish(layout = layoutForCurrentState())
         refreshCandidates()
     }
@@ -298,14 +301,24 @@ internal class KeyboardController(
     /** The editor went away with no successor. */
     fun editorFinished() {
         cancelPendingSpace()
+        inputViewVisible = false
         composer.reset(host.inputConnection)
         composer.clearBuffer()
         candidates = emptyList()
         composingPreview = ""
         justInsertedDanda = false
         generation++
+        syncClipboardObservation()
         publish()
         flushLearning()
+    }
+
+    /** Service is being torn down: release any external listeners immediately. */
+    fun onDestroy() {
+        cancelPendingSpace()
+        inputViewVisible = false
+        clipboardObserving = false
+        runtime.clipboard.stopObservation()
     }
 
     /**
@@ -483,9 +496,8 @@ internal class KeyboardController(
 
         if (!usesComposition(editor) || !isRomanKey(text)) {
             if (composer.hasRomanInput) {
-                // A digit, symbol or matra ends the romanized word: commit what is
-                // already on screen, then insert literally.
-                commitRoman(ic, correctedWord = null)
+                val shouldConvert = usesComposition(editor) && isTransliterationPunctuation(text)
+                commitRoman(ic, correctedWord = null, transliterate = shouldConvert)
             }
             composer.commitText(
                 ic = ic,
@@ -497,20 +509,21 @@ internal class KeyboardController(
             return
         }
 
-        if (!snapshot.autoTransliterate) {
-            composer.typeRoman(ic, text, snapshot.devanagariNumerals)
-            val roman = composer.romanText()
-            composer.applyBest(ic, roman, roman)
-            composingPreview = roman
-            seedRomanCandidates(roman, roman)
-            if (shift == ShiftState.AUTO || shift == ShiftState.ON) shift = ShiftState.OFF
-            refreshCandidates()
-            return
+        if (!composer.hasRomanInput && !composer.hasWordCharAfterCaret(ic)) {
+            val preceding = composer.trailingAsciiWordAtCaret(ic)
+            if (preceding != null) {
+                composer.reopenComposition(ic, preceding, preceding)
+            }
         }
 
-        val preview = composer.typeRoman(ic, text, snapshot.devanagariNumerals)
-        composingPreview = preview ?: composer.previewTransliteration(snapshot.devanagariNumerals)
-        seedRomanCandidates(composer.romanText(), composingPreview)
+        composer.typeRoman(ic, text)
+        val roman = composer.romanText()
+        composingPreview = if (snapshot.autoTransliterate) {
+            composer.previewTransliteration(snapshot.devanagariNumerals)
+        } else {
+            roman
+        }
+        seedRomanCandidates(roman, composingPreview)
         if (shift == ShiftState.AUTO || shift == ShiftState.ON) shift = ShiftState.OFF
         // refreshCandidates() submits the model request first and publishes the UI state once.
         refreshCandidates()
@@ -519,24 +532,22 @@ internal class KeyboardController(
     private fun typePunctuation(key: KeyDef) {
         val text = key.output
         val ic = host.inputConnection ?: return
-        val hadWord = composer.hasRomanInput
-        val prevRoman = if (hadWord) composer.romanText() else ""
-        val isNumericOrLatin = hadWord && (
-            composer.isDigitOnlyBuffer() ||
-                keepsLatin(prevRoman)
-            )
-        if (hadWord) {
-            commitRoman(ic, correctedWord = if (isNumericOrLatin) prevRoman else null)
-        }
         val currentLayout = layoutId()
+        val hadWord = composer.hasRomanInput
+        val allowPeriodTransliteration = currentLayout != LayoutId.EMAIL && currentLayout != LayoutId.URI
+        val committedWord = if (hadWord) {
+            val shouldTransliterate = key.kind != KeyKind.PERIOD || allowPeriodTransliteration
+            commitRoman(ic, correctedWord = null, transliterate = shouldTransliterate)
+        } else {
+            ""
+        }
         val out = if (key.kind == KeyKind.PERIOD &&
             mode != KeyboardMode.ENGLISH &&
-            currentLayout != LayoutId.EMAIL &&
-            currentLayout != LayoutId.URI
+            allowPeriodTransliteration
         ) {
-            val prevChar = if (hadWord) null else composer.readTextBefore(ic, 1)?.lastOrNull()
-            val afterAsciiToken = isNumericOrLatin ||
-                (prevChar != null && (prevChar in '0'..'9' || prevChar in 'a'..'z' || prevChar in 'A'..'Z'))
+            val prevChar = if (hadWord) committedWord.lastOrNull() else composer.readTextBefore(ic, 1)?.lastOrNull()
+            val afterAsciiToken = prevChar != null &&
+                (prevChar in '0'..'9' || prevChar in 'a'..'z' || prevChar in 'A'..'Z')
             if (afterAsciiToken) "." else "\u0964"
         } else {
             text
@@ -548,7 +559,9 @@ internal class KeyboardController(
 
     private fun typePunctuationLiteral(text: String) {
         val ic = host.inputConnection ?: return
-        if (composer.hasRomanInput) commitRoman(ic, correctedWord = null)
+        if (composer.hasRomanInput) {
+            commitRoman(ic, correctedWord = null, transliterate = isTransliterationPunctuation(text))
+        }
         composer.commitText(ic, text, addSpaceAfter = false, devanagariDigits = false)
         justInsertedDanda = false
         afterLiteralCommit(text)
@@ -592,7 +605,7 @@ internal class KeyboardController(
         justInsertedDanda = false
         val ic = host.inputConnection ?: return
         val editor = host.editorDescriptor
-        if (composer.hasRomanInput) commitRoman(ic, correctedWord = bestCommitForm())
+        if (composer.hasRomanInput) commitRoman(ic, correctedWord = null, transliterate = false)
         candidates = emptyList()
         if (editor.enterInsertsNewline) {
             composer.commitText(ic, "\n", addSpaceAfter = false, devanagariDigits = false)
@@ -608,15 +621,20 @@ internal class KeyboardController(
     private fun handleBackspace() {
         justInsertedDanda = false
         val ic = host.inputConnection ?: return
-        // 1. Uncommitted romanized text: delete inside the buffer and re-render
-        //    the whole word. The editor only ever sees a complete replacement, so
-        //    a word can never end up half-deleted or half-transliterated.
+        // 1. Uncommitted romanized text: delete inside the buffer and keep literal
+        //    Roman text in the composing region.
         if (composer.hasRomanInput) {
-            val preview = composer.backspaceRoman(ic, snapshot.devanagariNumerals)
-            composingPreview = preview.orEmpty()
+            composer.backspaceRoman(ic)
             if (composer.hasRomanInput) {
-                seedRomanCandidates(composer.romanText(), composingPreview)
+                val roman = composer.romanText()
+                composingPreview = if (snapshot.autoTransliterate) {
+                    composer.previewTransliteration(snapshot.devanagariNumerals)
+                } else {
+                    roman
+                }
+                seedRomanCandidates(roman, composingPreview)
             } else {
+                composingPreview = ""
                 candidates = emptyList()
             }
             publish()
@@ -628,13 +646,29 @@ internal class KeyboardController(
         //    shows the original English word + all alternatives (Gboard / Hamro standard).
         composingPreview = ""
         val deleted = composer.deleteClusterAndReturn(ic)
-        if (deleted == " " && mode == KeyboardMode.ROMAN && !host.editorDescriptor.sensitive) {
-            val trailing = composer.readTextBefore(ic, CONTEXT_LOOKBACK)?.let { composer.trailingWord(it) }
-            if (trailing != null) {
-                val roman = composer.popRecentCommitIfMatches(trailing)
-                if (roman != null && composer.reopenComposition(ic, trailing, roman)) {
-                    composingPreview = trailing
-                    seedRomanCandidates(roman, trailing)
+        if (mode == KeyboardMode.ROMAN && !host.editorDescriptor.sensitive) {
+            if (deleted == " ") {
+                val trailing = composer.readTextBefore(ic, CONTEXT_LOOKBACK)?.let { composer.trailingWord(it) }
+                if (trailing != null) {
+                    val roman = composer.popRecentCommitIfMatches(trailing)
+                    if (roman != null && composer.reopenComposition(ic, trailing, roman)) {
+                        composingPreview = trailing
+                        seedRomanCandidates(roman, trailing)
+                        publish()
+                        refreshCandidates()
+                        return
+                    }
+                }
+            }
+            if (deleted != null && !composer.hasWordCharAfterCaret(ic)) {
+                val trailingAscii = composer.trailingAsciiWordAtCaret(ic)
+                if (trailingAscii != null && composer.reopenComposition(ic, trailingAscii, trailingAscii)) {
+                    composingPreview = if (snapshot.autoTransliterate) {
+                        composer.previewTransliteration(snapshot.devanagariNumerals)
+                    } else {
+                        trailingAscii
+                    }
+                    seedRomanCandidates(trailingAscii, composingPreview)
                     publish()
                     refreshCandidates()
                     return
@@ -653,25 +687,38 @@ internal class KeyboardController(
     /**
      * Ends the romanized composition.
      *
-     * [correctedWord] replaces the deterministic transliteration when
-     * [bestCommitForm] resolved a dictionary spelling or auto-correct picked a
-     * better candidate; otherwise the text already visible in the composing
-     * region is committed verbatim. Either way the committed word is the one the
-     * suggestion strip was showing, so accepting "space" never inserts something
-     * the user never saw. The result is learned, and the bigram
-     * `previous -> committed` is fed to the statistical model.
+     * Words are replaced/transliterated when [correctedWord] is provided
+     * (suggestion tap) or when [transliterate] is true (Space or punctuation
+     * with [SettingsSnapshot.autoTransliterate] enabled). Other commit triggers
+     * keep the literal Roman text as typed.
      */
     private fun commitRoman(
         ic: InputConnection,
         correctedWord: String?,
         addSpaceAfter: Boolean = false,
+        transliterate: Boolean = false,
+        waitMs: Long = SPACE_WAIT_MS,
     ): String {
         if (!composer.hasRomanInput) return ""
         val roman = composer.romanText()
-        val transliteration = composer.previewTransliteration(snapshot.devanagariNumerals)
-        val best = if (correctedWord == null && snapshot.autoTransliterate) tlmBest(roman) else null
-        // Fallback is exactly what is on screen (WYSIWYG), never a silently different spelling.
-        val payload = correctedWord ?: best?.text ?: composer.composingFieldText(transliteration)
+        val shouldTransliterate = correctedWord == null && transliterate && snapshot.autoTransliterate && !keepsLatin(roman)
+        spaceWaitMs = waitMs
+        val best = if (shouldTransliterate) tlmBest(roman) else null
+        val payload = resolveRomanCommitPayload(
+            roman = roman,
+            composingFieldText = composer.composingFieldText(roman),
+            correctedWord = correctedWord,
+            transliterate = transliterate,
+            autoTransliterate = snapshot.autoTransliterate,
+            keepLatin = keepsLatin(roman),
+            tlmBestText = best?.text,
+            bestCommitForm = if (shouldTransliterate && best == null) bestCommitForm() else null,
+            phoneticFallback = if (shouldTransliterate && best == null) {
+                composer.previewTransliteration(snapshot.devanagariNumerals)
+            } else {
+                ""
+            },
+        )
         if (best?.joinPrev == true && snapshot.joinPadayog) {
             composer.commitJoined(ic, payload)
         } else {
@@ -747,7 +794,7 @@ internal class KeyboardController(
      */
     private fun completeSpace(ic: InputConnection, waitMs: Long) {
         spaceWaitMs = waitMs
-        commitRoman(ic, correctedWord = bestCommitForm(), addSpaceAfter = true)
+        commitRoman(ic, correctedWord = null, addSpaceAfter = true, transliterate = true)
         updateShiftAfterEdit()
         refreshCandidates()
     }
@@ -762,6 +809,7 @@ internal class KeyboardController(
 
     /** True when the worker has not yet produced its final answer for the word on screen. */
     private fun shouldDeferSpace(): Boolean {
+        if (!snapshot.autoTransliterate) return false
         if (runtime.tlm == null || host.editorDescriptor.sensitive) return false
         val roman = composer.romanText()
         if (submittedRoman != roman || submittedGeneration != generation) return false
@@ -998,7 +1046,7 @@ internal class KeyboardController(
     /** Synchronously pins the typed English buffer in column 1 and immediate Devanagari preview in column 2. */
     private fun seedRomanCandidates(roman: String, preview: String) {
         if (roman.isEmpty() || !snapshot.showSuggestions || host.editorDescriptor.sensitive) return
-        val shown = composer.composingFieldText(preview)
+        val shown = if (snapshot.autoTransliterate) preview else roman
         val list = ArrayList<Candidate>(2)
         list += Candidate(text = roman, kind = CandidateKind.LITERAL, score = Int.MAX_VALUE)
         val keepLat = keepsLatin(roman)
@@ -1016,8 +1064,7 @@ internal class KeyboardController(
     private fun refreshCandidates() {
         val editor = host.editorDescriptor
         val romanComposing = composer.hasRomanInput && !editor.sensitive
-        // Hidden suggestion strip still runs the model for the word being typed: the composing text is upgraded to the
-        // TinyLM spelling and Space commits it.
+        // Hidden suggestion strip still runs the model for the word being typed so Space commits the TinyLM spelling.
         if (editor.sensitive || (!snapshot.showSuggestions && !romanComposing)) {
             generation++
             candidates = emptyList()
@@ -1082,16 +1129,13 @@ internal class KeyboardController(
         this.candidatesLoading = false
         if (!predictionOnly && composer.hasRomanInput && snapshot.autoTransliterate) {
             val roman = composer.romanText()
-            val tlmEngine = runtime.tlm
-            // With TinyLM the strip leads with the letters as typed (Gboard order); the composing word shows the model pick right behind it.
-            val top = if (tlmEngine != null && !keepsLatin(roman)) {
+            val top = if (!keepsLatin(roman)) {
                 resolved.firstOrNull { it.kind != CandidateKind.LITERAL } ?: resolved.firstOrNull()
             } else {
                 resolved.firstOrNull()
             }
-            val ic = host.inputConnection
-            if (top != null && ic != null && top.kind != CandidateKind.PREDICTION) {
-                if (composer.applyBest(ic, composer.romanText(), top.text)) composingPreview = top.text
+            if (top != null && top.kind != CandidateKind.PREDICTION) {
+                composingPreview = top.text
             }
         }
         if (isFinal && pendingSpaceGeneration == generation) {
@@ -1159,7 +1203,7 @@ internal class KeyboardController(
         val ic = host.inputConnection ?: return
         if (host.editorDescriptor.sensitive) return
         if (composer.hasRomanInput) {
-            commitRoman(ic, correctedWord = bestCommitForm())
+            commitRoman(ic, correctedWord = null, transliterate = false)
             candidates = emptyList()
         }
         writeJob?.cancel()
@@ -1349,7 +1393,11 @@ internal class KeyboardController(
     // -----------------------------------------------------------------------
 
     private fun syncClipboardObservation() {
-        val shouldObserve = snapshot.clipboardEnabled
+        val shouldObserve = shouldObserveClipboard(
+            inputViewVisible = inputViewVisible,
+            clipboardEnabled = snapshot.clipboardEnabled,
+            editorSensitive = host.editorDescriptor.sensitive,
+        )
         if (shouldObserve == clipboardObserving) return
         clipboardObserving = shouldObserve
         if (shouldObserve) {
@@ -1402,6 +1450,7 @@ internal class KeyboardController(
     private fun publish(layout: KeyboardLayout? = null) {
         val current = _state.value
         val resolvedLayout = layout ?: current.layout ?: layoutForCurrentState()
+        val editor = host.editorDescriptor
         val next = ImeUiState(
             ready = ready,
             mode = mode,
@@ -1412,7 +1461,7 @@ internal class KeyboardController(
             showingSymbols = showingSymbols,
             symbolsAlt = symbolsAlt,
             devanagariAlt = devanagariAlt,
-            editor = host.editorDescriptor,
+            editor = editor,
             candidates = candidates,
             candidatesLoading = candidatesLoading,
             romanBuffer = composer.romanText(),
@@ -1436,8 +1485,8 @@ internal class KeyboardController(
             oneHandedWidthFraction = snapshot.oneHandedWidthFraction,
             keyboardHeightScale = snapshot.keyboardHeightScale,
             keyRoundnessScale = snapshot.keyRoundnessScale,
-            clipboardEntries = clipboardEntries,
-            clipboardEnabled = snapshot.clipboardEnabled,
+            clipboardEntries = if (editor.sensitive) emptyList() else clipboardEntries,
+            clipboardEnabled = snapshot.clipboardEnabled && !editor.sensitive,
             emojiRecents = emojiRecents,
             emojiQuery = emojiQuery,
             emojiCategory = emojiCategory,
@@ -1460,6 +1509,12 @@ internal class KeyboardController(
         const val HEIGHT_PERSIST_DELAY_MS = 220L
         const val WRITE_WAIT_MS = 15_000L
 
+        internal fun shouldObserveClipboard(
+            inputViewVisible: Boolean,
+            clipboardEnabled: Boolean,
+            editorSensitive: Boolean,
+        ): Boolean = inputViewVisible && clipboardEnabled && !editorSensitive
+
         internal fun resolveNepaliMode(mode: KeyboardMode): KeyboardMode = when (mode) {
             KeyboardMode.ROMAN, KeyboardMode.NATIVE -> mode
             KeyboardMode.ENGLISH -> KeyboardMode.ROMAN
@@ -1481,6 +1536,34 @@ internal class KeyboardController(
                 }
             }
             return hasLetter
+        }
+
+        internal fun isTransliterationPunctuation(text: String): Boolean {
+            if (text.length != 1) return false
+            return when (text[0]) {
+                '.', ',', '!', '?', ';', ':', ')', ']', '}', '"', '\u0964', '\u0965', '\u2026' -> true
+                else -> false
+            }
+        }
+
+        internal fun resolveRomanCommitPayload(
+            roman: String,
+            composingFieldText: String,
+            correctedWord: String?,
+            transliterate: Boolean,
+            autoTransliterate: Boolean,
+            keepLatin: Boolean,
+            tlmBestText: String?,
+            bestCommitForm: String?,
+            phoneticFallback: String,
+        ): String {
+            if (correctedWord != null) return correctedWord
+            val shouldTransliterate = transliterate && autoTransliterate && !keepLatin
+            return if (shouldTransliterate) {
+                tlmBestText ?: bestCommitForm ?: phoneticFallback.ifEmpty { roman }
+            } else {
+                composingFieldText
+            }
         }
     }
 }

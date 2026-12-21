@@ -255,22 +255,64 @@ object LayoutCatalog {
     private fun latinLetter(letter: Char, shifted: Boolean, digit: String? = null): KeyDef {
         val lower = letter.toString()
         val output = if (shifted) lower.uppercase() else lower
-        val longPress = listOfNotNull(digit) + LATIN_ACCENTS[lower].orEmpty().let { accents ->
-            if (shifted) accents.map { it.uppercase() } else accents
+        val symbol = LATIN_SYMBOLS[lower]
+        val accents = LATIN_ACCENTS[lower].orEmpty().let { list ->
+            if (shifted) list.map { uppercaseAccent(it) } else list
+        }
+        val longPress = buildList {
+            if (digit != null) add(digit)
+            if (symbol != null) add(symbol)
+            addAll(accents)
         }
         return charKey(output = output, label = output, longPress = longPress)
     }
 
+    private fun uppercaseAccent(accent: String): String =
+        if (accent == "\u00DF") "\u1E9E" else accent.uppercase()
+
+    /** Standard secondary symbols reachable by holding a letter key. */
+    private val LATIN_SYMBOLS: Map<String, String> = mapOf(
+        "q" to "%",
+        "w" to "~",
+        "r" to "\u20B9",
+        "p" to "/",
+        "a" to "@",
+        "s" to "#",
+        "d" to "$",
+        "f" to "_",
+        "g" to "&",
+        "h" to "-",
+        "j" to "+",
+        "k" to "(",
+        "l" to ")",
+        "z" to "*",
+        "x" to "\"",
+        "c" to "'",
+        "v" to ":",
+        "b" to ";",
+        "n" to "!",
+        "m" to "?",
+    )
+
     /** Latin diacritics reachable by holding a letter. */
     private val LATIN_ACCENTS: Map<String, List<String>> = mapOf(
-        "a" to listOf("\u00E1", "\u00E0", "\u00E2", "\u00E4", "\u00E3", "\u00E5"),
+        "a" to listOf("\u00E1", "\u00E0", "\u00E2", "\u00E4", "\u00E3", "\u00E5", "\u00E6", "\u0101"),
         "c" to listOf("\u00E7", "\u0107", "\u010D"),
-        "e" to listOf("\u00E9", "\u00E8", "\u00EA", "\u00EB"),
-        "i" to listOf("\u00ED", "\u00EC", "\u00EE", "\u00EF"),
-        "n" to listOf("\u00F1", "\u0144"),
-        "o" to listOf("\u00F3", "\u00F2", "\u00F4", "\u00F6", "\u00F5", "\u00F8"),
-        "s" to listOf("\u015B", "\u0161", "\u015F"),
-        "u" to listOf("\u00FA", "\u00F9", "\u00FB", "\u00FC"),
+        "d" to listOf("\u0111", "\u010F", "\u00F0"),
+        "e" to listOf("\u00E9", "\u00E8", "\u00EA", "\u00EB", "\u0113", "\u0119"),
+        "g" to listOf("\u011F", "\u0123"),
+        "h" to listOf("\u0127"),
+        "i" to listOf("\u00ED", "\u00EC", "\u00EE", "\u00EF", "\u012B"),
+        "j" to listOf("\u0135"),
+        "k" to listOf("\u0137"),
+        "l" to listOf("\u0142", "\u013A", "\u013E"),
+        "n" to listOf("\u00F1", "\u0144", "\u0148"),
+        "o" to listOf("\u00F3", "\u00F2", "\u00F4", "\u00F6", "\u00F5", "\u00F8", "\u0153", "\u014D"),
+        "r" to listOf("\u0159", "\u0155"),
+        "s" to listOf("\u00DF", "\u015B", "\u0161", "\u015F"),
+        "t" to listOf("\u0165", "\u021B", "\u00FE"),
+        "u" to listOf("\u00FA", "\u00F9", "\u00FB", "\u00FC", "\u016B"),
+        "w" to listOf("\u0175"),
         "y" to listOf("\u00FD", "\u00FF"),
         "z" to listOf("\u017E", "\u017A", "\u017C"),
     )

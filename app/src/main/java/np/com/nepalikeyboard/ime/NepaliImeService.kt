@@ -196,6 +196,9 @@ class NepaliImeService : InputMethodService(), ImeHost {
     }
 
     override fun onDestroy() {
+        if (::keyboardController.isInitialized) {
+            keyboardController.onDestroy()
+        }
         bridge?.destroy()
         bridge = null
         inputRoot = null

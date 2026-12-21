@@ -13,3 +13,7 @@ build/
 *.hprof
 .kotlin/
 __pycache__/
+.build/
+.swiftpm/
+*.xcuserdatad/
+DerivedData/
