@@ -276,7 +276,7 @@
     <string name="practice_preview">Your text appears here and is cleared when you leave.</string>
     <string name="transliteration_on">Turn off</string>
     <string name="transliteration_off">Turn on</string>
-    <string name="transliteration_on_short">Roman keys become Nepali as you type</string>
+    <string name="transliteration_on_short">Press Space, punctuation, or tap a suggestion to convert</string>
     <string name="transliteration_off_short">Keep English text; tap a suggestion to convert</string>
     <string name="clipboard_off">Clipboard history is off. Turn it on in Settings under Typing.</string>
     <string name="clipboard_unpin">Unpin item</string>
