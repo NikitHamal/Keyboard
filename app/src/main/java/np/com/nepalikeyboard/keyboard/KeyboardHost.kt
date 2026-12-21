@@ -23,9 +23,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.Icon
@@ -216,9 +218,10 @@ private fun TopBar(
     modifier: Modifier = Modifier,
 ) {
     val tokens = LocalKeyboardTokens.current
+    val hasUndo = state.undo != null && !state.isSecure
     val hasSuggestions = state.suggestionsVisible && (state.candidates.isNotEmpty() || state.romanBuffer.isNotEmpty())
-    val showStrip = hasSuggestions || state.isSecure
-    var expanded by remember(state.romanBuffer, state.panel) { mutableStateOf(false) }
+    val showStrip = hasSuggestions || hasUndo || state.isSecure
+    var expanded by remember(state.panel, state.undo) { mutableStateOf(false) }
     val toolsShown = state.toolbarVisible && (expanded || !showStrip)
     Row(
         modifier = modifier.background(tokens.suggestionBackground).padding(horizontal = tokens.sidePadding),
@@ -255,36 +258,64 @@ private fun KeyboardToolbar(
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceEvenly,
     ) {
-        ToolbarIconButton(
-            icon = Icons.Filled.Language,
-            description = stringResource(R.string.key_change_mode, scriptLabel),
-            tokens = tokens,
-            onClick = { sink.onCycleModeRequested() },
-        )
-        ToolbarIconButton(
-            icon = Icons.Filled.EmojiEmotions,
-            description = stringResource(R.string.key_emoji),
-            tokens = tokens,
-            selected = state.panel == ImePanel.EMOJI,
-            onClick = { sink.onPanelRequested(ImePanel.EMOJI) },
-        )
-        ToolbarIconButton(
-            icon = Icons.Filled.ContentPaste,
-            description = stringResource(R.string.key_clipboard),
-            tokens = tokens,
-            selected = state.panel == ImePanel.CLIPBOARD,
-            onClick = { sink.onPanelRequested(ImePanel.CLIPBOARD) },
-        )
-        ToolbarIconButton(
-            icon = Icons.Filled.Tune,
-            description = stringResource(R.string.layout_sheet_title),
-            tokens = tokens,
-            selected = state.panel == ImePanel.LAYOUT,
-            onClick = { sink.onPanelRequested(ImePanel.LAYOUT) },
-        )
-        Box {
+        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+            ToolbarIconButton(
+                icon = Icons.Filled.Language,
+                description = stringResource(R.string.key_change_mode, scriptLabel),
+                tokens = tokens,
+                onClick = { sink.onCycleModeRequested() },
+            )
+        }
+        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+            ToolbarIconButton(
+                icon = Icons.Filled.EmojiEmotions,
+                description = stringResource(R.string.key_emoji),
+                tokens = tokens,
+                selected = state.panel == ImePanel.EMOJI,
+                onClick = { sink.onPanelRequested(ImePanel.EMOJI) },
+            )
+        }
+        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+            ToolbarIconButton(
+                icon = Icons.Filled.ContentPaste,
+                description = stringResource(R.string.key_clipboard),
+                tokens = tokens,
+                selected = state.panel == ImePanel.CLIPBOARD,
+                onClick = { sink.onPanelRequested(ImePanel.CLIPBOARD) },
+            )
+        }
+        if (!state.isSecure) {
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                ToolbarIconButton(
+                    icon = Icons.Filled.AutoFixHigh,
+                    description = stringResource(R.string.key_write_tools),
+                    tokens = tokens,
+                    selected = state.panel == ImePanel.WRITE,
+                    onClick = { sink.onPanelRequested(ImePanel.WRITE) },
+                )
+            }
+        }
+        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+            ToolbarIconButton(
+                icon = Icons.Filled.Tune,
+                description = stringResource(R.string.layout_sheet_title),
+                tokens = tokens,
+                selected = state.panel == ImePanel.LAYOUT,
+                onClick = { sink.onPanelRequested(ImePanel.LAYOUT) },
+            )
+        }
+        if (state.voiceInputAvailable && !state.isSecure) {
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                ToolbarIconButton(
+                    icon = Icons.Filled.Mic,
+                    description = stringResource(R.string.key_voice),
+                    tokens = tokens,
+                    onClick = { sink.onVoiceInputRequested() },
+                )
+            }
+        }
+        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
             ToolbarIconButton(
                 icon = Icons.Filled.MoreHoriz,
                 description = stringResource(R.string.key_more_actions),
@@ -293,12 +324,6 @@ private fun KeyboardToolbar(
                 onClick = { moreExpanded = true },
             )
             DropdownMenu(expanded = moreExpanded, onDismissRequest = { moreExpanded = false }) {
-                if (!state.isSecure) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.key_write_tools)) },
-                        onClick = { moreExpanded = false; sink.onPanelRequested(ImePanel.WRITE) },
-                    )
-                }
                 if (state.oneHanded == OneHandedSide.OFF) {
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.key_one_handed)) },

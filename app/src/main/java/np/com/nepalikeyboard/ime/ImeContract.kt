@@ -75,6 +75,35 @@ data class WriteToolsState(
     val selection: Boolean = false,
 )
 
+/** What kind of destructive edit can be reverted by the one-tap Undo chip. */
+enum class UndoKind {
+    /** Words removed by swiping left on Backspace. */
+    SWIPE_DELETE,
+
+    /** Text replaced by a writing tool (Fix, Formal, or Summary). */
+    WRITE_REPLACE,
+}
+
+/**
+ * In-memory snapshot for one-tap Undo in the suggestion strip.
+ *
+ * Never persisted to disk and never captured in sensitive fields.
+ */
+@Immutable
+data class UndoSnapshot(
+    val kind: UndoKind,
+    /** Text to restore: deleted substring for [UndoKind.SWIPE_DELETE], or original tool target for [UndoKind.WRITE_REPLACE]. */
+    val originalText: String,
+    /** Absolute start offset in the document where a writing-tool replacement was written. */
+    val startOffset: Int = 0,
+    /** Replacement text written by a writing tool, used to verify the field before reverting. */
+    val replacementText: String = "",
+    /** Length of the replacement text written into the field. */
+    val replacementLength: Int = replacementText.length,
+    /** True when the original writing-tool target was a selection rather than the whole field. */
+    val selection: Boolean = false,
+)
+
 /**
  * Everything the keyboard UI renders from.
  *
@@ -115,6 +144,7 @@ data class ImeUiState(
 
     val suggestionsVisible: Boolean = true,
     val toolbarVisible: Boolean = true,
+    val voiceInputAvailable: Boolean = false,
     val numberRow: Boolean = false,
     val devanagariNumerals: Boolean = false,
     val autoTransliterate: Boolean = true,
@@ -137,6 +167,7 @@ data class ImeUiState(
     val emojiCategory: EmojiCategory = EmojiCategory.SMILEYS,
 
     val write: WriteToolsState = WriteToolsState(),
+    val undo: UndoSnapshot? = null,
 
     /** Full settings snapshot, forwarded so the keyboard window can theme itself. */
     val theme: SettingsSnapshot = SettingsSnapshot.Default,
@@ -235,9 +266,15 @@ interface KeyboardActionSink : ImeKeySink {
     /** Opens the system input-method picker. */
     fun onSwitchInputMethod()
 
+    /** Switches to an enabled system voice input method subtype. */
+    fun onVoiceInputRequested()
+
     /** Runs a writing tool on the selection, or on the whole field when nothing is selected. */
     fun onWriteToolRequested(tool: WriteTool) = Unit
 
     /** Replaces the text the tool read with its result. */
     fun onWriteApply() = Unit
+
+    /** Reverts the last swipe-delete or writing-tool replacement. */
+    fun onUndoRequested() = Unit
 }

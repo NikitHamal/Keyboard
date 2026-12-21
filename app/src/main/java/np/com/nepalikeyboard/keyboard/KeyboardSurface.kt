@@ -3,6 +3,7 @@ package np.com.nepalikeyboard.keyboard
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.automirrored.filled.KeyboardReturn
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Check
@@ -24,11 +25,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Backspace
 import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardCapslock
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.ViewWeek
@@ -38,12 +39,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -110,9 +113,8 @@ data class KeyboardGestureConfig(
  *
  * Lives outside the composable so the pointer loop can mutate it without
  * capturing lambdas (which would allocate on every pointer event). Compose reads
- * it as ordinary snapshot state, and because the pressed index is read once per
- * surface and passed down as a Boolean, a press only recomposes the two keys
- * whose state actually changed.
+ * it as ordinary snapshot state inside narrow key and overlay scopes, so a press
+ * only recomposes the affected key caps and preview bubble.
  */
 @Stable
 class KeyboardInteractionState {
@@ -138,6 +140,14 @@ class KeyboardInteractionState {
         glidingDelete = false
     }
 }
+
+internal interface KeyboardRecompositionObserver {
+    fun onSurfaceConstraintsComposed() = Unit
+    fun onKeyGridComposed() = Unit
+    fun onKeyCapComposed(key: KeyDef, pressed: Boolean, gliding: Boolean) = Unit
+}
+
+internal val LocalKeyboardRecompositionObserver = staticCompositionLocalOf<KeyboardRecompositionObserver?> { null }
 
 /**
  * The key grid.
@@ -177,6 +187,7 @@ fun KeyboardSurface(
             .background(tokens.keyboardBackground),
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            LocalKeyboardRecompositionObserver.current?.onSurfaceConstraintsComposed()
             val rowCount = layout.rows.size.coerceAtLeast(1)
             val keyHeightDp: Dp = maxHeight / rowCount
             val devanagari = layout.id == LayoutId.DEVANAGARI || layout.id == LayoutId.DEVANAGARI_ALT
@@ -200,34 +211,64 @@ fun KeyboardSurface(
                 scriptLabel = scriptLabel,
             )
 
-            val pressedIdx = interaction.pressedIndex
-            val pressedKey = layout.keyAt(pressedIdx)
-            if (pressedKey != null &&
-                (pressedKey.kind == KeyKind.CHARACTER || pressedKey.kind == KeyKind.PERIOD || pressedKey.kind == KeyKind.COMMA) &&
-                pressedKey.label.isNotEmpty() &&
-                interaction.longPressKey == null
-            ) {
-                KeyPreviewBubble(
-                    key = pressedKey,
-                    index = pressedIdx,
-                    geometry = geometry,
-                    tokens = tokens,
-                    labelSize = labelSize,
-                )
-            }
-        }
-
-        val heldKey = interaction.longPressKey
-        if (heldKey != null) {
-            LongPressOverlay(
-                key = heldKey,
-                keyIndex = interaction.longPressKeyIndex,
+            KeyPreviewOverlay(
+                layout = layout,
+                interaction = interaction,
                 geometry = geometry,
-                options = interaction.longPressOptions,
-                selectedIndex = interaction.longPressSelected,
                 tokens = tokens,
+                labelSize = labelSize,
             )
         }
+
+        LongPressOverlayHost(
+            interaction = interaction,
+            geometry = geometry,
+            tokens = tokens,
+        )
+    }
+}
+
+@Composable
+private fun KeyPreviewOverlay(
+    layout: KeyboardLayout,
+    interaction: KeyboardInteractionState,
+    geometry: KeyboardGeometry,
+    tokens: KeyboardTokens,
+    labelSize: TextUnit,
+) {
+    val pressedIdx = interaction.pressedIndex
+    val pressedKey = layout.keyAt(pressedIdx)
+    if (pressedKey != null &&
+        (pressedKey.kind == KeyKind.CHARACTER || pressedKey.kind == KeyKind.PERIOD || pressedKey.kind == KeyKind.COMMA) &&
+        pressedKey.label.isNotEmpty() &&
+        interaction.longPressKey == null
+    ) {
+        KeyPreviewBubble(
+            key = pressedKey,
+            index = pressedIdx,
+            geometry = geometry,
+            tokens = tokens,
+            labelSize = labelSize,
+        )
+    }
+}
+
+@Composable
+private fun LongPressOverlayHost(
+    interaction: KeyboardInteractionState,
+    geometry: KeyboardGeometry,
+    tokens: KeyboardTokens,
+) {
+    val heldKey = interaction.longPressKey
+    if (heldKey != null) {
+        LongPressOverlay(
+            key = heldKey,
+            keyIndex = interaction.longPressKeyIndex,
+            geometry = geometry,
+            options = interaction.longPressOptions,
+            selectedIndex = interaction.longPressSelected,
+            tokens = tokens,
+        )
     }
 }
 
@@ -246,30 +287,29 @@ private fun KeyGrid(
     actionLabel: String,
     scriptLabel: String,
 ) {
-    val pressedIndex = interaction.pressedIndex
-    val glidingCursor = interaction.glidingCursor
-    val glidingDelete = interaction.glidingDelete
-
+    LocalKeyboardRecompositionObserver.current?.onKeyGridComposed()
     val keys = layout.keys
     val measurePolicy: MeasurePolicy = remember(geometry, layout) { keyGridMeasurePolicy(geometry, layout) }
-    val gestureModifier = Modifier.keyboardGestures(
-        geometry = geometry,
-        interaction = interaction,
-        layoutState = layoutState,
-        sinkState = sinkState,
-        configState = configState,
-        feedbackState = feedbackState,
-    )
+    val densityScale = LocalDensity.current.density
+    val gestureModifier = remember(geometry, interaction, densityScale) {
+        Modifier.keyboardGestures(
+            geometry = geometry,
+            interaction = interaction,
+            densityScale = densityScale,
+            layoutState = layoutState,
+            sinkState = sinkState,
+            configState = configState,
+            feedbackState = feedbackState,
+        )
+    }
 
     Layout(
         content = {
             for (index in keys.indices) {
-                val key = keys[index]
-                KeyCap(
-                    key = key,
-                    pressed = pressedIndex == index,
-                    gliding = (glidingCursor && key.kind == KeyKind.SPACE) ||
-                        (glidingDelete && key.kind == KeyKind.BACKSPACE),
+                InteractiveKeyCap(
+                    key = keys[index],
+                    index = index,
+                    interaction = interaction,
                     tokens = tokens,
                     labelSize = labelSize,
                     actionSize = actionSize,
@@ -283,6 +323,39 @@ private fun KeyGrid(
             .fillMaxSize()
             .then(gestureModifier),
         measurePolicy = measurePolicy,
+    )
+}
+
+@Composable
+private fun InteractiveKeyCap(
+    key: KeyDef,
+    index: Int,
+    interaction: KeyboardInteractionState,
+    tokens: KeyboardTokens,
+    labelSize: TextUnit,
+    actionSize: TextUnit,
+    actionLabel: String,
+    scriptLabel: String,
+    sinkState: State<KeyboardActionSink>,
+) {
+    val pressed by remember(interaction, index) {
+        derivedStateOf { interaction.pressedIndex == index }
+    }
+    val gliding = when (key.kind) {
+        KeyKind.SPACE -> interaction.glidingCursor
+        KeyKind.BACKSPACE -> interaction.glidingDelete
+        else -> false
+    }
+    KeyCap(
+        key = key,
+        pressed = pressed,
+        gliding = gliding,
+        tokens = tokens,
+        labelSize = labelSize,
+        actionSize = actionSize,
+        actionLabel = actionLabel,
+        scriptLabel = scriptLabel,
+        sinkState = sinkState,
     )
 }
 
@@ -337,6 +410,8 @@ internal fun KeyCap(
     val functionKey = key.kind != KeyKind.CHARACTER &&
         key.kind != KeyKind.COMMA && key.kind != KeyKind.PERIOD && !isSpace
 
+    LocalKeyboardRecompositionObserver.current?.onKeyCapComposed(key, pressed, gliding)
+
     val restRadius = when {
         isEnter -> tokens.functionCornerRadius * 1.9f
         isSpace -> tokens.functionCornerRadius * 1.5f
@@ -347,7 +422,9 @@ internal fun KeyCap(
         isEnter -> tokens.functionCornerRadius
         else -> restRadius * 1.4f
     }
-    val radius = if (pressed) pressedRadius else restRadius
+    val restShape = remember(restRadius) { RoundedCornerShape(restRadius) }
+    val pressedShape = remember(pressedRadius) { RoundedCornerShape(pressedRadius) }
+    val shape = if (pressed) pressedShape else restShape
     val scale = if (pressed) tokens.keyPressedScale else 1f
 
     val background = when {
@@ -364,13 +441,9 @@ internal fun KeyCap(
         else -> tokens.keyLabel
     }
 
-    val hint = if (key.kind == KeyKind.PERIOD || key.kind == KeyKind.COMMA ||
-        (key.kind == KeyKind.CHARACTER && key.labelStyle != KeyLabelStyle.DEVANAGARI)
-    ) {
-        key.longPress.firstOrNull()?.takeIf { it.length in 1..2 && !it[0].isLetter() }
-    } else {
-        null
-    }
+    val hint = keyHint(key)
+    val resolvedLabelRes = if (key.labelRes != 0) stringResource(key.labelRes) else ""
+    val accessibilityLabel = keyAccessibilityLabel(key, actionLabel, scriptLabel, resolvedLabelRes)
 
     val gap = tokens.keyGap / 2
 
@@ -382,10 +455,10 @@ internal fun KeyCap(
                 scaleX = scale
                 scaleY = scale
             }
-            .clip(RoundedCornerShape(radius))
+            .clip(shape)
             .background(if (gliding) tokens.accentKeyBackground else background)
             .semantics(mergeDescendants = true) {
-                contentDescription = keyAccessibilityLabel(key, actionLabel, scriptLabel)
+                contentDescription = accessibilityLabel
                 if (sinkState != null) {
                     role = Role.Button
                     onClick {
@@ -407,15 +480,24 @@ internal fun KeyCap(
             color = labelColor,
         )
         if (hint != null) {
+            val devanagariHint = isDevanagariHint(key, hint)
             Text(
                 text = hint,
-                style = latinStyle((labelSize.value * 0.46f).coerceAtLeast(8f).sp, FontWeight.Normal),
+                style = if (devanagariHint) {
+                    devanagariStyle((labelSize.value * 0.42f).coerceIn(8f, 11f).sp, FontWeight.Normal)
+                } else {
+                    latinStyle((labelSize.value * 0.46f).coerceAtLeast(8f).sp, FontWeight.Normal)
+                },
                 color = tokens.iconTint,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = 2.dp, end = 5.dp),
+                    .padding(
+                        top = if (devanagariHint) 1.dp else 2.dp,
+                        end = if (devanagariHint) 3.dp else 5.dp,
+                    ),
                 softWrap = false,
                 maxLines = 1,
+                overflow = TextOverflow.Visible,
             )
         }
     }
@@ -439,7 +521,8 @@ private fun KeyPreviewBubble(
     val maxX = (geometry.widthPx - bubbleW).coerceAtLeast(0)
     val x = (geometry.left(index) + keyW / 2 - bubbleW / 2).coerceIn(0, maxX)
     val y = geometry.top(index) - bubbleH + (keyH * 0.12f).toInt()
-    val shape = RoundedCornerShape(tokens.functionCornerRadius * 1.4f)
+    val previewRadius = tokens.functionCornerRadius * 1.4f
+    val shape = remember(previewRadius) { RoundedCornerShape(previewRadius) }
     val devanagari = key.labelStyle == KeyLabelStyle.DEVANAGARI || containsDevanagari(key.label)
     Box(
         modifier = Modifier
@@ -546,7 +629,7 @@ private fun KeyContent(
         )
 
         KeyKind.BACKSPACE -> KeyIcon(
-            icon = Icons.Filled.Backspace,
+            icon = Icons.AutoMirrored.Filled.Backspace,
             color = color,
             labelSize = labelSize,
         )
@@ -594,6 +677,12 @@ private fun KeyContent(
             labelSize = labelSize,
         )
 
+        KeyKind.VOICE -> KeyIcon(
+            icon = Icons.Filled.Mic,
+            color = color,
+            labelSize = labelSize,
+        )
+
         else -> {
             val resolved = if (key.labelRes != 0) stringResource(key.labelRes) else ""
             Text(
@@ -618,13 +707,40 @@ private fun KeyIcon(icon: ImageVector, color: Color, labelSize: TextUnit) {
     )
 }
 
-private fun keyAccessibilityLabel(key: KeyDef, actionLabel: String, scriptLabel: String): String = when (key.kind) {
+internal fun keyHint(key: KeyDef): String? {
+    val first = key.longPress.firstOrNull()?.takeIf { it.isNotEmpty() } ?: return null
+    return when {
+        key.labelStyle == KeyLabelStyle.DEVANAGARI &&
+            (key.kind == KeyKind.CHARACTER || key.kind == KeyKind.COMMA || key.kind == KeyKind.PERIOD) -> first
+
+        key.kind == KeyKind.PERIOD || key.kind == KeyKind.COMMA || key.kind == KeyKind.CHARACTER ->
+            first.takeIf { it.length in 1..2 && !it[0].isLetter() }
+
+        else -> null
+    }
+}
+
+internal fun isDevanagariHint(key: KeyDef, hint: String): Boolean =
+    key.labelStyle == KeyLabelStyle.DEVANAGARI || containsDevanagari(hint)
+
+internal fun isDevanagariPopupHeader(key: KeyDef): Boolean =
+    key.labelStyle == KeyLabelStyle.DEVANAGARI || containsDevanagari(key.label)
+
+internal fun isDevanagariPopupOption(option: String): Boolean =
+    containsDevanagari(option)
+
+internal fun keyAccessibilityLabel(
+    key: KeyDef,
+    actionLabel: String,
+    scriptLabel: String,
+    resolvedLabelRes: String = "",
+): String = when (key.kind) {
     KeyKind.CHARACTER -> key.label
-    KeyKind.COMMA -> ","
-    KeyKind.PERIOD -> "."
-    KeyKind.SPACE -> scriptLabel
-    KeyKind.ENTER -> actionLabel
-    else -> key.label.ifEmpty { key.kind.name.lowercase() }
+    KeyKind.COMMA -> key.label.ifEmpty { "," }
+    KeyKind.PERIOD -> key.label.ifEmpty { "." }
+    KeyKind.SPACE -> scriptLabel.ifEmpty { resolvedLabelRes.ifEmpty { key.kind.name.lowercase() } }
+    KeyKind.ENTER -> actionLabel.ifEmpty { resolvedLabelRes.ifEmpty { key.kind.name.lowercase() } }
+    else -> resolvedLabelRes.ifEmpty { key.label }.ifEmpty { key.kind.name.lowercase() }
 }
 
 private fun iconSizeFor(labelSize: TextUnit): Dp =
@@ -765,7 +881,7 @@ private fun LongPressOverlay(
         popupHeightPx = popupHeightPx,
     )
     val shape = RoundedCornerShape(tokens.functionCornerRadius)
-    val devanagari = key.labelStyle == KeyLabelStyle.DEVANAGARI
+    val headerIsDevanagari = isDevanagariPopupHeader(key)
 
     Row(
         modifier = Modifier
@@ -787,7 +903,7 @@ private fun LongPressOverlay(
                 options.size >= 7 -> 18.sp
                 else -> 20.sp
             }
-            val optionStyle = if (devanagari || containsDevanagari(option)) {
+            val optionStyle = if (headerIsDevanagari || isDevanagariPopupOption(option)) {
                 devanagariStyle(fontSize, FontWeight.Normal)
             } else {
                 latinStyle(fontSize, FontWeight.Normal)
@@ -834,25 +950,20 @@ private fun LongPressOverlay(
  * allocate a capturing lambda on every pointer event), and never builds a Rect,
  * an Offset or a list.
  *
- * This is a `@Composable` because it needs `LocalDensity` to resolve the dp-based
- * gesture thresholds into pixels. That happens once per composition, not per
- * pointer event: the resolved scale is captured and reused inside the
- * `pointerInput` block, so the dispatch path stays allocation-free.
+ * [densityScale] is resolved once from `LocalDensity` in `KeyGrid` and used to
+ * key both the remembered modifier and `pointerInput`, so configuration or
+ * density changes recreate the pointer handler with accurate pixel thresholds
+ * while the dispatch path stays allocation-free.
  */
-@Composable
 private fun Modifier.keyboardGestures(
     geometry: KeyboardGeometry,
     interaction: KeyboardInteractionState,
+    densityScale: Float,
     layoutState: State<KeyboardLayout>,
     sinkState: State<KeyboardActionSink>,
     configState: State<KeyboardGestureConfig>,
     feedbackState: State<KeyboardFeedback>,
-): Modifier {
-    // `LocalDensity` can only be read from a composable, and the pointer handler
-    // below is not one. Reading it here and closing over the resolved scale
-    // keeps the hot path free of a composition-local lookup on every event.
-    val densityScale = LocalDensity.current.density
-    return this.pointerInput(geometry, interaction) {
+): Modifier = this.pointerInput(geometry, interaction, densityScale) {
         val slop = viewConfiguration.touchSlop
         val longPressTimeout = viewConfiguration.longPressTimeoutMillis
 
@@ -1101,7 +1212,6 @@ private fun Modifier.keyboardGestures(
             }
         }
     }
-}
 
 private fun containsDevanagari(text: String): Boolean {
     for (index in text.indices) {

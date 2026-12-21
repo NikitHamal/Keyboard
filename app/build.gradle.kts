@@ -18,8 +18,6 @@ android {
         versionCode = 1
         versionName = "1.0.0"
 
-        vectorDrawables.useSupportLibrary = true
-
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -122,7 +120,6 @@ kotlin {
         freeCompilerArgs.addAll(
             "-Xjvm-default=all",
             "-Xconsistent-data-class-copy-visibility",
-            "-opt-in=kotlin.RequiresOptIn",
         )
     }
 }
@@ -151,6 +148,8 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
 
     testImplementation(libs.junit)
+    androidTestImplementation(libs.androidx.compose.ui.test.junit4)
 }

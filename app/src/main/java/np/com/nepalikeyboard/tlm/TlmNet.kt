@@ -22,6 +22,11 @@ internal object TlmNative {
         false
     }
 
+    const val STATUS_OK = 0
+    const val STATUS_CANCELLED = -1
+    const val ENC_CANCELLED = -1L
+    const val BEAM_MAX_LEN = 36
+
     @JvmStatic external fun allocFloats(data: FloatArray): Long
     @JvmStatic external fun mv(wPtr: Long, bPtr: Long, x: FloatArray, xo: Int, y: FloatArray, yo: Int, nOut: Int, nIn: Int)
     @JvmStatic external fun lnorm(gPtr: Long, bPtr: Long, x: FloatArray, xo: Int, y: FloatArray, yo: Int, n: Int)
@@ -29,6 +34,55 @@ internal object TlmNative {
         q: FloatArray, qo: Int, k: FloatArray, v: FloatArray, n: Int,
         out: FloatArray, oo: Int, heads: Int, d: Int, sc: FloatArray, skip: BooleanArray?,
     )
+
+    @JvmStatic external fun loadModel(bytes: ByteArray, d: Int, heads: Int, nEnc: Int, nDec: Int, nTgt: Int, maxHelpers: Int): Long
+    @JvmStatic external fun freeModel(modelPtr: Long)
+    @JvmStatic external fun nativeEncode(modelPtr: Long, srcIds: IntArray, cancelFlagPtr: Long, expectedGen: Long): Long
+    @JvmStatic external fun freeEnc(encPtr: Long)
+    @JvmStatic external fun nativeScore(
+        modelPtr: Long, encPtr: Long,
+        flatTokens: IntArray, offsets: IntArray, outScores: FloatArray,
+        cancelFlagPtr: Long, expectedGen: Long,
+    ): Int
+    @JvmStatic external fun nativeBeam(
+        modelPtr: Long, encPtr: Long, k: Int,
+        outTokens: IntArray, outScores: FloatArray,
+        cancelFlagPtr: Long, expectedGen: Long,
+    ): Int
+
+    @JvmStatic external fun allocCancelFlag(): Long
+    @JvmStatic external fun setCancelFlag(flagPtr: Long, generation: Long)
+    @JvmStatic external fun getCancelFlag(flagPtr: Long): Long
+    @JvmStatic external fun freeCancelFlag(flagPtr: Long)
+}
+
+/** Shared native atomic generation flag polled lock-free by C++ encode/score/beam loops. */
+class TlmCancelFlag : AutoCloseable {
+    @Volatile
+    var ptr: Long = if (TlmNative.available) TlmNative.allocCancelFlag() else 0L
+        private set
+
+    private val fallback = java.util.concurrent.atomic.AtomicLong(0L)
+
+    fun set(generation: Long) {
+        fallback.set(generation)
+        val p = ptr
+        if (p != 0L) TlmNative.setCancelFlag(p, generation)
+    }
+
+    fun get(): Long {
+        val p = ptr
+        return if (p != 0L) TlmNative.getCancelFlag(p) else fallback.get()
+    }
+
+    @Synchronized
+    override fun close() {
+        val p = ptr
+        if (p != 0L) {
+            ptr = 0L
+            TlmNative.freeCancelFlag(p)
+        }
+    }
 }
 
 internal class Tensor(val dims: IntArray, val f: FloatArray?, val q: ByteArray?, val rowScale: FloatArray?)
@@ -265,6 +319,17 @@ object TlmTuning {
     /** SystemClock-independent nanoTime of the latest keystroke request; background warm-up yields while the user types. */
     @Volatile var lastKeystrokeNanos: Long = 0L
 
+    private val sharedCancelFlag: TlmCancelFlag by lazy { TlmCancelFlag() }
+
+    /** Native pointer to the shared generation cancel flag (0L when native library is unavailable). */
+    val cancelFlagPtr: Long
+        get() = if (TlmNative.available) sharedCancelFlag.ptr else 0L
+
+    /** Updates the shared native cancellation generation counter when a newer keystroke supersedes prior work. */
+    fun setGeneration(generation: Long) {
+        if (TlmNative.available) sharedCancelFlag.set(generation)
+    }
+
     fun userIsTyping(withinMs: Long = 1200L): Boolean =
         lastKeystrokeNanos != 0L && System.nanoTime() - lastKeystrokeNanos < withinMs * 1_000_000L
 }
@@ -399,31 +464,80 @@ internal class TlmSeq2Seq(private val w: TlmWeights, val d: Int, private val hea
 }
 
 /**
- * [Neural] backend on the pure-Kotlin core.
- *
- * Teacher-forced scoring of the candidate pool is the hot path of every keystroke, so it is split over up to
- * [TlmTuning.maxHelperThreads] + 1 cores (each with its own scratch and KV cache); beam search is allocation free.
+ * [Neural] backend backed by the native C++ `TlmEngine` on Android (1 JNI call per encode/score/beam stage,
+ * zero activation/KV copies) with automatic fallback to the pure-Kotlin `TlmSeq2Seq` core on host JVMs.
  */
-class KtNeural(bytes: ByteArray, vocabSrc: List<String>, private val tgt: List<String>, private val maxSrc: Int, d: Int, heads: Int, nEnc: Int, nDec: Int, val lower: Boolean = false) : Neural {
-    private val net = TlmSeq2Seq(TlmWeights(bytes), d, heads, nEnc, nDec, tgt.size)
+class KtNeural(
+    bytes: ByteArray,
+    vocabSrc: List<String>,
+    private val tgt: List<String>,
+    private val maxSrc: Int,
+    d: Int,
+    heads: Int,
+    nEnc: Int,
+    nDec: Int,
+    val lower: Boolean = false,
+    forceKotlin: Boolean = false,
+) : Neural, AutoCloseable {
+    @Volatile
+    private var modelPtr: Long = if (!forceKotlin && TlmNative.available) {
+        TlmNative.loadModel(bytes, d, heads, nEnc, nDec, tgt.size, TlmTuning.maxHelperThreads)
+    } else {
+        0L
+    }
+
+    val usesNativeEngine: Boolean get() = modelPtr != 0L
+
+    private val net: TlmSeq2Seq? = if (modelPtr != 0L) null else TlmSeq2Seq(TlmWeights(bytes), d, heads, nEnc, nDec, tgt.size)
     private val s2i = vocabSrc.withIndex().associate { it.value to it.index }
     private val t2i = tgt.withIndex().associate { it.value to it.index }
     private val t2iChar = HashMap<Char, Int>().also { m -> tgt.forEachIndexed { i, t -> if (t.length == 1) m[t[0]] = i } }
 
     override var stale: (() -> Boolean)? = null
+    override var cancelFlagPtr: Long = 0L
+    override var expectedGeneration: Long = 0L
 
-    private val helpers: Int = run {
+    internal class NativeEnc(@Volatile var ptr: Long) : AutoCloseable {
+        @Synchronized
+        override fun close() {
+            val p = ptr
+            if (p != 0L) {
+                ptr = 0L
+                TlmNative.freeEnc(p)
+            }
+        }
+    }
+
+    private val helpers: Int = if (net == null) 0 else run {
         val cores = Runtime.getRuntime().availableProcessors()
         minOf(TlmTuning.maxHelperThreads, cores - 1).coerceAtLeast(0)
     }
     private val pool: java.util.concurrent.ExecutorService? =
-        if (helpers <= 0) null else java.util.concurrent.Executors.newFixedThreadPool(helpers) { r ->
+        if (net == null || helpers <= 0) null else java.util.concurrent.Executors.newFixedThreadPool(helpers) { r ->
             Thread {
                 try { TlmTuning.threadInit?.run() } catch (_: Throwable) {}
                 r.run()
             }.also { it.isDaemon = true; it.name = "tlm-score" }
         }
-    private val scrs = Array(helpers + 1) { net.newScr() }
+    private val scrs: Array<TlmSeq2Seq.Scr>? = net?.let { n -> Array(helpers + 1) { n.newScr() } }
+
+    // Reusable native staging buffers (encode/score/beam are @Synchronized)
+    private var nativeBeamTokens: IntArray? = null
+    private var nativeBeamScores: FloatArray? = null
+
+    override fun releaseEnc(enc: Any?) {
+        if (enc is NativeEnc) enc.close()
+    }
+
+    @Synchronized
+    override fun close() {
+        val p = modelPtr
+        if (p != 0L) {
+            modelPtr = 0L
+            TlmNative.freeModel(p)
+        }
+        pool?.shutdownNow()
+    }
 
     @Synchronized
     override fun encode(word: String, lang: String): Any {
@@ -431,10 +545,20 @@ class KtNeural(bytes: ByteArray, vocabSrc: List<String>, private val tgt: List<S
         ids.add(s2i["<$lang>"]!!)
         val w = if (lower) word.lowercase() else word
         for (c in w) s2i[c.toString()]?.let { ids.add(it) }
-        return net.encode(ids.take(maxSrc).toIntArray(), stale)
+        val src = ids.take(maxSrc).toIntArray()
+        val mp = modelPtr
+        if (mp != 0L) {
+            if (stale?.invoke() == true) throw TlmStale()
+            val encPtr = TlmNative.nativeEncode(mp, src, cancelFlagPtr, expectedGeneration)
+            if (encPtr == TlmNative.ENC_CANCELLED) throw TlmStale()
+            if (encPtr == 0L) error("nativeEncode failed")
+            return NativeEnc(encPtr)
+        }
+        return net!!.encode(src, stale)
     }
 
     private fun scoreChunk(e: TlmSeq2Seq.Enc, order: IntArray, from: Int, to: Int, seqs: Array<IntArray?>, out: FloatArray, r: TlmSeq2Seq.Scr) {
+        val seq = net!!
         r.consumedLen = 0
         for (oi in from until to) {
             if (stale?.invoke() == true) throw TlmStale()
@@ -445,7 +569,7 @@ class KtNeural(bytes: ByteArray, vocabSrc: List<String>, private val tgt: List<S
             while (common < cl && common < t.size - 1 && r.consumed[common] == t[common]) common++
             for (j in common until t.size - 1) {
                 if (stale?.invoke() == true) throw TlmStale()
-                net.step(e, r.dec, t[j], j, r, r.lp[j])
+                seq.step(e, r.dec, t[j], j, r, r.lp[j])
                 r.consumed[j] = t[j]
             }
             r.consumedLen = t.size - 1
@@ -457,6 +581,52 @@ class KtNeural(bytes: ByteArray, vocabSrc: List<String>, private val tgt: List<S
 
     @Synchronized
     override fun score(enc: Any, cands: List<String>): FloatArray {
+        val mp = modelPtr
+        if (mp != 0L) {
+            if (stale?.invoke() == true) throw TlmStale()
+            val e = enc as NativeEnc
+            val encPtr = e.ptr
+            check(encPtr != 0L) { "NativeEnc already freed" }
+            val n = cands.size
+            val out = FloatArray(n) { -1e9f }
+            if (n == 0) return out
+            var totalTokens = 0
+            for (ci in 0 until n) {
+                val c = cands[ci]
+                if (c.length <= 32) totalTokens += c.length + 2
+            }
+            val offsets = IntArray(n + 1)
+            val flat = IntArray(totalTokens)
+            var pos = 0
+            var ok = 0
+            for (ci in 0 until n) {
+                offsets[ci] = pos
+                val c = cands[ci]
+                if (c.length <= 32) {
+                    val start = pos
+                    flat[pos++] = 1
+                    var good = true
+                    for (j in c.indices) {
+                        val id = t2iChar[c[j]]
+                        if (id == null) { good = false; break }
+                        flat[pos++] = id
+                    }
+                    if (good) {
+                        flat[pos++] = 2
+                        ok++
+                    } else {
+                        pos = start
+                    }
+                }
+            }
+            offsets[n] = pos
+            if (ok == 0) return out
+            val st = TlmNative.nativeScore(mp, encPtr, flat, offsets, out, cancelFlagPtr, expectedGeneration)
+            if (st == TlmNative.STATUS_CANCELLED) throw TlmStale()
+            if (st != TlmNative.STATUS_OK) error("nativeScore failed: $st")
+            return out
+        }
+
         val e = enc as TlmSeq2Seq.Enc
         val n = cands.size
         val out = FloatArray(n) { -1e9f }
@@ -488,19 +658,20 @@ class KtNeural(bytes: ByteArray, vocabSrc: List<String>, private val tgt: List<S
         }
         for (i in 0 until ok) order[i] = boxed[i]
 
+        val scrArr = scrs!!
         val chunks = if (pool == null || ok < PARALLEL_MIN) 1 else minOf(helpers + 1, ok / MIN_PER_CHUNK).coerceAtLeast(1)
         if (chunks == 1) {
-            scoreChunk(e, order, 0, ok, seqs, out, scrs[0])
+            scoreChunk(e, order, 0, ok, seqs, out, scrArr[0])
             return out
         }
         val bounds = IntArray(chunks + 1) { ok * it / chunks }
         val futures = ArrayList<java.util.concurrent.Future<*>>(chunks - 1)
         for (c in 1 until chunks) {
-            val r = scrs[c]; val from = bounds[c]; val to = bounds[c + 1]
+            val r = scrArr[c]; val from = bounds[c]; val to = bounds[c + 1]
             futures.add(pool!!.submit { scoreChunk(e, order, from, to, seqs, out, r) })
         }
         var failure: Throwable? = null
-        try { scoreChunk(e, order, bounds[0], bounds[1], seqs, out, scrs[0]) } catch (t: Throwable) { failure = t }
+        try { scoreChunk(e, order, bounds[0], bounds[1], seqs, out, scrArr[0]) } catch (t: Throwable) { failure = t }
         for (f in futures) {
             try { f.get() } catch (t: Throwable) { if (failure == null) failure = t.cause ?: t }
         }
@@ -514,11 +685,39 @@ class KtNeural(bytes: ByteArray, vocabSrc: List<String>, private val tgt: List<S
 
     @Synchronized
     override fun beam(enc: Any, k: Int): List<Pair<String, Float>> {
+        val mp = modelPtr
+        if (mp != 0L) {
+            if (stale?.invoke() == true) throw TlmStale()
+            val e = enc as NativeEnc
+            val encPtr = e.ptr
+            check(encPtr != 0L) { "NativeEnc already freed" }
+            val tokNeeded = k * TlmNative.BEAM_MAX_LEN
+            val outTokens = nativeBeamTokens?.takeIf { it.size >= tokNeeded } ?: IntArray(tokNeeded).also { nativeBeamTokens = it }
+            val outScores = nativeBeamScores?.takeIf { it.size >= k } ?: FloatArray(k).also { nativeBeamScores = it }
+            val len = TlmNative.nativeBeam(mp, encPtr, k, outTokens, outScores, cancelFlagPtr, expectedGeneration)
+            if (len == TlmNative.STATUS_CANCELLED) throw TlmStale()
+            if (len <= 0) error("nativeBeam failed: $len")
+            val out = LinkedHashMap<String, Float>()
+            for (b in 0 until k) {
+                val sb = StringBuilder()
+                val base = b * TlmNative.BEAM_MAX_LEN
+                for (i in 1 until len) {
+                    val t = outTokens[base + i]
+                    if (t == 0 || t == 2) break
+                    sb.append(tgt[t])
+                }
+                val w = sb.toString()
+                if (w.isNotEmpty() && w !in out && outScores[b] > -1e8f) out[w] = outScores[b]
+            }
+            return out.map { it.key to it.value }
+        }
+
+        val seq = net!!
         val e = enc as TlmSeq2Seq.Enc
         val V = tgt.size
-        val r = scrs[0]
-        var states = beamStatesA?.takeIf { it.size == k } ?: Array(k) { net.newDec() }.also { beamStatesA = it }
-        var next = beamStatesB?.takeIf { it.size == k } ?: Array(k) { net.newDec() }.also { beamStatesB = it }
+        val r = scrs!![0]
+        var states = beamStatesA?.takeIf { it.size == k } ?: Array(k) { seq.newDec() }.also { beamStatesA = it }
+        var next = beamStatesB?.takeIf { it.size == k } ?: Array(k) { seq.newDec() }.also { beamStatesB = it }
         val maxLen = 36
         var ys = Array(k) { IntArray(maxLen).also { a -> a[0] = 1 } }
         var ysNext = Array(k) { IntArray(maxLen) }
@@ -538,7 +737,7 @@ class KtNeural(bytes: ByteArray, vocabSrc: List<String>, private val tgt: List<S
                 if (fin[b]) { cScore[m] = sc[b]; cB[m] = b; cV[m] = 0; m++; continue }
                 if (sc[b] < -5e8f) continue
                 if (stale?.invoke() == true) throw TlmStale()
-                net.step(e, states[b], ys[b][l - 1], l - 1, r, lp)
+                seq.step(e, states[b], ys[b][l - 1], l - 1, r, lp)
                 val base = sc[b]
                 for (v in 2 until V) { cScore[m] = base + lp[v]; cB[m] = b; cV[m] = v; m++ }
             }
@@ -561,7 +760,7 @@ class KtNeural(bytes: ByteArray, vocabSrc: List<String>, private val tgt: List<S
             val newSc = FloatArray(k)
             for (i in 0 until k) {
                 if (i < n) {
-                    next[i].copyFrom(states[topB[i]], l, net.d)
+                    next[i].copyFrom(states[topB[i]], l, seq.d)
                     System.arraycopy(ys[topB[i]], 0, ysNext[i], 0, l)
                     ysNext[i][l] = topV[i]
                     newFin[i] = oldFin[topB[i]] || topV[i] == 2

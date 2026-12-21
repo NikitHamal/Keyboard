@@ -128,11 +128,17 @@ class SandboxController(
         activeNepaliMode = if (mode == KeyboardMode.NATIVE) KeyboardMode.NATIVE else KeyboardMode.ROMAN
         scope.launch {
             runtime.settings.snapshotState.collect { settings ->
-                val transliterationChanged = settings.autoTransliterate != snapshot.autoTransliterate
+                val transliterationChanged = settings.autoTransliterate != snapshot.autoTransliterate ||
+                    settings.nepanglishChatKeep != snapshot.nepanglishChatKeep
+                val utilitiesChanged = settings.smartUtilitiesEnabled != snapshot.smartUtilitiesEnabled ||
+                    settings.devanagariNumerals != snapshot.devanagariNumerals
                 snapshot = settings
+                runtime.tlm?.chatKeepEnabled = settings.nepanglishChatKeep
                 oneHanded = settings.oneHanded
                 if (transliterationChanged && roman.isNotEmpty()) {
                     preview = roman.toString()
+                    refreshCandidates()
+                } else if (utilitiesChanged) {
                     refreshCandidates()
                 }
                 publish(layout = layoutForCurrentState())
@@ -193,6 +199,7 @@ class SandboxController(
             KeyKind.CLIPBOARD -> togglePanel(ImePanel.CLIPBOARD)
             KeyKind.SETTINGS -> togglePanel(ImePanel.LAYOUT)
             KeyKind.HIDE -> { /* the sandbox has nothing to hide */ }
+            KeyKind.VOICE -> onVoiceInputRequested()
             KeyKind.ONE_HANDED -> onOneHandedChanged(
                 if (oneHanded == OneHandedSide.OFF) OneHandedSide.LEFT else OneHandedSide.OFF,
             )
@@ -577,6 +584,20 @@ class SandboxController(
     }
 
     override fun onCandidateSelected(candidate: Candidate) {
+        if (candidate.kind == CandidateKind.UTILITY) {
+            roman.setLength(0)
+            preview = ""
+            val deleteCount = minOf(candidate.replaceLeftChars, caret)
+            if (deleteCount > 0) {
+                buffer.delete(caret - deleteCount, caret)
+                caret -= deleteCount
+            }
+            insert(candidate.text + " ")
+            lastCommit = ""
+            candidates = emptyList()
+            refreshCandidates()
+            return
+        }
         if (roman.isNotEmpty()) {
             joinNext = candidate.joinPrev
             commitRoman(corrected = candidate.text)
@@ -629,6 +650,8 @@ class SandboxController(
 
     override fun onSwitchInputMethod() = Unit
 
+    override fun onVoiceInputRequested() = Unit
+
     override fun onCandidatesReady(generation: Long, candidates: List<Candidate>, predictionOnly: Boolean, isFinal: Boolean) {
         if (generation != this.generation) return
         this.candidates = candidates
@@ -645,6 +668,7 @@ class SandboxController(
         }
         generation++
         val request = generation
+        val utilitiesEnabled = snapshot.smartUtilitiesEnabled && snapshot.showSuggestions
         if (roman.isNotEmpty()) {
             candidatesLoading = true
             engine.submitRoman(
@@ -653,6 +677,7 @@ class SandboxController(
                 previousWord = lastCommit.ifEmpty { null },
                 devanagariDigits = snapshot.devanagariNumerals,
                 leftContext = leftText(),
+                smartUtilitiesEnabled = utilitiesEnabled,
             )
             publish()
             return
@@ -665,7 +690,14 @@ class SandboxController(
             return
         }
         candidatesLoading = true
-        engine.submitPrediction(generation = request, previousWord = previous, devanagariPrefix = null)
+        engine.submitPrediction(
+            generation = request,
+            previousWord = previous,
+            devanagariPrefix = null,
+            devanagariDigits = snapshot.devanagariNumerals,
+            leftContext = leftText(),
+            smartUtilitiesEnabled = utilitiesEnabled,
+        )
         publish()
     }
 
@@ -725,6 +757,7 @@ class SandboxController(
             composingPreview = preview,
             suggestionsVisible = snapshot.showSuggestions,
             toolbarVisible = snapshot.showToolbar,
+            voiceInputAvailable = false,
             numberRow = snapshot.numberRow,
             devanagariNumerals = snapshot.devanagariNumerals,
             autoTransliterate = snapshot.autoTransliterate,

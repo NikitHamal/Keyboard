@@ -3,6 +3,7 @@ package np.com.nepalikeyboard.util
 import android.app.ActivityManager
 import android.app.ApplicationExitInfo
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
 import java.io.File
 import java.text.SimpleDateFormat
@@ -64,7 +65,16 @@ object CrashLog {
     }
 
     private fun versionOf(context: Context): String = try {
-        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "?"
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.packageManager.getPackageInfo(
+                context.packageName,
+                PackageManager.PackageInfoFlags.of(0L),
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(context.packageName, 0)
+        }
+        info.versionName ?: "?"
     } catch (_: Throwable) {
         "?"
     }
