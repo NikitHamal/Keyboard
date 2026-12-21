@@ -461,10 +461,6 @@ internal class CompositionController(
             invalidateMirror()
         }
     }
-
-    /** Deletes exactly one grapheme cluster. Returns true when something was deleted. */
-    fun deleteCluster(ic: InputConnection): Boolean = deleteClusterAndReturn(ic) != null
-
     /** Deletes one grapheme cluster and returns the deleted text, or null if nothing was deleted. */
     fun deleteClusterAndReturn(ic: InputConnection): String? {
         val before = readTextBefore(ic, DELETE_LOOKBACK) ?: return null
@@ -498,7 +494,7 @@ internal class CompositionController(
     /**
      * Deletes exactly one grapheme cluster to the right of the caret.
      *
-     * The mirror of [deleteCluster]; used by the hardware Delete key. A cluster
+     * The mirror of [deleteClusterAndReturn]; used by the hardware Delete key. A cluster
      * is measured with the same rules as deletion to the left, so a surrogate
      * pair or a Devanagari conjunct is never cut in half.
      */
@@ -712,21 +708,9 @@ internal class CompositionController(
             false
         }
     }
-
     // -----------------------------------------------------------------------
     // Context helpers (capitalization, predictions)
     // -----------------------------------------------------------------------
-
-    /** Replaces the text inside our composing region (roman buffer is untouched). */
-    fun showComposing(ic: InputConnection, text: String): Boolean {
-        if (!composingActive || text.isEmpty()) return false
-        return try {
-            ic.setComposingText(text, 1)
-            true
-        } catch (_: RuntimeException) {
-            false
-        }
-    }
 
     /**
      * Padayog commit: removes the single space in front of the composing word and commits [text]
@@ -805,37 +789,6 @@ internal class CompositionController(
     }
 
     /** The word immediately left of the caret, used for bigram prediction. */
-    /**
-     * Trailing words of the line the caret is on, nearest first.
-     *
-     * Used to seed next-word prediction with real context. One read, then pure
-     * in-memory work, so it costs a single `getTextBeforeCursor` on the main
-     * thread and never touches the editor again.
-     */
-    fun wordsOnCurrentLine(ic: InputConnection, limit: Int): List<String> {
-        if (limit <= 0) return emptyList()
-        val before = readTextBefore(ic, CONTEXT_LINE_LOOKBACK) ?: return emptyList()
-        if (before.isEmpty()) return emptyList()
-        var end = before.length
-        while (end > 0) {
-            val previous = before[end - 1]
-            if (previous == '\n' || previous == '\r' || previous == Devanagari.DANDA) break
-            end--
-        }
-        if (end >= before.length) return emptyList()
-        val words = ArrayList<String>(limit)
-        var cursor = before.length
-        while (cursor > end && words.size < limit) {
-            while (cursor > end && before[cursor - 1].isWhitespace()) cursor--
-            if (cursor <= end) break
-            val start = Graphemes.prevWordBoundary(before, cursor)
-            if (start >= cursor) break
-            words.add(before.substring(start, cursor))
-            cursor = start
-        }
-        return words
-    }
-
     fun previousWord(ic: InputConnection): String? {
         val before = readTextBefore(ic, PREVIOUS_WORD_LOOKBACK) ?: return null
         return trailingWord(before)
@@ -895,7 +848,6 @@ internal class CompositionController(
         const val DELETE_LOOKBACK = 32
         const val DELETE_WORD_LOOKBACK = 160
         const val CAPITALIZATION_LOOKBACK = 16
-        const val CONTEXT_LINE_LOOKBACK = 240
         const val PREVIOUS_WORD_LOOKBACK = 64
         const val EXTRACT_HINT_CHARS = 512
         const val TOOL_MAX_CHARS = 20_000

@@ -607,10 +607,6 @@ class HybridEngine(
 
     private fun cacheKey(lang: String, sent: Boolean, w: String) = "$lang|${if (sent) 1 else 0}|$w"
 
-    /** True when the full-ensemble answer for [roman] is not cached yet (the caller should schedule a deep pass). */
-    fun deepPending(roman: String, sent: Boolean): Boolean =
-        ensemble != null && synchronized(this) { !cache.containsKey(cacheKey("ne", sent, normRoman(roman.lowercase()))) }
-
     /**
      * Ranked candidates (word, score, kind), best first, for ONE roman word.
      * [deep] selects an ensemble if one is attached. The bundled v6 Pro model uses the same ranking in both modes.

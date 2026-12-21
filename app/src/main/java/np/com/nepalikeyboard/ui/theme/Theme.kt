@@ -3,9 +3,7 @@ package np.com.nepalikeyboard.ui.theme
 import android.os.Build
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
@@ -138,27 +136,9 @@ val LocalKeyboardTokens = staticCompositionLocalOf { defaultKeyboardTokens() }
  * feedback, panel transitions and the suggestion strip all share one rhythm.
  */
 object ExpressiveMotion {
-    fun <T> springy(): FiniteAnimationSpec<T> = spring(
-        dampingRatio = 0.74f,
-        stiffness = Spring.StiffnessMediumLow,
-    )
-
     fun <T> snappy(): FiniteAnimationSpec<T> = spring(
         dampingRatio = 0.62f,
         stiffness = Spring.StiffnessMedium,
-    )
-
-    fun <T> bouncy(): FiniteAnimationSpec<T> = spring(
-        dampingRatio = Spring.DampingRatioLowBouncy,
-        stiffness = Spring.StiffnessLow,
-    )
-
-    fun <T> smooth(durationMillis: Int = 240): FiniteAnimationSpec<T> =
-        tween(durationMillis = durationMillis)
-
-    val keyPressSpring: SpringSpec<Float> = spring(
-        dampingRatio = 0.55f,
-        stiffness = Spring.StiffnessHigh,
     )
 }
 

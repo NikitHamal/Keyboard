@@ -91,32 +91,6 @@ object Graphemes {
         return index
     }
 
-    /** End index (exclusive) of the next word, cluster aligned. */
-    fun nextWordBoundary(text: CharSequence, from: Int): Int {
-        var index = from
-        while (index < text.length && !Devanagari.isWordChar(firstCodePointChar(text, index))) index++
-        while (index < text.length && Devanagari.isWordChar(firstCodePointChar(text, index))) {
-            index = nextBoundary(text, index)
-        }
-        return index
-    }
-
-    /**
-     * UTF-16 length of the last [count] clusters of `text[0, from)`.
-     * Callers use this to build the arguments of
-     * `InputConnection.deleteSurroundingText(length, 0)`.
-     */
-    fun clusterSpan(text: CharSequence, from: Int, count: Int): Int {
-        var index = from.coerceAtMost(text.length)
-        val target = index
-        var steps = 0
-        while (steps < count && index > 0) {
-            index = prevBoundary(text, index)
-            steps++
-        }
-        return target - index
-    }
-
     fun isWhitespace(c: Char): Boolean = c == ' ' || c == '\n' || c == '\t' || c == '\u00A0' || c == '\u2009'
 
     fun isRegionalIndicator(c: Char): Boolean = c.code in 0xD83C..0xD83F
