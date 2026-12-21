@@ -157,7 +157,7 @@ class ImeRuntime private constructor(
     private var textTools: TextTools? = null
 
     /**
-     * Writing tools (Fix, Formal, Summary). They share the TinyLM lexicon, so they become available once the model has
+     * Writing tools (Fix). Shares the TinyLM lexicon, so it becomes available once the model has
      * loaded; until then this starts the load and returns null. Call off the main thread: the first call builds a small index.
      */
     fun textTools(): TextTools? {

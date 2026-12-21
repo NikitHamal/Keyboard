@@ -524,8 +524,6 @@ class SandboxController(
                 tools?.let {
                     when (tool) {
                         WriteTool.FIX -> it.fix(source)
-                        WriteTool.FORMAL -> it.formal(source)
-                        WriteTool.SUMMARY -> it.summary(source)
                     }
                 }
             }

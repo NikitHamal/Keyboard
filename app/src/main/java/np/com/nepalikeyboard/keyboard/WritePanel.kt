@@ -39,9 +39,9 @@ import np.com.nepalikeyboard.ui.theme.devanagariStyle
 import np.com.nepalikeyboard.ui.theme.latinStyle
 
 /**
- * Writing tools: Fix (spelling, spacing, joined postpositions), Formal (तपाईं/उहाँ register) and Summary.
+ * Writing tools: Fix (spelling, spacing, joined postpositions).
  *
- * A tool reads the selected text, or the whole field when nothing is selected, and shows its proposal here;
+ * Reads the selected text, or the whole field when nothing is selected, and shows its proposal here;
  * nothing in the field changes until the user taps Replace. Everything runs on the phone.
  */
 @Composable
@@ -64,8 +64,6 @@ fun WritePanel(
         ) {
             Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 ToolChip(stringResource(R.string.write_fix), stringResource(R.string.write_fix_ne), write.tool == WriteTool.FIX, tokens) { sink.onWriteToolRequested(WriteTool.FIX) }
-                ToolChip(stringResource(R.string.write_formal), stringResource(R.string.write_formal_ne), write.tool == WriteTool.FORMAL, tokens) { sink.onWriteToolRequested(WriteTool.FORMAL) }
-                ToolChip(stringResource(R.string.write_summary), stringResource(R.string.write_summary_ne), write.tool == WriteTool.SUMMARY, tokens) { sink.onWriteToolRequested(WriteTool.SUMMARY) }
             }
             ActionChip(stringResource(R.string.key_letters), primary = false, tokens = tokens) { sink.onPanelRequested(ImePanel.WRITE) }
         }
