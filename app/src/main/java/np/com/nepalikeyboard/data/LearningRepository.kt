@@ -49,7 +49,7 @@ data class PersonalWord(
  * Sensitive (password) fields never call into this class at all.
  */
 class LearningRepository(
-    private val context: Context,
+    private val context: Context?,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) {
 
@@ -57,6 +57,11 @@ class LearningRepository(
     private val wordCounts = HashMap<String, Int>(256)
     private val bigramsByFirst = HashMap<String, HashMap<String, Int>>(256)
     private val personalWords = LinkedHashMap<String, PersonalWord>(32)
+    private val latinSelectionCounts = HashMap<String, Int>(32)
+    private val keptLatinWords = HashSet<String>(32)
+
+    @Volatile
+    private var hasKeptLatinWords = false
 
     private val _personalState = MutableStateFlow<List<PersonalWord>>(emptyList())
     val personalState: StateFlow<List<PersonalWord>> = _personalState.asStateFlow()
@@ -67,11 +72,13 @@ class LearningRepository(
     private val flushRequests = Channel<Unit>(Channel.CONFLATED)
 
     init {
-        scope.launch { restore() }
-        scope.launch {
-            for (ignored in flushRequests) {
-                delay(FLUSH_DEBOUNCE_MS)
-                flush()
+        if (context != null) {
+            scope.launch { restore() }
+            scope.launch {
+                for (ignored in flushRequests) {
+                    delay(FLUSH_DEBOUNCE_MS)
+                    flush()
+                }
             }
         }
     }
@@ -113,6 +120,82 @@ class LearningRepository(
     fun hitCount(word: String): Int = synchronized(lock) { wordCounts[word] ?: 0 }
 
     fun isPersonal(word: String): Boolean = synchronized(lock) { personalWords.containsKey(word) }
+
+    /**
+     * Returns true when [roman] has been promoted as a user-learned literal Latin word.
+     *
+     * Main-thread safe and allocation-light: returns immediately without allocating when
+     * no Latin words have been promoted.
+     */
+    fun keepsLatin(roman: String): Boolean {
+        if (!hasKeptLatinWords || roman.length < MIN_LATIN_LENGTH) return false
+        val key = normalizeLatinKey(roman)
+        if (key.isEmpty()) return false
+        return synchronized(lock) { keptLatinWords.contains(key) }
+    }
+
+    /**
+     * Records an explicit tap on a literal Latin candidate chip for [roman].
+     *
+     * Promotes [roman] to kept Latin once it reaches [LATIN_PROMOTION_HITS] selections.
+     * Returns true when the word is promoted (now or previously).
+     */
+    fun recordLatinSelection(roman: String): Boolean {
+        val key = normalizeLatinKey(roman)
+        if (key.isEmpty()) return false
+        var promotedNow = false
+        val isKept: Boolean
+        synchronized(lock) {
+            if (keptLatinWords.contains(key)) {
+                isKept = true
+            } else {
+                val next = (latinSelectionCounts[key] ?: 0) + 1
+                latinSelectionCounts[key] = next
+                if (next >= LATIN_PROMOTION_HITS) {
+                    keptLatinWords.add(key)
+                    hasKeptLatinWords = true
+                    promotedNow = true
+                    isKept = true
+                } else {
+                    isKept = false
+                }
+            }
+        }
+        if (promotedNow) requestFlush()
+        return isKept
+    }
+
+    /**
+     * Removes any learned Latin override for [roman] (e.g. when the user explicitly picks
+     * a Devanagari candidate for that same roman key).
+     */
+    fun demoteLatinSelection(roman: String) {
+        val key = normalizeLatinKey(roman)
+        if (key.isEmpty()) return
+        var changed = false
+        var personalChanged = false
+        synchronized(lock) {
+            if (latinSelectionCounts.remove(key) != null) changed = true
+            if (keptLatinWords.remove(key)) {
+                hasKeptLatinWords = keptLatinWords.isNotEmpty()
+                changed = true
+            }
+            if (changed && personalWords.isNotEmpty()) {
+                val iterator = personalWords.entries.iterator()
+                while (iterator.hasNext()) {
+                    val entry = iterator.next().value
+                    if (entry.word.equals(key, ignoreCase = true) &&
+                        (entry.roman.isEmpty() || entry.roman.equals(key, ignoreCase = true))
+                    ) {
+                        iterator.remove()
+                        personalChanged = true
+                    }
+                }
+            }
+        }
+        if (personalChanged) publishPersonal()
+        if (changed) requestFlush()
+    }
 
     /**
      * Ranking bonus for a candidate word, derived from personal dictionary
@@ -172,7 +255,16 @@ class LearningRepository(
     }
 
     fun removePersonalWord(word: String) {
-        synchronized(lock) { personalWords.remove(word) }
+        val latinKey = normalizeLatinKey(word)
+        synchronized(lock) {
+            personalWords.remove(word)
+            if (latinKey.isNotEmpty()) {
+                latinSelectionCounts.remove(latinKey)
+                if (keptLatinWords.remove(latinKey)) {
+                    hasKeptLatinWords = keptLatinWords.isNotEmpty()
+                }
+            }
+        }
         publishPersonal()
         requestFlush()
     }
@@ -183,6 +275,9 @@ class LearningRepository(
             wordCounts.clear()
             bigramsByFirst.clear()
             personalWords.clear()
+            latinSelectionCounts.clear()
+            keptLatinWords.clear()
+            hasKeptLatinWords = false
         }
         publishPersonal()
         _learnedCountState.value = 0
@@ -207,6 +302,7 @@ class LearningRepository(
     }
 
     suspend fun flush() = withContext(Dispatchers.IO) {
+        val ctx = context ?: return@withContext
         val payload = synchronized(lock) {
             val learned = wordCounts.entries.asSequence()
                 .sortedByDescending { it.value }
@@ -220,10 +316,11 @@ class LearningRepository(
                     if (count >= MIN_PERSISTED_BIGRAM) pairs += BigramDto(first, second, count)
                 }
             }
-            LearningPayloadDto(words = curated + learned, bigrams = pairs)
+            val latin = keptLatinWords.toList()
+            LearningPayloadDto(words = curated + learned, bigrams = pairs, latinWords = latin)
         }
         try {
-            context.learningDataStore.edit { prefs ->
+            ctx.learningDataStore.edit { prefs ->
                 prefs[PAYLOAD_KEY] = KeyboardJson.encodeToString(LearningPayloadDto.serializer(), payload)
             }
         } catch (error: Exception) {
@@ -232,8 +329,9 @@ class LearningRepository(
     }
 
     private suspend fun restore() = withContext(Dispatchers.IO) {
+        val ctx = context ?: return@withContext
         val payload = try {
-            val prefs = context.learningDataStore.data.first()
+            val prefs = ctx.learningDataStore.data.first()
             val raw = prefs[PAYLOAD_KEY] ?: return@withContext
             KeyboardJson.decodeFromString(LearningPayloadDto.serializer(), raw)
         } catch (error: Exception) {
@@ -252,6 +350,13 @@ class LearningRepository(
                 if (dto.first.isBlank() || dto.second.isBlank()) continue
                 bigramsByFirst.getOrPut(dto.first) { HashMap(4) }[dto.second] = dto.count
             }
+            for (rawLatin in payload.latinWords) {
+                val key = normalizeLatinKey(rawLatin)
+                if (key.isEmpty()) continue
+                keptLatinWords.add(key)
+                latinSelectionCounts[key] = LATIN_PROMOTION_HITS
+            }
+            hasKeptLatinWords = keptLatinWords.isNotEmpty()
         }
         publishPersonal()
     }
@@ -277,7 +382,36 @@ class LearningRepository(
         private const val PERSONAL_BASE = 900
         private const val MAX_LEARNED_BOOST = 600
         private const val FLUSH_DEBOUNCE_MS = 1_500L
+        internal const val LATIN_PROMOTION_HITS = 2
+        private const val MIN_LATIN_LENGTH = 2
         private val PAYLOAD_KEY = stringPreferencesKey("learning_json")
+
+        internal fun normalizeLatinKey(roman: String): String {
+            var start = 0
+            var end = roman.length
+            while (start < end && roman[start] <= ' ') start++
+            while (end > start && (roman[end - 1] <= ' ' || roman[end - 1] == '\'')) end--
+            val len = end - start
+            if (len < MIN_LATIN_LENGTH) return ""
+            var hasLetter = false
+            val out = CharArray(len)
+            for (i in 0 until len) {
+                val c = roman[start + i]
+                when {
+                    c in 'a'..'z' -> {
+                        hasLetter = true
+                        out[i] = c
+                    }
+                    c in 'A'..'Z' -> {
+                        hasLetter = true
+                        out[i] = (c.code + 32).toChar()
+                    }
+                    c == '\'' -> out[i] = c
+                    else -> return ""
+                }
+            }
+            return if (hasLetter) String(out) else ""
+        }
 
         @Volatile
         private var instance: LearningRepository? = null
