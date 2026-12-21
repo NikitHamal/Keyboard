@@ -117,6 +117,9 @@ internal class KeyboardController(
     private var writeTarget: CompositionController.ToolTarget? = null
     private var writeJob: Job? = null
 
+    private var undo: UndoSnapshot? = null
+    private var swipeDeleteGestureActive = false
+
     private var learningFlushJob: Job? = null
     private var heightPersistJob: Job? = null
 
@@ -237,6 +240,7 @@ internal class KeyboardController(
         defaultLayoutApplied = false
         panel = ImePanel.NONE
         clearWrite()
+        clearUndo()
         showingSymbols = false
         symbolsAlt = false
         devanagariAlt = false
@@ -259,6 +263,7 @@ internal class KeyboardController(
         composer.reset(host.inputConnection)
         panel = ImePanel.NONE
         clearWrite()
+        clearUndo()
         showingSymbols = false
         symbolsAlt = false
         composingPreview = ""
@@ -279,6 +284,7 @@ internal class KeyboardController(
     fun editorChanged() {
         cancelPendingSpace()
         composer.reset(host.inputConnection)
+        clearUndo()
         candidates = emptyList()
         composingPreview = ""
         justInsertedDanda = false
@@ -297,6 +303,7 @@ internal class KeyboardController(
         cancelPendingSpace()
         composer.reset(host.inputConnection)
         composer.clearBuffer()
+        clearUndo()
         candidates = emptyList()
         composingPreview = ""
         justInsertedDanda = false
@@ -319,6 +326,7 @@ internal class KeyboardController(
         composingStart: Int,
         composingEnd: Int,
     ) {
+        val externalMove = composer.isExternalSelectionUpdate()
         composer.noteSelectionUpdate()
         val dropped = composer.reconcileSelection(
             composingStart = composingStart,
@@ -327,20 +335,35 @@ internal class KeyboardController(
             selectionEnd = selectionEnd,
         )
         if (dropped) {
+            clearUndo()
             candidates = emptyList()
             composingPreview = ""
             publish()
             return
         }
+        val undoCleared = if (externalMove && undo != null) {
+            clearUndo()
+            true
+        } else {
+            false
+        }
         // Caret moved by the user or by the app: refresh the transient capital
         // state, but never override an explicit shift or caps lock.
-        if (selectionStart != selectionEnd) return
-        if (shift == ShiftState.ON || shift == ShiftState.LOCKED) return
+        if (selectionStart != selectionEnd) {
+            if (undoCleared) publish()
+            return
+        }
+        if (shift == ShiftState.ON || shift == ShiftState.LOCKED) {
+            if (undoCleared) publish()
+            return
+        }
         val shouldAuto = shouldAutoShift()
         val wasAuto = shift == ShiftState.AUTO
         if (shouldAuto != wasAuto) {
             shift = if (shouldAuto) ShiftState.AUTO else ShiftState.OFF
             publish(layout = layoutForCurrentState())
+        } else if (undoCleared) {
+            publish()
         }
     }
 
@@ -408,7 +431,10 @@ internal class KeyboardController(
     override fun onCursorDrag(characters: Int) {
         flushPendingSpace()
         if (characters == 0) return
+        val hadUndo = undo != null
+        clearUndo()
         composer.moveCursor(host.inputConnection ?: return, characters)
+        if (hadUndo) publish()
     }
 
     override fun onSwipeDelete(words: Int) {
@@ -423,12 +449,28 @@ internal class KeyboardController(
             candidates = emptyList()
             publish()
         }
-        if (composer.deleteWords(ic, words) > 0) {
+        val result = composer.deleteWords(ic, words)
+        if (result.count > 0) {
+            if (!host.editorDescriptor.sensitive && result.deletedText.isNotEmpty()) {
+                val existing = undo
+                undo = if (swipeDeleteGestureActive && existing != null && existing.kind == UndoKind.SWIPE_DELETE) {
+                    existing.copy(originalText = result.deletedText + existing.originalText)
+                } else {
+                    UndoSnapshot(
+                        kind = UndoKind.SWIPE_DELETE,
+                        originalText = result.deletedText,
+                    )
+                }
+                swipeDeleteGestureActive = true
+            } else if (host.editorDescriptor.sensitive) {
+                clearUndo()
+            }
             refreshCandidates()
         }
     }
 
     override fun onGestureFinished() {
+        swipeDeleteGestureActive = false
         publish()
     }
 
@@ -447,6 +489,7 @@ internal class KeyboardController(
 
     /** `KEYCODE_FORWARD_DEL`: one grapheme cluster to the right of the caret. */
     fun hardwareForwardDelete() {
+        clearUndo()
         val ic = host.inputConnection ?: return
         composer.deleteClusterForward(ic)
         refreshCandidates()
@@ -468,6 +511,7 @@ internal class KeyboardController(
 
     private fun typeCharacter(text: String) {
         if (text.isEmpty()) return
+        clearUndo()
         justInsertedDanda = false
         val editor = host.editorDescriptor
         val ic = host.inputConnection
@@ -512,6 +556,7 @@ internal class KeyboardController(
     }
 
     private fun typePunctuation(key: KeyDef) {
+        clearUndo()
         val text = key.output
         val ic = host.inputConnection ?: return
         val hadWord = composer.hasRomanInput
@@ -542,6 +587,7 @@ internal class KeyboardController(
     }
 
     private fun typePunctuationLiteral(text: String) {
+        clearUndo()
         val ic = host.inputConnection ?: return
         if (composer.hasRomanInput) commitRoman(ic, correctedWord = null)
         composer.commitText(ic, text, addSpaceAfter = false, devanagariDigits = false)
@@ -551,6 +597,7 @@ internal class KeyboardController(
 
     /** Space: accept the current word, then insert a space. */
     private fun handleSpace() {
+        clearUndo()
         justInsertedDanda = false
         val ic = host.inputConnection ?: return
         if (composer.hasRomanInput) {
@@ -584,6 +631,7 @@ internal class KeyboardController(
 
     /** Enter: the editor's own action when it asked for one, a newline otherwise. */
     private fun handleEnter() {
+        clearUndo()
         justInsertedDanda = false
         val ic = host.inputConnection ?: return
         val editor = host.editorDescriptor
@@ -601,6 +649,7 @@ internal class KeyboardController(
     }
 
     private fun handleBackspace() {
+        clearUndo()
         justInsertedDanda = false
         val ic = host.inputConnection ?: return
         // 1. Uncommitted romanized text: delete inside the buffer and re-render
@@ -784,6 +833,7 @@ internal class KeyboardController(
 
     override fun onCandidateSelected(candidate: Candidate) {
         flushPendingSpace()
+        clearUndo()
         val ic = host.inputConnection ?: return
         if (composer.hasRomanInput) {
             val roman = composer.romanText()
@@ -1126,6 +1176,56 @@ internal class KeyboardController(
     // Writing tools (Fix, Formal, Summary) - all on device, see tlm/TextTools.kt
     // -----------------------------------------------------------------------
 
+    private fun clearUndo() {
+        undo = null
+        swipeDeleteGestureActive = false
+    }
+
+    override fun onUndoRequested() {
+        flushPendingSpace()
+        val active = undo ?: return
+        clearUndo()
+        if (host.editorDescriptor.sensitive) {
+            publish()
+            return
+        }
+        val ic = host.inputConnection
+        if (ic == null) {
+            publish()
+            return
+        }
+        if (composer.hasRomanInput) {
+            composer.reset(ic)
+            composingPreview = ""
+        }
+        when (active.kind) {
+            UndoKind.SWIPE_DELETE -> {
+                composer.commitText(
+                    ic = ic,
+                    text = active.originalText,
+                    addSpaceAfter = false,
+                    devanagariDigits = false,
+                )
+            }
+
+            UndoKind.WRITE_REPLACE -> {
+                composer.undoWriteReplacement(
+                    ic = ic,
+                    startOffset = active.startOffset,
+                    replacementLength = active.replacementLength,
+                    expectedReplacement = active.replacementText,
+                    originalText = active.originalText,
+                )
+            }
+        }
+        lastCommittedWord = null
+        composingPreview = ""
+        justInsertedDanda = false
+        candidates = emptyList()
+        updateShiftAfterEdit()
+        refreshCandidates()
+    }
+
     private fun clearWrite() {
         writeJob?.cancel()
         writeJob = null
@@ -1135,6 +1235,7 @@ internal class KeyboardController(
 
     override fun onWriteToolRequested(tool: WriteTool) {
         flushPendingSpace()
+        clearUndo()
         val ic = host.inputConnection ?: return
         if (host.editorDescriptor.sensitive) return
         if (composer.hasRomanInput) {
@@ -1184,15 +1285,30 @@ internal class KeyboardController(
         val target = writeTarget ?: return
         val tool = write.tool ?: return
         if (write.status != WriteStatus.READY) return
-        if (!composer.replaceToolTarget(ic, target, write.result)) {
+        val replacement = write.result
+        if (!composer.replaceToolTarget(ic, target, replacement)) {
             // The text changed under the panel (another app edit, or the user moved the caret): read it again.
             onWriteToolRequested(tool)
             return
+        }
+        val nextUndo = if (!host.editorDescriptor.sensitive) {
+            UndoSnapshot(
+                kind = UndoKind.WRITE_REPLACE,
+                originalText = target.text,
+                startOffset = target.start,
+                replacementText = replacement,
+                replacementLength = replacement.length,
+                selection = target.selection,
+            )
+        } else {
+            null
         }
         lastCommittedWord = null
         composingPreview = ""
         candidates = emptyList()
         clearWrite()
+        undo = nextUndo
+        swipeDeleteGestureActive = false
         panel = ImePanel.NONE
         publish()
     }
@@ -1210,6 +1326,7 @@ internal class KeyboardController(
 
     override fun onEmojiSelected(emoji: String) {
         flushPendingSpace()
+        clearUndo()
         val ic = host.inputConnection ?: return
         if (composer.hasRomanInput) commitRoman(ic, correctedWord = null)
         composer.commitText(ic, emoji, addSpaceAfter = false, devanagariDigits = false)
@@ -1223,6 +1340,7 @@ internal class KeyboardController(
 
     override fun onClipboardEntrySelected(entry: ClipboardEntry) {
         flushPendingSpace()
+        clearUndo()
         val ic = host.inputConnection ?: return
         if (composer.hasRomanInput) commitRoman(ic, correctedWord = null)
         composer.commitText(ic, entry.text, addSpaceAfter = false, devanagariDigits = false)
@@ -1421,6 +1539,7 @@ internal class KeyboardController(
             emojiQuery = emojiQuery,
             emojiCategory = emojiCategory,
             write = write,
+            undo = if (host.editorDescriptor.sensitive) null else undo,
             theme = snapshot,
         )
         if (next != current) _state.value = next

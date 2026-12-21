@@ -1,0 +1,329 @@
+package np.com.nepalikeyboard.ime
+
+import android.os.Bundle
+import android.os.Handler
+import android.view.KeyEvent
+import android.view.inputmethod.CompletionInfo
+import android.view.inputmethod.CorrectionInfo
+import android.view.inputmethod.ExtractedText
+import android.view.inputmethod.ExtractedTextRequest
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputContentInfo
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class CompositionControllerTest {
+
+    @Test
+    fun selectAll_selectsFullDocumentBoundsInSingleCall() {
+        val ic = FakeInputConnection(initialText = "नमस्ते नेपाल", caret = 4)
+        val controller = CompositionController(FakeImeHost(ic))
+
+        val result = controller.selectAll(ic)
+
+        assertTrue(result)
+        assertEquals(listOf(0 to "नमस्ते नेपाल".length), ic.selectionCalls)
+        assertEquals(0, ic.selectionStart)
+        assertEquals("नमस्ते नेपाल".length, ic.selectionEnd)
+    }
+
+    @Test
+    fun selectAll_respectsNonZeroExtractedStartOffset() {
+        val ic = FakeInputConnection(initialText = "hello world", caret = 5, baseStartOffset = 20)
+        val controller = CompositionController(FakeImeHost(ic))
+
+        val result = controller.selectAll(ic)
+
+        assertTrue(result)
+        assertEquals(listOf(20 to 31), ic.selectionCalls)
+    }
+
+    @Test
+    fun deleteWords_returnsExactDeletedLatinAndDevanagariText() {
+        val ic = FakeInputConnection(initialText = "राम श्याम नेपाल", caret = "राम श्याम नेपाल".length)
+        val controller = CompositionController(FakeImeHost(ic))
+
+        val first = controller.deleteWords(ic, 1)
+        assertEquals(1, first.count)
+        assertEquals("नेपाल", first.deletedText)
+        assertEquals("राम श्याम ", ic.text)
+
+        val second = controller.deleteWords(ic, 1)
+        assertEquals(1, second.count)
+        assertEquals("श्याम ", second.deletedText)
+        assertEquals("राम ", ic.text)
+
+        // Prepending consecutive swipe-deletes within one gesture restores the full gesture.
+        val combined = second.deletedText + first.deletedText
+        assertEquals("श्याम नेपाल", combined)
+
+        controller.commitText(ic, combined)
+        assertEquals("राम श्याम नेपाल", ic.text)
+    }
+
+    @Test
+    fun deleteWords_restoresLatinWordsExactly() {
+        val ic = FakeInputConnection(initialText = "one two three", caret = "one two three".length)
+        val controller = CompositionController(FakeImeHost(ic))
+
+        val first = controller.deleteWords(ic, 1)
+        val second = controller.deleteWords(ic, 1)
+        assertEquals("one ", ic.text)
+
+        val snapshot = UndoSnapshot(
+            kind = UndoKind.SWIPE_DELETE,
+            originalText = second.deletedText + first.deletedText,
+        )
+        assertEquals("two three", snapshot.originalText)
+
+        controller.commitText(ic, snapshot.originalText)
+        assertEquals("one two three", ic.text)
+    }
+
+    @Test
+    fun writeToolReplaceAndUndo_restoresWholeFieldInSingleBatchEdit() {
+        val original = "म घर गयो।"
+        val rewritten = "म घर गएँ।"
+        val ic = FakeInputConnection(initialText = original, caret = original.length)
+        var now = 1_000L
+        val controller = CompositionController(FakeImeHost(ic), clock = { now })
+
+        val target = controller.readToolTarget(ic)
+        assertNotNull(target)
+        assertEquals(original, target!!.text)
+        assertFalse(target.selection)
+
+        assertTrue(controller.replaceToolTarget(ic, target, rewritten))
+        assertEquals(rewritten, ic.text)
+        // Immediate selection update from our own replaceToolTarget is not external.
+        assertFalse(controller.isExternalSelectionUpdate())
+
+        val snapshot = UndoSnapshot(
+            kind = UndoKind.WRITE_REPLACE,
+            originalText = target.text,
+            startOffset = target.start,
+            replacementText = rewritten,
+            replacementLength = rewritten.length,
+            selection = target.selection,
+        )
+
+        ic.batchBeginCount = 0
+        ic.batchEndCount = 0
+        val undone = controller.undoWriteReplacement(
+            ic = ic,
+            startOffset = snapshot.startOffset,
+            replacementLength = snapshot.replacementLength,
+            expectedReplacement = snapshot.replacementText,
+            originalText = snapshot.originalText,
+        )
+
+        assertTrue(undone)
+        assertEquals(original, ic.text)
+        assertEquals(1, ic.batchBeginCount)
+        assertEquals(1, ic.batchEndCount)
+
+        // After the self-edit window elapses, a selection update is treated as external.
+        now += 1_000L
+        assertTrue(controller.isExternalSelectionUpdate())
+    }
+
+    @Test
+    fun writeToolReplaceAndUndo_restoresSelectionWithNonZeroOffset() {
+        val prefix = "नमस्ते, "
+        val selected = "तिमी कस्तो छौ"
+        val suffix = " आज?"
+        val full = prefix + selected + suffix
+        val formal = "तपाईं कस्तो हुनुहुन्छ"
+
+        val ic = FakeInputConnection(
+            initialText = full,
+            selectionStart = prefix.length,
+            selectionEnd = prefix.length + selected.length,
+            baseStartOffset = 10,
+        )
+        val controller = CompositionController(FakeImeHost(ic))
+
+        val target = controller.readToolTarget(ic)
+        assertNotNull(target)
+        assertTrue(target!!.selection)
+        assertEquals(selected, target.text)
+        assertEquals(10 + prefix.length, target.start)
+
+        assertTrue(controller.replaceToolTarget(ic, target, formal))
+        assertEquals(prefix + formal + suffix, ic.text)
+
+        ic.batchBeginCount = 0
+        ic.batchEndCount = 0
+        val undone = controller.undoWriteReplacement(
+            ic = ic,
+            startOffset = target.start,
+            replacementLength = formal.length,
+            expectedReplacement = formal,
+            originalText = target.text,
+        )
+
+        assertTrue(undone)
+        assertEquals(full, ic.text)
+        assertEquals(1, ic.batchBeginCount)
+        assertEquals(1, ic.batchEndCount)
+    }
+
+    @Test
+    fun undoWriteReplacement_abortsWhenHostAppModifiedField() {
+        val original = "म घर गयो।"
+        val rewritten = "म घर गएँ।"
+        val ic = FakeInputConnection(initialText = original, caret = original.length)
+        val controller = CompositionController(FakeImeHost(ic))
+
+        val target = controller.readToolTarget(ic)!!
+        assertTrue(controller.replaceToolTarget(ic, target, rewritten))
+        assertEquals(rewritten, ic.text)
+
+        // Simulate host app mutating the field behind the keyboard's back.
+        ic.overwriteFromHostApp("अरू नै पाठ")
+        ic.selectionCalls.clear()
+        ic.batchBeginCount = 0
+
+        val undone = controller.undoWriteReplacement(
+            ic = ic,
+            startOffset = target.start,
+            replacementLength = rewritten.length,
+            expectedReplacement = rewritten,
+            originalText = target.text,
+        )
+
+        assertFalse(undone)
+        assertEquals("अरू नै पाठ", ic.text)
+        assertEquals(0, ic.batchBeginCount)
+        assertTrue(ic.selectionCalls.isEmpty())
+    }
+
+    private class FakeImeHost(
+        override val inputConnection: InputConnection?,
+        override val editorDescriptor: EditorDescriptor = EditorDescriptor.Text,
+    ) : ImeHost {
+        override fun performEditorAction() = Unit
+        override fun hideInputView() = Unit
+        override fun openSettings() = Unit
+        override fun applyKeyboardHeightScale(scale: Float) = Unit
+        override fun switchToNextInputMethod() = Unit
+    }
+
+    private class FakeInputConnection(
+        initialText: String,
+        caret: Int = initialText.length,
+        selectionStart: Int = caret,
+        selectionEnd: Int = caret,
+        private val baseStartOffset: Int = 0,
+    ) : InputConnection {
+
+        private val buffer = StringBuilder(initialText)
+        var selectionStart: Int = selectionStart
+            private set
+        var selectionEnd: Int = selectionEnd
+            private set
+
+        val selectionCalls = mutableListOf<Pair<Int, Int>>()
+        var batchBeginCount = 0
+        var batchEndCount = 0
+
+        val text: String get() = buffer.toString()
+
+        fun overwriteFromHostApp(newText: String) {
+            buffer.setLength(0)
+            buffer.append(newText)
+            selectionStart = newText.length
+            selectionEnd = newText.length
+        }
+
+        override fun getTextBeforeCursor(n: Int, flags: Int): CharSequence {
+            val end = minOf(selectionStart, selectionEnd).coerceIn(0, buffer.length)
+            val start = (end - n).coerceAtLeast(0)
+            return buffer.substring(start, end)
+        }
+
+        override fun getTextAfterCursor(n: Int, flags: Int): CharSequence {
+            val start = maxOf(selectionStart, selectionEnd).coerceIn(0, buffer.length)
+            val end = (start + n).coerceAtMost(buffer.length)
+            return buffer.substring(start, end)
+        }
+
+        override fun getSelectedText(flags: Int): CharSequence? {
+            if (selectionStart == selectionEnd) return null
+            val a = minOf(selectionStart, selectionEnd).coerceIn(0, buffer.length)
+            val b = maxOf(selectionStart, selectionEnd).coerceIn(0, buffer.length)
+            return buffer.substring(a, b)
+        }
+
+        override fun getExtractedText(request: ExtractedTextRequest?, flags: Int): ExtractedText {
+            return ExtractedText().apply {
+                text = buffer.toString()
+                startOffset = baseStartOffset
+                selectionStart = this@FakeInputConnection.selectionStart
+                selectionEnd = this@FakeInputConnection.selectionEnd
+            }
+        }
+
+        override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+            val a = minOf(selectionStart, selectionEnd).coerceIn(0, buffer.length)
+            val b = maxOf(selectionStart, selectionEnd).coerceIn(0, buffer.length)
+            val delStart = (a - beforeLength).coerceAtLeast(0)
+            val delEnd = (b + afterLength).coerceAtMost(buffer.length)
+            buffer.delete(delStart, delEnd)
+            selectionStart = delStart
+            selectionEnd = delStart
+            return true
+        }
+
+        override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+            val insert = text?.toString().orEmpty()
+            val a = minOf(selectionStart, selectionEnd).coerceIn(0, buffer.length)
+            val b = maxOf(selectionStart, selectionEnd).coerceIn(0, buffer.length)
+            buffer.replace(a, b, insert)
+            val caret = if (newCursorPosition > 0) a + insert.length else a
+            selectionStart = caret
+            selectionEnd = caret
+            return true
+        }
+
+        override fun setSelection(start: Int, end: Int): Boolean {
+            selectionCalls += start to end
+            val relStart = (start - baseStartOffset).coerceIn(0, buffer.length)
+            val relEnd = (end - baseStartOffset).coerceIn(0, buffer.length)
+            selectionStart = relStart
+            selectionEnd = relEnd
+            return true
+        }
+
+        override fun beginBatchEdit(): Boolean {
+            batchBeginCount++
+            return true
+        }
+
+        override fun endBatchEdit(): Boolean {
+            batchEndCount++
+            return true
+        }
+
+        override fun getCursorCapsMode(reqModes: Int): Int = 0
+        override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean = false
+        override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean = true
+        override fun setComposingRegion(start: Int, end: Int): Boolean = true
+        override fun finishComposingText(): Boolean = true
+        override fun commitCompletion(text: CompletionInfo?): Boolean = false
+        override fun commitCorrection(correctionInfo: CorrectionInfo?): Boolean = false
+        override fun performEditorAction(editorAction: Int): Boolean = false
+        override fun performContextMenuAction(id: Int): Boolean = false
+        override fun sendKeyEvent(event: KeyEvent?): Boolean = false
+        override fun clearMetaKeyStates(states: Int): Boolean = false
+        override fun reportFullscreenMode(enabled: Boolean): Boolean = false
+        override fun performPrivateCommand(action: String?, data: Bundle?): Boolean = false
+        override fun requestCursorUpdates(cursorUpdateMode: Int): Boolean = false
+        override fun getHandler(): Handler? = null
+        override fun closeConnection() = Unit
+        override fun commitContent(inputContentInfo: InputContentInfo, flags: Int, opts: Bundle?): Boolean = false
+    }
+}
