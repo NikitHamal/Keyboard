@@ -84,7 +84,7 @@ fun ClipboardPanel(
                 maxLines = 1,
             )
 
-            if (state.clipboardEnabled && entries.isNotEmpty()) {
+            if (!state.isSecure && state.clipboardEnabled && entries.isNotEmpty()) {
                 PanelChip(
                     label = stringResource(R.string.clipboard_clear_all),
                     tokens = tokens,
@@ -93,8 +93,12 @@ fun ClipboardPanel(
             }
         }
 
+        if (state.isSecure) {
+            PanelMessage(text = stringResource(R.string.clipboard_secure_notice), tokens = tokens)
+            return@Column
+        }
         if (!state.clipboardEnabled) {
-            PanelMessage(text = stringResource(if (state.isSecure) R.string.clipboard_secure_notice else R.string.clipboard_off), tokens = tokens)
+            PanelMessage(text = stringResource(R.string.clipboard_off), tokens = tokens)
             return@Column
         }
         if (entries.isEmpty()) {

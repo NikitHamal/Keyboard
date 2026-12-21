@@ -1,8 +1,11 @@
 package np.com.nepalikeyboard.data
 
+import android.annotation.SuppressLint
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.os.Build
 import androidx.compose.runtime.Immutable
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
@@ -110,8 +113,11 @@ class ClipboardRepository(
     private fun onPrimaryClipChanged() {
         val manager = clipboardManager ?: return
         val text = try {
+            if (isSensitiveDescription(manager.primaryClipDescription)) return
             val clip: ClipData? = manager.primaryClip
-            if (clip == null || clip.itemCount == 0) null else {
+            if (clip == null || clip.itemCount == 0 || isSensitiveDescription(clip.description)) {
+                null
+            } else {
                 val item = clip.getItemAt(0)
                 item.coerceToText(context)?.toString()
             }
@@ -224,7 +230,21 @@ class ClipboardRepository(
         private const val MAX_ENTRIES = 40
         private const val FLUSH_DEBOUNCE_MS = 1_200L
         private const val CLIP_LABEL = "Nepali Keyboard"
+        internal const val EXTRA_IS_SENSITIVE_COMPAT = "android.content.extra.IS_SENSITIVE"
         private val ITEMS_KEY = stringPreferencesKey("items_json")
+
+        @SuppressLint("InlinedApi")
+        internal fun sensitiveExtraKey(sdkInt: Int = Build.VERSION.SDK_INT): String =
+            if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
+                ClipDescription.EXTRA_IS_SENSITIVE
+            } else {
+                EXTRA_IS_SENSITIVE_COMPAT
+            }
+
+        internal fun isSensitiveDescription(description: ClipDescription?): Boolean {
+            val extras = description?.extras ?: return false
+            return extras.getBoolean(sensitiveExtraKey(), false)
+        }
 
         @Volatile
         private var instance: ClipboardRepository? = null
