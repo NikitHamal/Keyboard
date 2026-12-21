@@ -31,10 +31,8 @@
     <string name="key_voice">Voice typing</string>
 
     <string name="write_fix">Fix</string>
-    <string name="write_formal">Formal</string>
-    <string name="write_summary">Summary</string>
     <string name="write_replace">Replace</string>
-    <string name="write_hint">Pick a tool. It works on the selected text, or on the whole field. Nothing leaves your phone.</string>
+    <string name="write_hint">Tap Fix to check the selected text, or the whole field. Nothing leaves your phone.</string>
     <string name="write_working">Working…</string>
     <string name="write_no_text">No text to work on. Type or select some Nepali text first.</string>
     <string name="write_unchanged">Looks good. Nothing to change.</string>
@@ -293,8 +291,6 @@
     <string name="one_handed_width">Key area width</string>
     <string name="roman_short">Roman</string>
     <string name="write_fix_ne">शुद्ध</string>
-    <string name="write_formal_ne">आदरार्थी</string>
-    <string name="write_summary_ne">सारांश</string>
     <string name="saved_words">Saved words (%1$d)</string>
     <string name="word_hits">%1$s  ×%2$d</string>
     <string name="remove_word">Remove %1$s</string>

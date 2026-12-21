@@ -10,12 +10,13 @@ fun main(args: Array<String>) {
     val tt = TextTools(File(dir + "texttools.json").readText(), freq)
     println("init ms = ${(System.nanoTime() - t0) / 1_000_000}")
     @Suppress("UNCHECKED_CAST")
-    val cases = (np.com.nepalikeyboard.tlm.MiniJsonAccess.parse(File(args.getOrElse(1) { "tools/tlm_jvm_check/texttools_vectors.json" }).readText()) as Map<String, Any?>)["cases"] as List<Map<String, String>>
+    val cases = ((np.com.nepalikeyboard.tlm.MiniJsonAccess.parse(File(args.getOrElse(1) { "tools/tlm_jvm_check/texttools_vectors.json" }).readText()) as Map<String, Any?>)["cases"] as List<Map<String, String>>)
+        .filter { it["tool"] == "fix" }
     var bad = 0
     val a = System.nanoTime()
     for (c in cases) {
         val input = c.getValue("in")
-        val got = when (c["tool"]) { "fix" -> tt.fix(input); "formal" -> tt.formal(input); else -> tt.summary(input) }
+        val got = tt.fix(input)
         if (got != c["out"]) { bad++; if (bad <= 10) println("MISMATCH ${c["tool"]}\n  in : $input\n  exp: ${c["out"]}\n  got: $got") }
     }
     println("cases ${cases.size}, mismatches $bad, avg ${(System.nanoTime() - a) / cases.size / 1000} us/case")

@@ -1271,7 +1271,7 @@ internal class KeyboardController(
     }
 
     // -----------------------------------------------------------------------
-    // Writing tools (Fix, Formal, Summary) - all on device, see tlm/TextTools.kt
+    // Writing tools (Fix) - all on device, see tlm/TextTools.kt
     // -----------------------------------------------------------------------
 
     private fun clearUndo() {
@@ -1363,8 +1363,6 @@ internal class KeyboardController(
                 tools?.let {
                     when (tool) {
                         WriteTool.FIX -> it.fix(target.text)
-                        WriteTool.FORMAL -> it.formal(target.text)
-                        WriteTool.SUMMARY -> it.summary(target.text)
                     }
                 }
             }
