@@ -297,4 +297,8 @@
     <string name="typing_help">Typing assistance</string>
     <string name="clipboard_description">Keep recently copied text on this device for quick pasting.</string>
     <string name="secure_title">Sensitive fields</string>
+    <string name="setting_nepanglish_chat_keep">Keep English chat slang</string>
+    <string name="setting_nepanglish_chat_keep_desc">Keep chat terms like lmao, idk, ngl, bro, and lol in English. Devanagari remains available in suggestions.</string>
+    <string name="chat_keep_on">Chat: EN</string>
+    <string name="chat_keep_off">Chat: ने</string>
 </resources>

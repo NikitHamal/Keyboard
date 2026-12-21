@@ -152,6 +152,12 @@ internal fun TypingPreferences(snapshot: SettingsSnapshot, writer: SettingsWrite
                 onCheckedChange = { value -> writer.write { it.setJoinPadayog(value) } },
             )
             SettingSwitchRow(
+                title = stringResource(R.string.setting_nepanglish_chat_keep),
+                description = stringResource(R.string.setting_nepanglish_chat_keep_desc),
+                checked = snapshot.nepanglishChatKeep,
+                onCheckedChange = { value -> writer.write { it.setNepanglishChatKeep(value) } },
+            )
+            SettingSwitchRow(
                 title = stringResource(R.string.clipboard_header),
                 description = stringResource(R.string.clipboard_description),
                 checked = snapshot.clipboardEnabled,
