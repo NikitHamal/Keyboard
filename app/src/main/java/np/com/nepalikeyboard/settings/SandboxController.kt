@@ -98,6 +98,7 @@ class SandboxController(
 
     private var snapshot: SettingsSnapshot = runtime.settings.current
     private var mode = KeyboardMode.ROMAN
+    private var activeNepaliMode = KeyboardMode.ROMAN
     private var shift = ShiftState.AUTO
     private var panel = ImePanel.NONE
     private var showingSymbols = false
@@ -122,6 +123,7 @@ class SandboxController(
             np.com.nepalikeyboard.data.LayoutPreference.NATIVE -> KeyboardMode.NATIVE
             np.com.nepalikeyboard.data.LayoutPreference.ENGLISH -> KeyboardMode.ENGLISH
         }
+        activeNepaliMode = if (mode == KeyboardMode.NATIVE) KeyboardMode.NATIVE else KeyboardMode.ROMAN
         scope.launch {
             runtime.settings.snapshotState.collect { settings ->
                 val transliterationChanged = settings.autoTransliterate != snapshot.autoTransliterate
@@ -285,7 +287,7 @@ class SandboxController(
         val text = key.output
         val hadWord = roman.isNotEmpty()
         val prevRoman = if (hadWord) roman.toString() else ""
-        val isLatin = hadWord && runtime.tlm?.keepsLatin(prevRoman) == true
+        val isLatin = hadWord && (runtime.tlm?.keepsLatin(prevRoman) == true || runtime.learning.keepsLatin(prevRoman))
         if (hadWord) commitRoman(corrected = if (isLatin) prevRoman else null)
         val out = if (key.kind == KeyKind.PERIOD && mode != KeyboardMode.ENGLISH) {
             val prevChar = if (hadWord) null else buffer.substring(0, caret).lastOrNull()
@@ -363,7 +365,7 @@ class SandboxController(
         val tlm = runtime.tlm ?: return null
         val r = roman.toString()
         for (c in r) if (!(c in 'a'..'z' || c in 'A'..'Z' || c == '\'')) return null
-        if (tlm.keepsLatin(r)) return Candidate(text = r, kind = CandidateKind.LITERAL)
+        if (tlm.keepsLatin(r) || runtime.learning.keepsLatin(r)) return Candidate(text = r, kind = CandidateKind.LITERAL)
         return try {
             val s = tlm.suggest(leftText(), r, 1, true, false)
             val w = s.words.firstOrNull() ?: return null
@@ -403,15 +405,14 @@ class SandboxController(
 
     private fun cycleMode() {
         setMode(
-            when (mode) {
-                KeyboardMode.ROMAN -> KeyboardMode.NATIVE
-                KeyboardMode.NATIVE -> KeyboardMode.ENGLISH
-                KeyboardMode.ENGLISH -> KeyboardMode.ROMAN
-            },
+            if (mode == KeyboardMode.ENGLISH) activeNepaliMode else KeyboardMode.ENGLISH,
         )
     }
 
     private fun setMode(next: KeyboardMode) {
+        if (next == KeyboardMode.ROMAN || next == KeyboardMode.NATIVE) {
+            activeNepaliMode = next
+        }
         if (next == mode) {
             panel = ImePanel.NONE
             publish()
