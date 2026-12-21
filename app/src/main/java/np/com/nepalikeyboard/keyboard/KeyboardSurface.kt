@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardCapslock
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.ViewWeek
@@ -585,6 +586,12 @@ private fun KeyContent(
 
         KeyKind.HIDE -> KeyIcon(
             icon = Icons.Filled.KeyboardArrowDown,
+            color = color,
+            labelSize = labelSize,
+        )
+
+        KeyKind.VOICE -> KeyIcon(
+            icon = Icons.Filled.Mic,
             color = color,
             labelSize = labelSize,
         )

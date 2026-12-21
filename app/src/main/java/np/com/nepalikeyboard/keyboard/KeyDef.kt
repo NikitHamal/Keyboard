@@ -40,6 +40,9 @@ enum class KeyKind {
     /** Hides the input view. */
     HIDE,
 
+    /** Switches to an enabled system voice input method. */
+    VOICE,
+
     COMMA,
 
     PERIOD,

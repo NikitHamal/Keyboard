@@ -28,6 +28,7 @@
     <string name="key_change_mode">Change input mode. Current: %1$s</string>
     <string name="key_more_actions">More keyboard actions</string>
     <string name="key_write_tools">Writing tools</string>
+    <string name="key_voice">Voice typing</string>
 
     <string name="write_fix">Fix</string>
     <string name="write_formal">Formal</string>
