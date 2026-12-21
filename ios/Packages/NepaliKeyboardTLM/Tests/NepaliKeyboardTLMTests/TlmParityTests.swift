@@ -1,0 +1,252 @@
+import Foundation
+import XCTest
+@testable import NepaliKeyboardTLM
+
+private final class MockTextDocumentProxy: TextDocumentSink {
+    var text: String = ""
+
+    var documentContextBeforeInput: String? { text }
+
+    func insertText(_ newText: String) {
+        text.append(newText)
+    }
+
+    func deleteBackward() {
+        guard !text.isEmpty else { return }
+        text.removeLast()
+    }
+}
+
+final class TlmParityTests: XCTestCase {
+    private static func repoRootURL() -> URL {
+        // #filePath = <repo>/ios/Packages/NepaliKeyboardTLM/Tests/NepaliKeyboardTLMTests/TlmParityTests.swift
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // NepaliKeyboardTLMTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // NepaliKeyboardTLM
+            .deletingLastPathComponent() // Packages
+            .deletingLastPathComponent() // ios
+            .deletingLastPathComponent() // repo root
+    }
+
+    private static func assetsDirURL() -> URL {
+        repoRootURL().appendingPathComponent("app/src/main/assets/tlm", isDirectory: true)
+    }
+
+    private static func fixturesDirURL() -> URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .appendingPathComponent("Fixtures", isDirectory: true)
+    }
+
+    func testRuntimeCheckAndPrefixFallback() throws {
+        let dir = Self.assetsDirURL()
+        let loadResult = try TlmLoader.load(from: dir)
+        let engine = loadResult.engine
+        XCTAssertNotNil(engine.prefixes, "Prefix table should load cleanly: \(loadResult.notes)")
+        XCTAssertEqual(engine.prefixes?.count, 3999)
+
+        // Fingerprint & checksum validation
+        var prefixBytes = try Data(contentsOf: dir.appendingPathComponent("prefixes.bin"))
+        XCTAssertThrowsError(try TlmPrefixTable(data: prefixBytes, fingerprint: engine.modelFingerprint + 1))
+        prefixBytes[prefixBytes.count - 1] ^= 1
+        XCTAssertThrowsError(try TlmPrefixTable(data: prefixBytes, fingerprint: engine.modelFingerprint))
+
+        // Padayog & text boundary checks (mirrors RuntimeCheck.kt)
+        XCTAssertEqual(try engine.transliterate("ghar ko"), "घरको")
+        XCTAssertEqual(try engine.suggest(left: "घर ", roman: "ko").joins.first, true)
+
+        for sep in ["\n", "\r", "\r\n", "\t", "  ", "\u{00A0}", "\u{2028}"] {
+            let source = "ghar\(sep)ko"
+            let segments = try engine.analyze(source)
+            XCTAssertEqual(segments.map(\.src).joined(), source)
+            XCTAssertEqual(segments.map(\.out).joined(), "घर\(sep)को")
+            let sugg = try engine.suggest(left: "घर\(sep)", roman: "ko")
+            XCTAssertTrue(sugg.joins.allSatisfy { !$0 }, "Separator \(sep.debugDescription) must not join")
+        }
+
+        let literal = "HtTpS://abc.io/123 WWW.abc.org @नेपाली42 #नेपाली123 me+1@abc.com"
+        XCTAssertEqual(try engine.transliterate("'ghar' \(literal)"), "'घर' \(literal)")
+        XCTAssertEqual(try engine.transliterate("ghar ."), "घर ।")
+        XCTAssertEqual(try engine.transliterate("ghar\n."), "घर\n.")
+
+        // Diacritics without *SPACEBAR hacks: chandrabindu (ँ), anusvara (ं), halanta (्)
+        XCTAssertEqual(try engine.transliterate("ma ghar jaanchhu"), "म घर जान्छु")
+        XCTAssertTrue(try engine.transliterate("hami janchhau").unicodeScalars.contains("ँ"))
+        XCTAssertTrue(try engine.transliterate("sansar").unicodeScalars.contains("ं"))
+        XCTAssertTrue(try engine.transliterate("namaste").unicodeScalars.contains("्"))
+
+        // Corrupt prefix table must fall back to live inference with identical outputs
+        let corruptData = prefixBytes
+        let liveResult = try TlmLoader.load(readData: { name in
+            if name == "prefixes.bin" { return corruptData }
+            return try Data(contentsOf: dir.appendingPathComponent(name), options: .mappedIfSafe)
+        })
+        let live = liveResult.engine
+        XCTAssertNil(live.prefixes)
+
+        let words = ["ghar", "pani", "sanga", "nepal", "ma", "ko", "aauchhu", "yeha", "kathmandubata", "vayena"]
+        let lefts = ["म ", "", "घर ", "हामी ", "तातो ", "तपाईं "]
+        for word in words {
+            for left in lefts {
+                let actual = try engine.suggest(left: left, roman: word)
+                let expected = try live.suggest(left: left, roman: word)
+                XCTAssertEqual(actual.words, expected.words, "Words mismatch for '\(left)\(word)'")
+                XCTAssertEqual(actual.joins, expected.joins, "Joins mismatch for '\(left)\(word)'")
+            }
+        }
+
+        // Cancellation via stale callback must abort cleanly and leave no corrupt state
+        let unseen = "prabidhiharu"
+        XCTAssertNil(engine.prefixes?.lookup(key: unseen, sent: true))
+        var checks = 0
+        XCTAssertThrowsError(try engine.suggest(left: "मेरो ", roman: unseen, stale: {
+            checks += 1
+            return checks >= 2
+        })) { err in
+            XCTAssertTrue(err is TlmStaleError)
+        }
+        let retried = try engine.suggest(left: "मेरो ", roman: unseen)
+        let reference = try live.suggest(left: "मेरो ", roman: unseen)
+        XCTAssertFalse(retried.words.isEmpty)
+        XCTAssertEqual(retried.words, reference.words)
+        XCTAssertEqual(retried.joins, reference.joins)
+    }
+
+    func testByakaran47SentenceReplayParityWithKotlin() throws {
+        let dir = Self.assetsDirURL()
+        let engine = try TlmLoader.load(from: dir).engine
+
+        let sentencesURL = Self.fixturesDirURL().appendingPathComponent("byakaran_sentences.json")
+        let expectedURL = Self.fixturesDirURL().appendingPathComponent("byakaran_replay_expected.tsv")
+        let sentencesJSON = try JSONSerialization.jsonObject(with: Data(contentsOf: sentencesURL)) as! [String: Any]
+        let sentences = sentencesJSON["ne_sentences"] as! [[String: Any]]
+        XCTAssertEqual(sentences.count, 47)
+
+        let expectedLines = try String(contentsOf: expectedURL, encoding: .utf8)
+            .split(separator: "\n", omittingEmptySubsequences: true)
+            .map(String.init)
+        XCTAssertEqual(expectedLines.count, 887)
+
+        let wordRegex = try NSRegularExpression(pattern: "[A-Za-z]+(?:'[A-Za-z]+)*")
+        var actualLines: [String] = []
+        actualLines.reserveCapacity(887)
+        var timesUs: [Int] = []
+        timesUs.reserveCapacity(887)
+
+        for sentenceObj in sentences {
+            let romanSentence = sentenceObj["roman"] as! String
+            let ns = romanSentence as NSString
+            let matches = wordRegex.matches(in: romanSentence, range: NSRange(location: 0, length: ns.length))
+            var left = ""
+            for m in matches {
+                let roman = ns.substring(with: m.range)
+                for j in 1...roman.count {
+                    let prefix = String(roman.prefix(j))
+                    let t0 = DispatchTime.now().uptimeNanoseconds
+                    let s = try engine.suggest(left: left, roman: prefix, deep: false)
+                    let dtUs = Int((DispatchTime.now().uptimeNanoseconds - t0) / 1000)
+                    timesUs.append(dtUs)
+
+                    let wordsStr = "[\(s.words.joined(separator: ", "))]"
+                    let joinsStr = "[\(s.joins.map { $0 ? "true" : "false" }.joined(separator: ", "))]"
+                    actualLines.append("\(left)\t\(prefix)\t\(wordsStr)\t\(joinsStr)")
+
+                    if j == roman.count {
+                        let literal = engine.keepsLatin(roman)
+                        if !literal && s.joins.first == true && left.hasSuffix(" ") {
+                            left.removeLast()
+                        }
+                        left += (literal ? roman : (s.words.first ?? roman)) + " "
+                    }
+                }
+            }
+        }
+
+        XCTAssertEqual(actualLines.count, 887)
+        var mismatches: [String] = []
+        for idx in 0..<min(actualLines.count, expectedLines.count) {
+            if actualLines[idx] != expectedLines[idx] {
+                mismatches.append("Line \(idx + 1):\n  expected: \(expectedLines[idx])\n  actual:   \(actualLines[idx])")
+                if mismatches.count >= 10 { break }
+            }
+        }
+        XCTAssertTrue(mismatches.isEmpty, "Found mismatches against Kotlin TlmEngine.kt:\n\(mismatches.joined(separator: "\n"))")
+
+        let sortedTimes = timesUs.sorted()
+        let meanUs = timesUs.reduce(0, +) / max(1, timesUs.count)
+        let p50Us = sortedTimes[sortedTimes.count / 2]
+        let p95Us = sortedTimes[sortedTimes.count * 95 / 100]
+        print("Swift Byakaran replay: sentences=47 n=\(timesUs.count) mean=\(meanUs)us p50=\(p50Us)us p95=\(p95Us)us")
+    }
+
+    func testInferenceActorCancellationAndConcurrency() async throws {
+        let actor = TlmInferenceActor()
+        let notes = try await actor.load(from: Self.assetsDirURL())
+        XCTAssertTrue(notes.isEmpty)
+
+        let gen1 = actor.beginKeystrokeGeneration()
+        let gen2 = actor.beginKeystrokeGeneration()
+
+        // gen1 is already stale because gen2 arrived
+        do {
+            _ = try await actor.suggest(left: "", roman: "prabidhiharu", generation: gen1)
+            XCTFail("Stale generation should throw TlmStaleError")
+        } catch is TlmStaleError {
+            // expected
+        }
+
+        let res = try await actor.suggest(left: "म ", roman: "ghar", generation: gen2)
+        XCTAssertEqual(res?.words.first, "घर")
+    }
+
+    func testRomanComposerBackspaceAndLiteralFirstStrip() {
+        let proxy = MockTextDocumentProxy()
+        let composer = RomanComposer()
+
+        composer.typeRomanLetter("n", into: proxy)
+        composer.typeRomanLetter("a", into: proxy)
+        composer.typeRomanLetter("m", into: proxy)
+        composer.applySuggestion(
+            TlmSuggestion(words: ["नम", "नाम"], joins: [false, false]),
+            keepsLatin: false,
+            forBuffer: "nam",
+            in: proxy
+        )
+        XCTAssertEqual(proxy.text, "नम")
+        XCTAssertEqual(composer.chips.first?.text, "nam")
+        XCTAssertEqual(composer.chips.first?.isLiteral, true)
+        XCTAssertEqual(composer.chips[1].text, "नम")
+        XCTAssertEqual(composer.chips[1].isPrimaryPick, true)
+
+        // Backspace edits one Roman letter cleanly without leaving stale Devanagari behind
+        XCTAssertTrue(composer.handleBackspace(in: proxy))
+        XCTAssertEqual(composer.romanBuffer, "na")
+        XCTAssertEqual(proxy.text, "na")
+
+        composer.applySuggestion(
+            TlmSuggestion(words: ["न", "ना"], joins: [false, false]),
+            keepsLatin: false,
+            forBuffer: "na",
+            in: proxy
+        )
+        XCTAssertEqual(proxy.text, "न")
+
+        // Space commits once without double-committing
+        composer.commitPrimary(trailing: " ", in: proxy)
+        XCTAssertEqual(proxy.text, "न ")
+        XCTAssertFalse(composer.isComposing)
+
+        // Padayog join deletes exactly one space before joining
+        composer.typeRomanLetter("k", into: proxy)
+        composer.typeRomanLetter("o", into: proxy)
+        composer.applySuggestion(
+            TlmSuggestion(words: ["को"], joins: [true]),
+            keepsLatin: false,
+            forBuffer: "ko",
+            in: proxy
+        )
+        composer.commitPrimary(trailing: " ", in: proxy)
+        XCTAssertEqual(proxy.text, "नको ")
+    }
+}
