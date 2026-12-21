@@ -216,9 +216,10 @@ private fun TopBar(
     modifier: Modifier = Modifier,
 ) {
     val tokens = LocalKeyboardTokens.current
+    val hasUndo = state.undo != null && !state.isSecure
     val hasSuggestions = state.suggestionsVisible && (state.candidates.isNotEmpty() || state.romanBuffer.isNotEmpty())
-    val showStrip = hasSuggestions || state.isSecure
-    var expanded by remember(state.romanBuffer, state.panel) { mutableStateOf(false) }
+    val showStrip = hasSuggestions || hasUndo || state.isSecure
+    var expanded by remember(state.romanBuffer, state.panel, state.undo) { mutableStateOf(false) }
     val toolsShown = state.toolbarVisible && (expanded || !showStrip)
     Row(
         modifier = modifier.background(tokens.suggestionBackground).padding(horizontal = tokens.sidePadding),

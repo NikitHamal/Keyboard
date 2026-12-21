@@ -75,6 +75,35 @@ data class WriteToolsState(
     val selection: Boolean = false,
 )
 
+/** What kind of destructive edit can be reverted by the one-tap Undo chip. */
+enum class UndoKind {
+    /** Words removed by swiping left on Backspace. */
+    SWIPE_DELETE,
+
+    /** Text replaced by a writing tool (Fix, Formal, or Summary). */
+    WRITE_REPLACE,
+}
+
+/**
+ * In-memory snapshot for one-tap Undo in the suggestion strip.
+ *
+ * Never persisted to disk and never captured in sensitive fields.
+ */
+@Immutable
+data class UndoSnapshot(
+    val kind: UndoKind,
+    /** Text to restore: deleted substring for [UndoKind.SWIPE_DELETE], or original tool target for [UndoKind.WRITE_REPLACE]. */
+    val originalText: String,
+    /** Absolute start offset in the document where a writing-tool replacement was written. */
+    val startOffset: Int = 0,
+    /** Replacement text written by a writing tool, used to verify the field before reverting. */
+    val replacementText: String = "",
+    /** Length of the replacement text written into the field. */
+    val replacementLength: Int = replacementText.length,
+    /** True when the original writing-tool target was a selection rather than the whole field. */
+    val selection: Boolean = false,
+)
+
 /**
  * Everything the keyboard UI renders from.
  *
@@ -137,6 +166,7 @@ data class ImeUiState(
     val emojiCategory: EmojiCategory = EmojiCategory.SMILEYS,
 
     val write: WriteToolsState = WriteToolsState(),
+    val undo: UndoSnapshot? = null,
 
     /** Full settings snapshot, forwarded so the keyboard window can theme itself. */
     val theme: SettingsSnapshot = SettingsSnapshot.Default,
@@ -240,4 +270,7 @@ interface KeyboardActionSink : ImeKeySink {
 
     /** Replaces the text the tool read with its result. */
     fun onWriteApply() = Unit
+
+    /** Reverts the last swipe-delete or writing-tool replacement. */
+    fun onUndoRequested() = Unit
 }
