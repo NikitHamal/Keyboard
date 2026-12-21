@@ -41,7 +41,7 @@ object Keys {
     private val NUK = listOf("क़" to "क", "ख़" to "ख", "ग़" to "ग", "ज़" to "ज", "ड़" to "ड", "ढ़" to "ढ", "फ़" to "फ")
     private val RCL = listOf("kshy" to "C", "ksh" to "C", "chh" to "C", "ch" to "C", "gny" to "J", "gy" to "J", "jny" to "J", "jn" to "J", "sh" to "s", "kh" to "K",
         "gh" to "G", "th" to "T", "dh" to "D", "ph" to "P", "bh" to "B", "jh" to "Z", "ee" to "i", "ii" to "i", "oo" to "u", "uu" to "u", "ks" to "C")
-    private val RSG = mapOf('x' to 'C', 'f' to 'P', 'w' to 'b', 'v' to 'b', 'z' to 'j', 'q' to 'k', 'c' to 'C')
+    private val RSG = mapOf('x' to 'C', 'f' to 'P', 'w' to 'b', 'v' to 'b', 'z' to 'j', 'q' to 'k', 'c' to 'C', '6' to 'C')
     private fun nfc(s: String): String =
         if (java.text.Normalizer.isNormalized(s, java.text.Normalizer.Form.NFC)) s else java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFC)
 
@@ -84,7 +84,9 @@ object Keys {
     }
 
     fun rkey(r: String): String {
-        var s = r.lowercase().filter { it in 'a'..'z' }
+        val rl = r.lowercase()
+        val hasLetter = rl.any { it in 'a'..'z' }
+        var s = rl.filter { it in 'a'..'z' || (hasLetter && it == '6') }
         for ((a, b) in RCL) s = s.replace(a, b)
         s = s.map { RSG[it] ?: it }.joinToString("")
         return finish(s)
@@ -203,10 +205,13 @@ private val NORM_CONS_RE = Regex("([^aeiou])\\1{3,}")
 private val ALT_YE_RE = Regex("^ye(?=[a-z]{2})")
 private val ALT_TE_RE = Regex("^te(?=[sht])")
 private val ALT_IRAKHE_RE = Regex("irakhe")
-private val WORD_RE = Regex("^[A-Za-z][A-Za-z0-9_']*$")
+private val ALT_EY_RE = Regex("([bcdfghjklmnpqrstvwxz])ey(?=$|[bcdfghjklmnpqrstvwxz])")
+private val ALT_SIX_RE = Regex("6(?=[aeiou])")
+private val NEPALI_6_RE = Regex("^[A-Za-z]*6[aeiouAEIOU][A-Za-z']*$")
+private val WORD_RE = Regex("^(?:6(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_']*$")
 private val NUM_RE = Regex("^\\d+(?:[.,]\\d+)*$")
 private val TOKEN_RE = Regex(
-    """[Hh][Tt][Tt][Pp][Ss]?://\S+|[Ww][Ww][Ww]\.\S+|[\p{L}\p{M}\p{N}_.+-]+@[\p{L}\p{M}\p{N}_-]+\.[\p{L}\p{M}\p{N}_.-]+|[#@][\p{L}\p{M}\p{N}_]+|[A-Za-z][A-Za-z0-9_]*(?:'+[A-Za-z0-9_]+)*|\d+(?:[.,]\d+)*|\s+|[\s\S]""",
+    """[Hh][Tt][Tt][Pp][Ss]?://\S+|[Ww][Ww][Ww]\.\S+|[\p{L}\p{M}\p{N}_.+-]+@[\p{L}\p{M}\p{N}_-]+\.[\p{L}\p{M}\p{N}_.-]+|[#@][\p{L}\p{M}\p{N}_]+|(?:6(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_]*(?:'+[A-Za-z0-9_]+)*|\d+(?:[.,]\d+)*|\s+|[\s\S]""",
 )
 private val LEFT_TOKEN_RE = Regex("\\s+|[।?!,;:]|[^\\s।?!,;:]+")
 
@@ -222,10 +227,15 @@ private fun isDevl(c: Char) = c in '\u0900'..'\u0963' || c in '\u0971'..'\u097F'
 /** s14 informal typing: collapse elongation (paraaaa -> paraa). */
 fun normRoman(w: String): String = NORM_CONS_RE.replace(NORM_VOWEL_RE.replace(w, "$1$1"), "$1")
 
-/** s14 chat conventions (ye->ya, te->tya, v->bh) so the model can score words typed the way people text. */
+/** s14 chat conventions (ye->ya, te->tya, v->bh, -ey->-e, eo->yo, 6->chh) so the model can score words typed the way people text. */
 fun altRoman(w: String): String {
-    if (w.length < 4) return w
-    return ALT_IRAKHE_RE.replace(ALT_TE_RE.replace(ALT_YE_RE.replace(w, "ya"), "tya").replace("v", "bh"), "irahe")
+    var a = w
+    if ('6' in a && a.any { it in 'a'..'z' }) a = ALT_SIX_RE.replace(a, "chh")
+    if (a.length >= 4) {
+        a = ALT_IRAKHE_RE.replace(ALT_TE_RE.replace(ALT_YE_RE.replace(a, "ya"), "tya").replace("v", "bh"), "irahe").replace("eo", "yo")
+    }
+    if (a.length >= 3) a = ALT_EY_RE.replace(a, "$1e")
+    return a
 }
 
 private const val FSM_CONS = "कखगघङचछजझञटठडढणतथदधनपफबभमयरलवशषसहळ"
@@ -532,7 +542,8 @@ class HybridEngine(
 
     private fun isWord(t: String): Boolean {
         if (!WORD_RE.matches(t)) return false
-        if (t.any { it.isDigit() } || t.lowercase().trimEnd('\'') in keep || (t.length >= 2 && t == t.uppercase())) return false
+        if (t.any { it.isDigit() } && (!NEPALI_6_RE.matches(t) || t.equals("6am", ignoreCase = true))) return false
+        if (t.lowercase().trimEnd('\'') in keep || (t.length >= 2 && t == t.uppercase())) return false
         return true
     }
 
