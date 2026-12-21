@@ -141,9 +141,13 @@ fun SuggestionStrip(
                         .background(tokens.divider),
                 )
             }
+            val isPrimary = index == primaryIndex && (
+                candidate.kind != CandidateKind.LITERAL ||
+                    (state.romanBuffer.isNotEmpty() && candidate.text == state.romanBuffer)
+                )
             CandidateChip(
                 candidate = candidate,
-                primary = index == primaryIndex && candidate.kind != CandidateKind.LITERAL,
+                primary = isPrimary,
                 tokens = tokens,
                 onClick = { sink.onCandidateSelected(candidate) },
             )

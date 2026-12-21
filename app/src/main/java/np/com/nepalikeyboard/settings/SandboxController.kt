@@ -98,6 +98,7 @@ class SandboxController(
 
     private var snapshot: SettingsSnapshot = runtime.settings.current
     private var mode = KeyboardMode.ROMAN
+    private var activeNepaliMode = KeyboardMode.ROMAN
     private var shift = ShiftState.AUTO
     private var panel = ImePanel.NONE
     private var showingSymbols = false
@@ -122,17 +123,14 @@ class SandboxController(
             np.com.nepalikeyboard.data.LayoutPreference.NATIVE -> KeyboardMode.NATIVE
             np.com.nepalikeyboard.data.LayoutPreference.ENGLISH -> KeyboardMode.ENGLISH
         }
+        activeNepaliMode = if (mode == KeyboardMode.NATIVE) KeyboardMode.NATIVE else KeyboardMode.ROMAN
         scope.launch {
             runtime.settings.snapshotState.collect { settings ->
                 val transliterationChanged = settings.autoTransliterate != snapshot.autoTransliterate
                 snapshot = settings
                 oneHanded = settings.oneHanded
                 if (transliterationChanged && roman.isNotEmpty()) {
-                    preview = if (settings.autoTransliterate) {
-                        PhoneticEngine.transliterate(roman, settings.devanagariNumerals)
-                    } else {
-                        roman.toString()
-                    }
+                    preview = roman.toString()
                     refreshCandidates()
                 }
                 publish(layout = layoutForCurrentState())
@@ -265,17 +263,13 @@ class SandboxController(
     private fun typeCharacter(text: String) {
         if (text.isEmpty()) return
         if (mode != KeyboardMode.ROMAN || !isRomanKey(text)) {
-            if (roman.isNotEmpty()) commitRoman(corrected = null)
+            if (roman.isNotEmpty()) commitRoman(corrected = null, transliterate = false)
             insert(text)
             afterInsert(text)
             return
         }
         roman.append(text)
-        preview = if (snapshot.autoTransliterate) {
-            PhoneticEngine.transliterate(roman, snapshot.devanagariNumerals)
-        } else {
-            roman.toString()
-        }
+        preview = roman.toString()
         if (shift == ShiftState.AUTO || shift == ShiftState.ON) shift = ShiftState.OFF
         publish()
         refreshCandidates()
@@ -285,11 +279,11 @@ class SandboxController(
         val text = key.output
         val hadWord = roman.isNotEmpty()
         val prevRoman = if (hadWord) roman.toString() else ""
-        val isLatin = hadWord && runtime.tlm?.keepsLatin(prevRoman) == true
-        if (hadWord) commitRoman(corrected = if (isLatin) prevRoman else null)
+        if (hadWord) commitRoman(corrected = null, transliterate = false)
         val out = if (key.kind == KeyKind.PERIOD && mode != KeyboardMode.ENGLISH) {
-            val prevChar = if (hadWord) null else buffer.substring(0, caret).lastOrNull()
-            val afterAscii = isLatin || (prevChar != null && (prevChar in '0'..'9' || prevChar in 'a'..'z' || prevChar in 'A'..'Z'))
+            val prevChar = if (hadWord) prevRoman.lastOrNull() else buffer.substring(0, caret).lastOrNull()
+            val afterAscii = prevChar != null &&
+                (prevChar in '0'..'9' || prevChar in 'a'..'z' || prevChar in 'A'..'Z')
             if (afterAscii) "." else "\u0964"
         } else {
             text
@@ -300,7 +294,7 @@ class SandboxController(
 
     private fun handleSpace() {
         if (roman.isNotEmpty()) {
-            commitRoman(corrected = null)
+            commitRoman(corrected = null, transliterate = true)
             insert(" ")
             afterInsert(" ")
             return
@@ -310,7 +304,7 @@ class SandboxController(
     }
 
     private fun handleEnter() {
-        if (roman.isNotEmpty()) commitRoman(corrected = null)
+        if (roman.isNotEmpty()) commitRoman(corrected = null, transliterate = false)
         insert("\n")
         afterInsert("\n")
     }
@@ -326,7 +320,7 @@ class SandboxController(
             } else {
                 roman.setLength(last)
             }
-            preview = if (roman.isEmpty()) "" else PhoneticEngine.transliterate(roman, snapshot.devanagariNumerals)
+            preview = roman.toString()
             publish()
             refreshCandidates()
             return
@@ -341,10 +335,19 @@ class SandboxController(
         publish()
     }
 
-    private fun commitRoman(corrected: String?) {
+    private fun commitRoman(corrected: String?, transliterate: Boolean = false) {
         if (roman.isEmpty()) return
-        val best = if (corrected == null && snapshot.autoTransliterate) sandboxTlm() else null
-        val payload = corrected ?: best?.text ?: preview
+        val raw = roman.toString()
+        val keepLatin = runtime.tlm?.keepsLatin(raw) == true || runtime.learning.keepsLatin(raw)
+        val shouldTransliterate = corrected == null && transliterate && snapshot.autoTransliterate && !keepLatin
+        val best = if (shouldTransliterate) sandboxTlm() else null
+        val payload = when {
+            corrected != null -> corrected
+            shouldTransliterate -> best?.text
+                ?: runtime.lexicon?.entryForRoman(raw.lowercase())?.word
+                ?: PhoneticEngine.transliterate(raw, snapshot.devanagariNumerals).ifEmpty { raw }
+            else -> raw
+        }
         if ((best?.joinPrev == true || joinNext) && snapshot.joinPadayog) trimSpaceBeforeCaret()
         joinNext = false
         insert(payload)
@@ -363,7 +366,7 @@ class SandboxController(
         val tlm = runtime.tlm ?: return null
         val r = roman.toString()
         for (c in r) if (!(c in 'a'..'z' || c in 'A'..'Z' || c == '\'')) return null
-        if (tlm.keepsLatin(r)) return Candidate(text = r, kind = CandidateKind.LITERAL)
+        if (tlm.keepsLatin(r) || runtime.learning.keepsLatin(r)) return Candidate(text = r, kind = CandidateKind.LITERAL)
         return try {
             val s = tlm.suggest(leftText(), r, 1, true, false)
             val w = s.words.firstOrNull() ?: return null
@@ -403,15 +406,14 @@ class SandboxController(
 
     private fun cycleMode() {
         setMode(
-            when (mode) {
-                KeyboardMode.ROMAN -> KeyboardMode.NATIVE
-                KeyboardMode.NATIVE -> KeyboardMode.ENGLISH
-                KeyboardMode.ENGLISH -> KeyboardMode.ROMAN
-            },
+            if (mode == KeyboardMode.ENGLISH) activeNepaliMode else KeyboardMode.ENGLISH,
         )
     }
 
     private fun setMode(next: KeyboardMode) {
+        if (next == KeyboardMode.ROMAN || next == KeyboardMode.NATIVE) {
+            activeNepaliMode = next
+        }
         if (next == mode) {
             panel = ImePanel.NONE
             publish()
