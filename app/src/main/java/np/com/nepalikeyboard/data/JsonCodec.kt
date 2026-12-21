@@ -43,6 +43,7 @@ internal data class LearningPayloadDto(
     val version: Int = 1,
     val words: List<PersonalWordDto> = emptyList(),
     val bigrams: List<BigramDto> = emptyList(),
+    val latinWords: List<String> = emptyList(),
 )
 
 // ---------------------------------------------------------------------------
