@@ -16,6 +16,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -54,9 +55,9 @@ private enum class Tab(val label: Int, val icon: ImageVector) {
 }
 
 private enum class Detail(val label: Int) {
-    PRACTICE(R.string.sandbox_title), LAYOUT(R.string.nav_layout), TYPING(R.string.nav_typing),
-    FEEDBACK(R.string.nav_feedback), PRIVACY(R.string.nav_privacy), ABOUT(R.string.nav_about),
-    DIAGNOSTICS(R.string.nav_diagnostics),
+    PRACTICE(R.string.sandbox_title), GUIDE(R.string.nav_guide), LAYOUT(R.string.nav_layout),
+    TYPING(R.string.nav_typing), FEEDBACK(R.string.nav_feedback), PRIVACY(R.string.nav_privacy),
+    ABOUT(R.string.nav_about), DIAGNOSTICS(R.string.nav_diagnostics),
 }
 
 class SettingsActivity : ComponentActivity() {
@@ -132,6 +133,7 @@ private fun SettingsShell(snapshot: SettingsSnapshot) {
                                 }
                             } else when (page) {
                                 Detail.PRACTICE -> TypingScreen()
+                                Detail.GUIDE -> PhoneticGuideScreen()
                                 Detail.LAYOUT -> LayoutScreen(snapshot, writer)
                                 Detail.TYPING -> TypingPreferences(snapshot, writer)
                                 Detail.FEEDBACK -> FeedbackScreen(snapshot, writer)
@@ -159,6 +161,7 @@ private fun SettingsShell(snapshot: SettingsSnapshot) {
 private fun SettingsIndex(open: (Detail) -> Unit) {
     SettingsList {
         SettingsSection(stringResource(R.string.keyboard_group)) {
+            DestinationRow(Icons.AutoMirrored.Rounded.MenuBook, stringResource(R.string.nav_guide), stringResource(R.string.guide_summary)) { open(Detail.GUIDE) }
             DestinationRow(Icons.Rounded.Keyboard, stringResource(R.string.nav_layout), stringResource(R.string.layout_summary)) { open(Detail.LAYOUT) }
             DestinationRow(Icons.Rounded.Tune, stringResource(R.string.nav_typing), stringResource(R.string.typing_summary)) { open(Detail.TYPING) }
             DestinationRow(Icons.Rounded.Vibration, stringResource(R.string.nav_feedback), stringResource(R.string.feedback_summary)) { open(Detail.FEEDBACK) }
@@ -197,6 +200,9 @@ private fun HomeScreen(snapshot: SettingsSnapshot, writer: SettingsWriter, open:
                 }
                 Text(stringResource(R.string.home_hint), Modifier.padding(top = 6.dp), color = colors.onPrimaryContainer,
                     style = MaterialTheme.typography.bodyLarge)
+                Text(stringResource(R.string.onboarding_done_body), Modifier.padding(top = 6.dp),
+                    color = colors.onPrimaryContainer.copy(alpha = 0.86f),
+                    style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(16.dp))
                 TextField(
                     value = sample, onValueChange = { sample = it }, modifier = Modifier.fillMaxWidth(),
@@ -228,6 +234,7 @@ private fun HomeScreen(snapshot: SettingsSnapshot, writer: SettingsWriter, open:
         Spacer(Modifier.height(14.dp))
         ConnectedGroup {
             DestinationRow(Icons.Rounded.Keyboard, stringResource(R.string.sandbox_title), stringResource(R.string.practice_summary)) { open(Detail.PRACTICE) }
+            DestinationRow(Icons.AutoMirrored.Rounded.MenuBook, stringResource(R.string.nav_guide), stringResource(R.string.guide_summary)) { open(Detail.GUIDE) }
             DestinationRow(Icons.Rounded.Translate, stringResource(R.string.nav_layout), stringResource(preferenceLabel(snapshot.defaultLayout))) { open(Detail.LAYOUT) }
             DestinationRow(Icons.Rounded.Lock, stringResource(R.string.home_privacy), stringResource(R.string.home_privacy_detail)) { open(Detail.PRIVACY) }
         }
