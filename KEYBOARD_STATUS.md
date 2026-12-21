@@ -131,3 +131,11 @@ The keyboard now ships 3,999 precomputed Roman prefix rankings from its own dict
 `tools/sync_tlm.sh` now selects `docs/model/v6_pro` and the shared context and dictionary files. An isolated sync from `TransliterationLM` at `a0e2ed32` reproduced all seven model assets byte for byte. The Kotlin tokenizer preserves quoted words, mixed-case links and Unicode identifiers. Only one ordinary space allows a Padayog join.
 
 The JVM replay used 47 upstream Byakaran sentences and 887 incremental suggestion requests. The table covered 863 requests. Against `825d881`, the median of three runs per version gave mean latency of 13.97 → 1.25 ms and p95 of 39.87 → 1.15 ms. A separate 291-distinct-prefix run averaged 34.08 → 10.94 ms on the initial pass. Both comparisons matched every ordered suggestion and join flag. These are host JVM engine timings. Device latency and the release build still need Android verification.
+
+## Engine Upgrade (v8 Compact)
+
+- Upgraded the single bundled on-device character transducer from `v6_pro` (6 enc / 2 dec, 5.9 MB) to `v8_compact` (5 enc / 3 dec, 6.1 MB `s2s.tlmw`) from `NikitHamal/transliterationlm` @ `6f2abf20`, keeping `ctx.tlmw` (3.7 MB) and single-pass native C++ NEON inference without multi-model ensemble overhead.
+- Synced `tools/pack_tlm.py`, `tools/sync_tlm.sh`, `config.json` (calibrated `v8_compact` hybrid parameters and 52 suffixes while preserving Keyboard's `keep_tiers` and merged `keep` list), and `direct_ne.tsv` (upstream PR #46 lock cleanup plus Keyboard's slang and Layer-1 informal entries).
+- Synced `TlmEngine.kt` with upstream `model/hybrid.py` / `docs/tlm.js`: added `ctx_temp`, `ctx_min_lp`, and `join_hon` config support, and fixed `ctxPass()` OOV floor to use `min` (not `max`) of known candidate log-probs.
+- Regenerated `app/src/main/assets/tlm/prefixes.bin` (1,618,601 bytes) for `v8_compact` and verified with `LexiconCheckKt`, `RuntimeCheckKt`, `HarnessKt`, `tools/pack_tlm.py --check`, `tools/verify_transliteration.py --coverage`, and Gradle unit/release/native builds.
+

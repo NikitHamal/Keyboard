@@ -31,41 +31,64 @@ def load(path):
 
 
 def deq(init, base):
-    """Dequantize `<base>_quantized` with `<base>_scale/_zero_point` (DequantizeLinear, per tensor)."""
-    q = init[base + "_quantized"].astype(np.float32)
-    zp = init[base + "_zero_point"].astype(np.float32)
-    return (q - zp) * init[base + "_scale"].astype(np.float32)
+    """Dequantize `<base>_quantized` with `<base>_scale/_zero_point`, or return fp32 `<base>` directly."""
+    if base + "_quantized" in init:
+        q = init[base + "_quantized"].astype(np.float32)
+        zp = init[base + "_zero_point"].astype(np.float32)
+        return (q - zp) * init[base + "_scale"].astype(np.float32)
+    return init[base].astype(np.float32)
+
+
+def _find_downstream_bias(start_tensor, cons, init):
+    frontier = [start_tensor]
+    for _ in range(6):
+        nxt = []
+        for t in frontier:
+            for c in cons[t]:
+                if c.op_type == "Add" and any(i in init and i.endswith(("bias", "out_bias")) for i in c.input):
+                    return [i for i in c.input if i in init][0]
+                elif c.op_type in ("Cast", "Mul"):
+                    nxt.append(c.output[0])
+        frontier = nxt
+    return None
 
 
 def linear_weights(m, init):
-    """MatMulInteger weight -> (bias name, int8 [out,in], scale)."""
+    """MatMulInteger or FP32 MatMul linear weight -> (bias name, int8 [out,in], scale)."""
     cons = defaultdict(list)
+    prod = {}
     for n in m.graph.node:
         for i in n.input:
             cons[i].append(n)
+        for o in n.output:
+            prod[o] = n
     out = {}
     for n in m.graph.node:
-        if n.op_type != "MatMulInteger":
-            continue
-        wname = n.input[1]
-        base = wname[: -len("_quantized")]
-        assert int(init[base + "_zero_point"]) == 0, "expected symmetric int8 weights"
-        W = init[wname].astype(np.int8)
-        scale = float(init[base + "_scale"])
-        frontier, bias = [n.output[0]], None
-        for _ in range(6):
-            nxt = []
-            for t in frontier:
-                for c in cons[t]:
-                    if c.op_type == "Add" and any(i in init and i.endswith(("bias", "out_bias")) for i in c.input):
-                        bias = [i for i in c.input if i in init][0]
-                    elif c.op_type in ("Cast", "Mul"):
-                        nxt.append(c.output[0])
-            if bias:
-                break
-            frontier = nxt
-        assert bias, f"no bias found for {wname}"
-        out[bias] = (np.ascontiguousarray(W.T), scale)
+        if n.op_type == "MatMulInteger":
+            wname = n.input[1]
+            base = wname[: -len("_quantized")]
+            assert int(init[base + "_zero_point"]) == 0, "expected symmetric int8 weights"
+            W = init[wname].astype(np.int8)
+            scale = float(init[base + "_scale"])
+            bias = _find_downstream_bias(n.output[0], cons, init)
+            assert bias, f"no bias found for {wname}"
+            out[bias] = (np.ascontiguousarray(W.T), scale)
+        elif n.op_type == "MatMul":
+            wname = n.input[1]
+            W_f32 = None
+            if wname in init and init[wname].ndim == 2:
+                W_f32 = init[wname].astype(np.float32)
+            elif wname in prod and prod[wname].op_type == "Transpose" and prod[wname].input[0] in init:
+                W_f32 = init[prod[wname].input[0]].astype(np.float32).T
+            if W_f32 is None:
+                continue
+            bias = _find_downstream_bias(n.output[0], cons, init)
+            if bias is None:
+                continue
+            max_abs = float(np.max(np.abs(W_f32)))
+            scale = max_abs / 127.0 if max_abs > 0.0 else 1.0
+            W = np.clip(np.round(W_f32 / scale), -127, 127).astype(np.int8)
+            out[bias] = (np.ascontiguousarray(W.T), scale)
     return out
 
 
@@ -243,29 +266,48 @@ if __name__ == "__main__":
     import os
     os.makedirs(out_dir, exist_ok=True)
     n1 = pack_seq2seq(f"{src_dir}/encoder.int8.onnx", f"{src_dir}/decoder.int8.onnx", f"{out_dir}/s2s.tlmw")
-    n2 = pack_ctx(f"{src_dir}/ctx.int8.onnx", f"{out_dir}/ctx.tlmw")
+    ctx_onnx = f"{src_dir}/ctx.int8.onnx"
+    if not os.path.exists(ctx_onnx):
+        ctx_onnx = os.path.join(src_dir, "..", "ctx.int8.onnx")
+    n2 = pack_ctx(ctx_onnx, f"{out_dir}/ctx.tlmw") if os.path.exists(ctx_onnx) else 0
     print("s2s.tlmw", n1, "ctx.tlmw", n2)
     if "--check" in sys.argv:
         import json
         import onnxruntime as ort
         cfg = json.load(open(f"{src_dir}/config.json")); vocab = json.load(open(f"{src_dir}/vocab.json"))
         c = cfg["cfg"]; d, h, ne, nd = c["d"], c["h"], c["enc"], c["dec"]
-        T = load_tlmw(f"{out_dir}/s2s.tlmw"); C = load_tlmw(f"{out_dir}/ctx.tlmw")
+        T = load_tlmw(f"{out_dir}/s2s.tlmw")
         se = ort.InferenceSession(f"{src_dir}/encoder.int8.onnx"); sd = ort.InferenceSession(f"{src_dir}/decoder.int8.onnx")
+        dec_ins = {i.name for i in sd.get_inputs()}
+        has_kv = "past_k_0" in dec_ins
         s2i = {ch: i for i, ch in enumerate(vocab["src"])}; t2i = {ch: i for i, ch in enumerate(vocab["tgt"])}
         worst, agree, tot = 0, 0, 0
         for w, t in [("namaste", "नमस्ते"), ("dhanyabad", "धन्यवाद"), ("kasto", "कस्तो"), ("chha", "छ"), ("ramro", "राम्रो"), ("xaina", "छैन")]:
             src = [s2i["<ne>"]] + [s2i[ch] for ch in w]
             tgt = [1] + [t2i[ch] for ch in t]
-            mem = se.run(None, {"src": np.array([src], dtype=np.int64)})[0]
-            ref = sd.run(None, {"mem": mem, "src": np.array([src], dtype=np.int64), "tgt": np.array([tgt], dtype=np.int64)})[0][0]
+            src_arr = np.array([src], dtype=np.int64)
+            tgt_arr = np.array([tgt], dtype=np.int64)
+            enc_outs = se.run(None, {"src": src_arr})
+            if has_kv:
+                dk = d // h
+                feeds = {"src": src_arr, "tgt": tgt_arr}
+                for i in range(nd):
+                    feeds[f"past_k_{i}"] = np.zeros((1, h, 0, dk), dtype=np.float32)
+                    feeds[f"past_v_{i}"] = np.zeros((1, h, 0, dk), dtype=np.float32)
+                    feeds[f"ca_k_{i}"] = enc_outs[1 + 2 * i]
+                    feeds[f"ca_v_{i}"] = enc_outs[1 + 2 * i + 1]
+                ref = sd.run(None, feeds)[0][0]
+            else:
+                ref = sd.run(None, {"mem": enc_outs[0], "src": src_arr, "tgt": tgt_arr})[0][0]
             mine = ref_decode(T, tgt, ref_encode(T, src, d, h, ne), src, d, h, nd)
             worst = max(worst, np.abs(ref - mine).max()); agree += int((ref.argmax(-1) == mine.argmax(-1)).sum()); tot += len(tgt)
         print("s2s max |dlogp| vs ORT:", round(float(worst), 3), "argmax agreement", agree, "/", tot)
-        so = ort.InferenceSession(f"{src_dir}/ctx.int8.onnx")
-        rng = np.random.default_rng(0); wc = 0; ag = 0
-        for _ in range(20):
-            win = rng.integers(3, 3000, 11); win[5] = 2; cand = rng.integers(3, 3000, 5)
-            a = so.run(None, {"ctx": win[None].astype(np.int64), "cand": cand[None].astype(np.int64)})[0][0]
-            b = ref_ctx(C, win, cand); wc = max(wc, np.abs(a - b).max()); ag += int(a.argmax() == b.argmax())
-        print("ctx max |dlogit| vs ORT:", round(float(wc), 3), "argmax agree", ag, "/20")
+        if os.path.exists(ctx_onnx):
+            C = load_tlmw(f"{out_dir}/ctx.tlmw")
+            so = ort.InferenceSession(ctx_onnx)
+            rng = np.random.default_rng(0); wc = 0; ag = 0
+            for _ in range(20):
+                win = rng.integers(3, 3000, 11); win[5] = 2; cand = rng.integers(3, 3000, 5)
+                a = so.run(None, {"ctx": win[None].astype(np.int64), "cand": cand[None].astype(np.int64)})[0][0]
+                b = ref_ctx(C, win, cand); wc = max(wc, np.abs(a - b).max()); ag += int(a.argmax() == b.argmax())
+            print("ctx max |dlogit| vs ORT:", round(float(wc), 3), "argmax agree", ag, "/20")

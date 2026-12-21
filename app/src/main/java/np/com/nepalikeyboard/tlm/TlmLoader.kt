@@ -12,7 +12,7 @@ import java.util.zip.CRC32
 /**
  * Builds the on-device TinyLM [HybridEngine] from `assets/tlm/`:
  *
- *  * `s2s.tlmw` - v6 Pro character transducer for `TlmNet.kt`
+ *  * `s2s.tlmw` - v8 Compact character transducer for `TlmNet.kt`
  *  * `ctx.tlmw` + `ctx_vocab.txt` - stage 2 sentence-context scorer (homophones, म/मा, पनि/पानी ...)
  *  * `lex_ne.tlx` - pre-compiled binary lexicon index (falls back to `lex_ne.tsv` if missing or invalid)
  *  * `direct_ne.tsv` - slang / direct table

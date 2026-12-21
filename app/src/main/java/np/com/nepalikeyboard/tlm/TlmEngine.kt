@@ -339,6 +339,7 @@ data class Params(
     val comp2Pen: Double = 2.5, val compPen: Double = 3.0, val nnPen: Double = 1.0, val nFull: Int = 16, val nNn: Int = 6, val nStem: Int = 4,
     val k: Int = 5, val snapMin: Int = 30, val beamThr: Double = -1.5,
     val ctxBeta: Double = 1.0, val ctxMargin: Double = 8.0, val ctxUnk: Double = 2.0,
+    val ctxTemp: Double = 1.0, val ctxMinLp: Double = Double.NaN, val joinHon: Boolean = true,
     val oov: Double = 0.0, val oovConf: Double = 0.0, val confLp: Double = -0.3, val fmin: Int = 0,
     val gateK: Double = 0.0, val gateD: Double = 1.0, val gateHm: Double = 1.0, val genMax: Int = 0, val genPen: Double = 0.0,
     val lmMu: Double = 0.3, val lmSkel: Double = 0.0, val lmMargin: Double = 4.0, val lmLam: Double = 0.85,
@@ -355,6 +356,9 @@ fun paramsFromConfig(h: org.json.JSONObject): Params {
         nnPen = h.optDouble("nn_pen", d.nnPen), nFull = h.optInt("n_full", d.nFull), nNn = h.optInt("n_nn", d.nNn), nStem = h.optInt("n_stem", d.nStem),
         k = h.optInt("K", d.k), snapMin = h.optInt("snap_min", d.snapMin), beamThr = h.optDouble("beam_thr", d.beamThr),
         ctxBeta = h.optDouble("ctx_beta", d.ctxBeta), ctxMargin = h.optDouble("ctx_margin", d.ctxMargin), ctxUnk = h.optDouble("ctx_unk", d.ctxUnk),
+        ctxTemp = h.optDouble("ctx_temp", d.ctxTemp),
+        ctxMinLp = if (h.has("ctx_min_lp") && !h.isNull("ctx_min_lp")) h.getDouble("ctx_min_lp") else d.ctxMinLp,
+        joinHon = h.optBoolean("join_hon", d.joinHon),
         oov = h.optDouble("oov", d.oov), oovConf = h.optDouble("oov_conf", d.oovConf), confLp = h.optDouble("conf_lp", d.confLp), fmin = h.optInt("fmin", d.fmin),
         gateK = h.optDouble("gate_k", d.gateK), gateD = h.optDouble("gate_d", d.gateD), gateHm = h.optDouble("gate_hm", d.gateHm),
         genMax = h.optInt("gen_max", d.genMax), genPen = h.optDouble("gen_pen", d.genPen),
@@ -609,7 +613,7 @@ class HybridEngine(
 
     /**
      * Ranked candidates (word, score, kind), best first, for ONE roman word.
-     * [deep] selects an ensemble if one is attached. The bundled v6 Pro model uses the same ranking in both modes.
+     * [deep] selects an ensemble if one is attached. The bundled v8 Compact model uses the same ranking in both modes.
      */
     @Synchronized
     fun rankWord(roman: String, topn: Int = 5, lang: String = "ne", sent: Boolean = false, deep: Boolean = true): TlmRanked {
@@ -777,7 +781,7 @@ class HybridEngine(
         val res = ArrayList<Seg>(); val where = HashMap<Int, Int>(); val head = HashMap<Int, Int>()
         for ((i, g) in segs.withIndex()) {
             val n = res.size
-            if (g.word && g.out in hon && n >= 2 && res[n - 1].out == " " && res[n - 2].out !in join &&
+            if (p.joinHon && g.word && g.out in hon && n >= 2 && res[n - 1].out == " " && res[n - 2].out !in join &&
                 (res[n - 2].out.endsWith("नु") || (g.out in par && PAR_TAIL_RE.containsMatchIn(res[n - 2].out)))
             ) {
                 res.removeAt(n - 1); val pv = res.last()
@@ -942,10 +946,20 @@ class HybridEngine(
             val win = IntArray(11) { idx -> val o = idx - 5; if (o == 0) 2 else { val q = pp + o; if (q in ids.indices && sid[q] == sid[pp]) ids[q] else 0 } }
             val cid = IntArray(cs.size) { V[cs[it].first + suffix] ?: 1 }
             val known = cid.indices.filter { cid[it] != 1 }; if (known.isEmpty()) continue
-            val lg = cx.score(win, cid); val mx = known.maxOf { lg[it].toDouble() }
-            val z = mx + ln(known.sumOf { exp(lg[it] - mx) })
-            val lp = DoubleArray(cs.size) { if (cid[it] != 1) lg[it] - z else Double.NaN }
-            val floor = lp.filter { !it.isNaN() }.max() - p.ctxUnk
+            val lg = cx.score(win, cid)
+            val temp = if (p.ctxTemp > 0.0) p.ctxTemp else 1.0
+            val slg = DoubleArray(cs.size) { lg[it].toDouble() / temp }
+            val mx = known.maxOf { slg[it] }
+            val z = mx + ln(known.sumOf { exp(slg[it] - mx) })
+            val lp = DoubleArray(cs.size) {
+                if (cid[it] != 1) {
+                    val v = slg[it] - z
+                    if (!p.ctxMinLp.isNaN()) max(v, p.ctxMinLp) else v
+                } else {
+                    Double.NaN
+                }
+            }
+            val floor = lp.filter { !it.isNaN() }.min() - p.ctxUnk
             val sc = DoubleArray(cs.size) { cs[it].second + p.ctxBeta * (if (lp[it].isNaN()) floor else lp[it]) }
             var bi = 0; for (j in 1 until cs.size) if (sc[j] > sc[bi]) bi = j
             val g = segs[i]

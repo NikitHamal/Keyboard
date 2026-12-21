@@ -264,7 +264,7 @@
     <string name="engine_model">TinyLM</string>
     <string name="engine_waiting">Loading…</string>
     <string name="engine_ensemble">Ensemble</string>
-    <string name="engine_pro">v6 Pro</string>
+    <string name="engine_pro">v8 Compact</string>
     <string name="engine_count">%1$d built in · %2$d learned</string>
     <string name="engine_speed">Suggestion latency</string>
     <string name="engine_no_keys">Type a few words, then refresh to see the timing.</string>
