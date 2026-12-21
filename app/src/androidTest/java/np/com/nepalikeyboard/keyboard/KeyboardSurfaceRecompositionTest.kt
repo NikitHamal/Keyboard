@@ -251,6 +251,7 @@ class KeyboardSurfaceRecompositionTest {
         // Long-press overlay updates do not recompose BoxWithConstraints, KeyGrid, or any KeyCap.
         composeRule.runOnIdle {
             interaction.longPressKey = keys[0]
+            interaction.longPressKeyIndex = 0
             interaction.longPressOptions = keys[0].longPress
             interaction.longPressSelected = 1
         }
