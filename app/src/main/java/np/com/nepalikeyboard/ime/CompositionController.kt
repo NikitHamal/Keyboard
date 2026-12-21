@@ -758,6 +758,27 @@ internal class CompositionController(
         return text.substring(start, end)
     }
 
+    /**
+     * Contiguous ASCII Latin word immediately ending at the caret (no trailing space or punctuation),
+     * or null when the caret is not right after a standalone Latin word.
+     */
+    fun trailingAsciiWordAtCaret(ic: InputConnection): String? {
+        val before = readTextBefore(ic, PREVIOUS_WORD_LOOKBACK) ?: return null
+        return trailingAsciiWord(before)
+    }
+
+    /** True when the character immediately after the caret is a word letter (caret is mid-word). */
+    fun hasWordCharAfterCaret(ic: InputConnection): Boolean {
+        val after = try {
+            ic.getTextAfterCursor(1, 0)?.toString()
+        } catch (_: RuntimeException) {
+            null
+        } ?: return false
+        if (after.isEmpty()) return false
+        val c = after[0]
+        return c in 'a'..'z' || c in 'A'..'Z' || Devanagari.isDevanagariBlock(c)
+    }
+
     /** Clears the roman buffer without touching the editor's composed text. */
     fun clearBuffer() {
         buffer.setLength(0)
@@ -765,7 +786,7 @@ internal class CompositionController(
         resetField()
     }
 
-    private companion object {
+    internal companion object {
         const val MIRROR_MAX = 320
         const val SELF_EDIT_WINDOW_MS = 400L
         const val INITIAL_BUFFER = 64
@@ -777,5 +798,35 @@ internal class CompositionController(
         const val PREVIOUS_WORD_LOOKBACK = 64
         const val EXTRACT_HINT_CHARS = 512
         const val TOOL_MAX_CHARS = 20_000
+
+        /**
+         * Extracts a standalone ASCII Latin word immediately ending at the end of [text], or null
+         * when [text] ends with whitespace/punctuation/non-ASCII or is attached to a token boundary
+         * such as an email (`@`), URL (`/` or `.`), identifier (`_`), or digit.
+         */
+        internal fun trailingAsciiWord(text: String): String? {
+            if (text.isEmpty()) return null
+            val last = text[text.length - 1]
+            if (last !in 'a'..'z' && last !in 'A'..'Z') return null
+            var start = text.length
+            while (start > 0) {
+                val c = text[start - 1]
+                when {
+                    c in 'a'..'z' || c in 'A'..'Z' -> start--
+                    c == '\'' && start >= 2 && (text[start - 2] in 'a'..'z' || text[start - 2] in 'A'..'Z') -> start--
+                    else -> break
+                }
+            }
+            if (start >= text.length || text.length - start > MAX_BUFFER) return null
+            if (start > 0) {
+                val boundary = text[start - 1]
+                if (boundary in '0'..'9' || boundary == '_' || boundary == '@' ||
+                    boundary == '/' || boundary == '.' || Devanagari.isDevanagariBlock(boundary)
+                ) {
+                    return null
+                }
+            }
+            return text.substring(start)
+        }
     }
 }
