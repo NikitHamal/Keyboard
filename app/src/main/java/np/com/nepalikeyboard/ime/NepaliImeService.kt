@@ -77,7 +77,12 @@ class NepaliImeService : InputMethodService(), ImeHost {
         super.onCreate()
         CrashLog.install(this)
         runtime = ImeRuntime.get(this)
-        keyboardController = KeyboardController(host = this, runtime = runtime, scope = serviceScope)
+        keyboardController = KeyboardController(
+            target = LiveEditorTarget(this),
+            runtime = runtime,
+            scope = serviceScope,
+            policy = ControllerPolicy.Live,
+        )
         KeyboardLog.d("ImeService created")
     }
 

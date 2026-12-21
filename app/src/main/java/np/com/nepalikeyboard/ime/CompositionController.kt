@@ -3,7 +3,6 @@ package np.com.nepalikeyboard.ime
 import android.os.SystemClock
 import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
-import np.com.nepalikeyboard.engine.PhoneticEngine
 import np.com.nepalikeyboard.engine.unicode.Devanagari
 import np.com.nepalikeyboard.engine.unicode.Graphemes
 
@@ -50,15 +49,12 @@ interface ImeHost {
  */
 internal class CompositionController(private val host: ImeHost) {
 
-    private val buffer = StringBuilder(INITIAL_BUFFER)
-    private val previewBuilder = StringBuilder(INITIAL_BUFFER * 2)
+    private val comp = CompositionBuffer()
     private val extractedRequest = ExtractedTextRequest().also {
         it.flags = 0
         it.hintMaxChars = EXTRACT_HINT_CHARS
         it.hintMaxLines = 1
     }
-
-    private var composingActive = false
 
     // -----------------------------------------------------------------------
     // Left-of-caret text mirror
@@ -113,7 +109,7 @@ internal class CompositionController(private val host: ImeHost) {
         } catch (_: RuntimeException) {
             null
         } ?: return false
-        val field = if (composingActive) fieldText else ""
+        val field = if (comp.composingActive) comp.fieldText else ""
         val stripped = if (field.isNotEmpty() && raw.endsWith(field)) raw.substring(0, raw.length - field.length) else raw
         leftMirror.setLength(0)
         leftMirror.append(stripped)
@@ -129,23 +125,12 @@ internal class CompositionController(private val host: ImeHost) {
         return if (len <= max) leftMirror.toString() else leftMirror.substring(len - max)
     }
 
-    /** True while the editor holds an active composing region of ours. */
-    val hasComposition: Boolean get() = composingActive
-
-    val romanLength: Int get() = buffer.length
-
-    val hasRomanInput: Boolean get() = buffer.length > 0
+    val hasRomanInput: Boolean get() = comp.hasRomanInput
 
     /** Immutable snapshot of the roman buffer for the UI and candidate worker. */
-    fun romanText(): String = buffer.toString()
+    fun romanText(): String = comp.romanText()
 
-    fun isDigitOnlyBuffer(): Boolean {
-        if (buffer.isEmpty()) return false
-        for (index in buffer.indices) {
-            if (buffer[index] !in '0'..'9') return false
-        }
-        return true
-    }
+    fun isDigitOnlyBuffer(): Boolean = comp.isDigitOnly()
 
     // -----------------------------------------------------------------------
     // Lifecycle
@@ -153,44 +138,18 @@ internal class CompositionController(private val host: ImeHost) {
 
     /** Drops any composition (editor switch, input view hidden, mode switch). */
     fun reset(ic: InputConnection?) {
-        if (composingActive) {
+        if (comp.composingActive) {
             try {
                 ic?.finishComposingText()
             } catch (_: RuntimeException) {
                 // The editor may already be gone; nothing to clean up.
             }
         }
-        composingActive = false
-        buffer.setLength(0)
-        resetField()
-        recentCommits.clear()
+        comp.clearAll()
         invalidateMirror()
     }
 
-    private fun resetField() {
-        fieldText = ""
-        bestRoman = ""
-        bestText = ""
-        sessionBest.clear()
-    }
-
-    /**
-     * Recent `(committedWord, romanBuffer)` pairs so backspacing a trailing space restores the word's composition.
-     */
-    private val recentCommits = ArrayDeque<Pair<String, String>>(16)
-
-    private fun recordCommit(word: String, roman: String) {
-        if (word.isEmpty() || roman.isEmpty()) return
-        if (recentCommits.size >= 16) recentCommits.removeFirst()
-        recentCommits.addLast(word to roman)
-    }
-
-    fun popRecentCommitIfMatches(trailingWord: String): String? {
-        val last = recentCommits.lastOrNull() ?: return null
-        if (last.first != trailingWord) return null
-        recentCommits.removeLast()
-        return last.second
-    }
+    fun popRecentCommitIfMatches(trailingWord: String): String? = comp.popRecentCommitIfMatches(trailingWord)
 
     fun reopenComposition(ic: InputConnection, word: String, roman: String): Boolean {
         if (word.isEmpty() || roman.isEmpty()) return false
@@ -204,25 +163,13 @@ internal class CompositionController(private val host: ImeHost) {
             }
             touched()
             mirrorDeleteLast(word.length)
-            buffer.setLength(0)
-            buffer.append(roman)
-            fieldText = word
-            bestRoman = roman
-            bestText = word
-            sessionBest[roman] = word
-            composingActive = true
+            comp.setReopened(word, roman)
             true
         } catch (_: RuntimeException) {
             invalidateMirror()
             false
         }
     }
-
-    /**
-     * Model spellings already shown for prefixes of the word being typed. Backspacing (or retyping) back to a prefix
-     * therefore shows the model's spelling on the very same frame instead of flashing the rule-based preview.
-     */
-    private val sessionBest = HashMap<String, String>()
 
     /**
      * Called from `onUpdateSelection`. When the framework reports that our
@@ -232,23 +179,16 @@ internal class CompositionController(private val host: ImeHost) {
      * what is already on screen.
      */
     fun reconcileSelection(composingStart: Int, composingEnd: Int, selectionStart: Int, selectionEnd: Int): Boolean {
-        if (!composingActive) return false
+        if (!comp.composingActive) return false
         val compositionGone = composingStart < 0 || composingEnd < 0
         if (compositionGone) {
-            composingActive = false
-            buffer.setLength(0)
-            resetField()
+            comp.clear()
             invalidateMirror()
             return true
         }
-        // Any selection outside the composing region means the caret was moved
-        // (or the text was edited) underneath us.
         val outside = selectionStart < composingStart || selectionEnd > composingEnd
         if (outside) {
-            composingActive = false
-            buffer.setLength(0)
-            resetField()
-            recentCommits.clear()
+            comp.clearAll()
             invalidateMirror()
             return true
         }
@@ -262,76 +202,46 @@ internal class CompositionController(private val host: ImeHost) {
     /** Appends a roman character and re-renders the preview. Returns the preview. */
     fun typeRoman(ic: InputConnection, text: String, devanagariDigits: Boolean): String? {
         if (text.isEmpty()) return null
-        if (buffer.length + text.length > MAX_BUFFER) {
+        if (comp.roman.length + text.length > MAX_BUFFER) {
             // Extremely long uncommitted word: flush instead of growing forever.
-            commitComposition(ic, buffer.toString())
+            commitComposition(ic, comp.romanText())
         }
-        buffer.append(text)
+        comp.roman.append(text)
         return render(ic, devanagariDigits)
     }
 
     /** Removes one roman code point. Returns the new preview, or null when empty. */
     fun backspaceRoman(ic: InputConnection, devanagariDigits: Boolean): String? {
-        if (buffer.isEmpty()) return null
-        val deleteCount = if (buffer.length >= 2 &&
-            Character.isLowSurrogate(buffer[buffer.length - 1]) &&
-            Character.isHighSurrogate(buffer[buffer.length - 2])
-        ) {
-            2
-        } else {
-            1
-        }
-        buffer.setLength(buffer.length - deleteCount)
-        if (buffer.isEmpty()) {
+        if (!comp.backspaceCodePoint()) return null
+        if (comp.roman.isEmpty()) {
             try {
                 ic.setComposingText("", 1)
                 ic.finishComposingText()
                 touched()
             } catch (_: RuntimeException) {
             }
-            composingActive = false
-            resetField()
+            comp.clear()
             return ""
         }
         return render(ic, devanagariDigits)
     }
 
     /** Transliteration of the current buffer without touching the editor. */
-    fun previewTransliteration(devanagariDigits: Boolean): String {
-        if (buffer.isEmpty()) return ""
-        previewBuilder.setLength(0)
-        PhoneticEngine.transliterateInto(buffer, previewBuilder, devanagariDigits)
-        return previewBuilder.toString()
-    }
-
-    /**
-     * What the composing region currently shows. Devanagari at all times (like Gboard's Hindi transliteration):
-     * the rule-based preview appears instantly on each keystroke and is upgraded in place to the TinyLM pick the
-     * moment the model answers ([applyBest]). Nothing but this string is ever committed on Space.
-     */
-    private var fieldText: String = ""
-    private var bestRoman: String = ""
-    private var bestText: String = ""
+    fun previewTransliteration(devanagariDigits: Boolean): String = comp.previewTransliteration(devanagariDigits)
 
     /** Exactly what the composing region currently shows. */
-    fun composingFieldText(fallbackPreview: String): String =
-        if (composingActive && fieldText.isNotEmpty()) fieldText else fallbackPreview
+    fun composingFieldText(fallbackPreview: String): String = comp.composingFieldText(fallbackPreview)
 
     /**
      * Upgrades the composing region to the model's pick for [roman]. No-op when the buffer has moved on, when the
      * text is already on screen, or when the composition is gone. Returns true when the editor was touched.
      */
     fun applyBest(ic: InputConnection, roman: String, text: String): Boolean {
-        if (!composingActive || text.isEmpty() || buffer.length != roman.length) return false
-        if (buffer.toString() != roman) return false
-        bestRoman = roman
-        bestText = text
-        sessionBest[roman] = text
-        if (text == fieldText) return false
+        if (!comp.canApplyBest(roman, text)) return false
         return try {
             ic.setComposingText(text, 1)
             touched()
-            fieldText = text
+            comp.fieldText = text
             true
         } catch (_: RuntimeException) {
             false
@@ -339,21 +249,14 @@ internal class CompositionController(private val host: ImeHost) {
     }
 
     private fun render(ic: InputConnection, devanagariDigits: Boolean): String {
-        previewBuilder.setLength(0)
-        PhoneticEngine.transliterateInto(buffer, previewBuilder, devanagariDigits)
-        val preview = previewBuilder.toString()
-        val shown = if (bestText.isNotEmpty() && bestRoman.length == buffer.length && bestRoman.contentEquals(buffer)) {
-            bestText
-        } else {
-            sessionBest[buffer.toString()] ?: preview
-        }
+        val (preview, shown) = comp.computeShown(devanagariDigits)
         try {
-            if (shown != fieldText || !composingActive) ic.setComposingText(shown, 1)
+            if (shown != comp.fieldText || !comp.composingActive) ic.setComposingText(shown, 1)
             touched()
-            fieldText = shown
-            composingActive = true
+            comp.fieldText = shown
+            comp.composingActive = true
         } catch (_: RuntimeException) {
-            composingActive = false
+            comp.composingActive = false
         }
         return preview
     }
@@ -363,11 +266,9 @@ internal class CompositionController(private val host: ImeHost) {
      * Returns the text that was actually committed (may be empty).
      */
     fun commitComposition(ic: InputConnection, text: String?): String {
-        val roman = buffer.toString()
-        val payload = text ?: fieldText.ifEmpty { roman }
-        buffer.setLength(0)
-        composingActive = false
-        resetField()
+        val roman = comp.romanText()
+        val payload = text ?: comp.fieldText.ifEmpty { roman }
+        comp.clear()
         if (payload.isNotEmpty()) {
             try {
                 // commitText replaces the composing region in place; finishComposingText first would leave the
@@ -375,7 +276,7 @@ internal class CompositionController(private val host: ImeHost) {
                 ic.commitText(payload, 1)
                 touched()
                 mirrorAppend(payload)
-                recordCommit(payload, roman)
+                comp.recordCommit(payload, roman)
             } catch (_: RuntimeException) {
                 invalidateMirror()
                 return payload
@@ -390,9 +291,7 @@ internal class CompositionController(private val host: ImeHost) {
 
     fun commitText(ic: InputConnection, text: String, addSpaceAfter: Boolean = false, devanagariDigits: Boolean = false) {
         if (text.isEmpty()) return
-        buffer.setLength(0)
-        composingActive = false
-        resetField()
+        comp.clear()
         val payload = when {
             devanagariDigits && text.any { it in '0'..'9' } -> Devanagari.digitsToDevanagari(text)
             else -> text
@@ -422,9 +321,7 @@ internal class CompositionController(private val host: ImeHost) {
     /** Replaces [deleteChars] left of the caret and commits [replacement] in one batch edit. */
     fun replaceBeforeCaret(ic: InputConnection, deleteChars: Int, replacement: String, addSpaceAfter: Boolean = false) {
         if (replacement.isEmpty() && deleteChars <= 0) return
-        buffer.setLength(0)
-        composingActive = false
-        resetField()
+        comp.clear()
         try {
             ic.beginBatchEdit()
             try {
@@ -585,9 +482,6 @@ internal class CompositionController(private val host: ImeHost) {
     // Writing tools
     // -----------------------------------------------------------------------
 
-    /** Text a writing tool works on, with its absolute range in the document. */
-    class ToolTarget(val text: String, val start: Int, val end: Int, val selection: Boolean)
-
     private val toolRequest = ExtractedTextRequest().also {
         it.flags = 0
         it.hintMaxChars = TOOL_MAX_CHARS + 1
@@ -617,8 +511,8 @@ internal class CompositionController(private val host: ImeHost) {
     fun replaceToolTarget(ic: InputConnection, target: ToolTarget, replacement: String): Boolean {
         val now = readToolTarget(ic)
         if (now == null || now.text != target.text || now.start != target.start) return false
-        resetField()
-        recentCommits.clear()
+        comp.resetField()
+        comp.clearRecentCommits()
         return try {
             ic.beginBatchEdit()
             ic.setSelection(target.start, target.end)
@@ -635,43 +529,17 @@ internal class CompositionController(private val host: ImeHost) {
         }
     }
 
-    /** Selects the whole document (used by the clipboard panel's "select all"). */
-    fun selectAll(ic: InputConnection): Boolean {
-        invalidateMirror()
-        val extracted = try {
-            ic.getExtractedText(extractedRequest, 0)
-        } catch (_: RuntimeException) {
-            null
-        } ?: return false
-        val text = extracted.text ?: return false
-        return setSelectionSafely(ic, extracted.startOffset) &&
-            setSelectionSafely(ic, extracted.startOffset + text.length)
-    }
-
     // -----------------------------------------------------------------------
     // Context helpers (capitalization, predictions)
     // -----------------------------------------------------------------------
-
-    /** Replaces the text inside our composing region (roman buffer is untouched). */
-    fun showComposing(ic: InputConnection, text: String): Boolean {
-        if (!composingActive || text.isEmpty()) return false
-        return try {
-            ic.setComposingText(text, 1)
-            true
-        } catch (_: RuntimeException) {
-            false
-        }
-    }
 
     /**
      * Padayog commit: removes the single space in front of the composing word and commits [text]
      * directly behind the previous word (राम + को -> रामको).
      */
     fun commitJoined(ic: InputConnection, text: String): String {
-        val roman = buffer.toString()
-        buffer.setLength(0)
-        composingActive = false
-        resetField()
+        val roman = comp.romanText()
+        comp.clear()
         try {
             ic.beginBatchEdit()
             try {
@@ -687,7 +555,7 @@ internal class CompositionController(private val host: ImeHost) {
             }
             touched()
             mirrorAppend(text)
-            recordCommit(text, roman)
+            comp.recordCommit(text, roman)
         } catch (_: RuntimeException) {
             // editor went away
             invalidateMirror()
@@ -701,7 +569,7 @@ internal class CompositionController(private val host: ImeHost) {
      */
     fun readTextBefore(ic: InputConnection, count: Int): String? {
         if (ensureMirror(ic) && (leftMirror.length + fieldLengthIfComposing() >= count || mirrorComplete)) {
-            val field = if (composingActive) fieldText else ""
+            val field = if (comp.composingActive) comp.fieldText else ""
             val total = leftMirror.length + field.length
             if (total <= count) return leftMirror.toString() + field
             val from = total - count
@@ -715,7 +583,7 @@ internal class CompositionController(private val host: ImeHost) {
         }
     }
 
-    private fun fieldLengthIfComposing(): Int = if (composingActive) fieldText.length else 0
+    private fun fieldLengthIfComposing(): Int = if (comp.composingActive) comp.fieldText.length else 0
 
     /**
      * True when the caret sits at a sentence start, which is what drives
@@ -723,94 +591,19 @@ internal class CompositionController(private val host: ImeHost) {
      */
     fun isAtSentenceStart(ic: InputConnection): Boolean {
         val before = readTextBefore(ic, CAPITALIZATION_LOOKBACK) ?: return false
-        if (before.isEmpty()) return true
-        val trimmed = before.trimEnd()
-        if (trimmed.isEmpty()) {
-            // Only whitespace typed so far (e.g. after pressing space at the very
-            // beginning): keep the sentence-start state across newlines only.
-            for (index in before.indices.reversed()) {
-                if (before[index] == '\n') return true
-            }
-            return true
-        }
-        val last = trimmed[trimmed.length - 1]
-        return last == '.' || last == '!' || last == '?' || last == '\n' ||
-            last == Devanagari.DANDA || last == Devanagari.DOUBLE_DANDA ||
-            last == '\u2026'
-    }
-
-    /** The word immediately left of the caret, used for bigram prediction. */
-    /**
-     * Trailing words of the line the caret is on, nearest first.
-     *
-     * Used to seed next-word prediction with real context. One read, then pure
-     * in-memory work, so it costs a single `getTextBeforeCursor` on the main
-     * thread and never touches the editor again.
-     */
-    fun wordsOnCurrentLine(ic: InputConnection, limit: Int): List<String> {
-        if (limit <= 0) return emptyList()
-        val before = readTextBefore(ic, CONTEXT_LINE_LOOKBACK) ?: return emptyList()
-        if (before.isEmpty()) return emptyList()
-        var end = before.length
-        while (end > 0) {
-            val previous = before[end - 1]
-            if (previous == '\n' || previous == '\r' || previous == Devanagari.DANDA) break
-            end--
-        }
-        if (end >= before.length) return emptyList()
-        val words = ArrayList<String>(limit)
-        var cursor = before.length
-        while (cursor > end && words.size < limit) {
-            while (cursor > end && before[cursor - 1].isWhitespace()) cursor--
-            if (cursor <= end) break
-            val start = Graphemes.prevWordBoundary(before, cursor)
-            if (start >= cursor) break
-            words.add(before.substring(start, cursor))
-            cursor = start
-        }
-        return words
-    }
-
-    fun previousWord(ic: InputConnection): String? {
-        val before = readTextBefore(ic, PREVIOUS_WORD_LOOKBACK) ?: return null
-        return trailingWord(before)
-    }
-
-    /**
-     * The last word of [text], or null when there is none.
-     *
-     * Pure: no editor access, so callers that already hold a string (for example
-     * after stripping their own composing region off the tail) can reuse the
-     * exact same word-boundary rules.
-     */
-    fun trailingWord(text: String): String? {
-        if (text.isEmpty()) return null
-        var end = text.length
-        // Skip trailing whitespace and punctuation.
-        while (end > 0 && !Devanagari.isWordChar(text[end - 1])) end--
-        if (end == 0) return null
-        val start = Graphemes.prevWordBoundary(text, end)
-        if (start >= end) return null
-        return text.substring(start, end)
+        return isSentenceStartText(before)
     }
 
     /** Clears the roman buffer without touching the editor's composed text. */
-    fun clearBuffer() {
-        buffer.setLength(0)
-        composingActive = false
-        resetField()
-    }
+    fun clearBuffer() = comp.clear()
 
     private companion object {
         const val MIRROR_MAX = 320
         const val SELF_EDIT_WINDOW_MS = 400L
-        const val INITIAL_BUFFER = 64
         const val MAX_BUFFER = 128
         const val DELETE_LOOKBACK = 32
         const val DELETE_WORD_LOOKBACK = 160
         const val CAPITALIZATION_LOOKBACK = 16
-        const val CONTEXT_LINE_LOOKBACK = 240
-        const val PREVIOUS_WORD_LOOKBACK = 64
         const val EXTRACT_HINT_CHARS = 512
         const val TOOL_MAX_CHARS = 20_000
     }
