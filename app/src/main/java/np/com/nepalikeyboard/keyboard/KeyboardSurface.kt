@@ -16,10 +16,9 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -49,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerId
@@ -74,6 +74,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.withTimeoutOrNull
 import np.com.nepalikeyboard.R
 import np.com.nepalikeyboard.engine.unicode.Devanagari
@@ -117,6 +118,7 @@ data class KeyboardGestureConfig(
 class KeyboardInteractionState {
     var pressedIndex by mutableIntStateOf(-1)
     var longPressKey by mutableStateOf<KeyDef?>(null)
+    var longPressKeyIndex by mutableIntStateOf(-1)
     var longPressOptions by mutableStateOf<List<String>>(emptyList())
     var longPressSelected by mutableIntStateOf(0)
     var glidingCursor by mutableStateOf(false)
@@ -124,6 +126,7 @@ class KeyboardInteractionState {
 
     fun clearLongPress() {
         longPressKey = null
+        longPressKeyIndex = -1
         longPressOptions = emptyList()
         longPressSelected = 0
     }
@@ -218,6 +221,8 @@ fun KeyboardSurface(
         if (heldKey != null) {
             LongPressOverlay(
                 key = heldKey,
+                keyIndex = interaction.longPressKeyIndex,
+                geometry = geometry,
                 options = interaction.longPressOptions,
                 selectedIndex = interaction.longPressSelected,
                 tokens = tokens,
@@ -629,61 +634,181 @@ private fun iconSizeFor(labelSize: TextUnit): Dp =
 // Long-press popup
 // ---------------------------------------------------------------------------
 
+/** Resolved pixel bounds for the floating long-press option popup. */
+internal data class LongPressPopupLayout(
+    val leftPx: Int,
+    val topPx: Int,
+    val widthPx: Int,
+    val heightPx: Int,
+    val cellWidthPx: Int,
+    val contentPaddingPx: Int,
+)
+
 /**
- * Option strip shown while a key with alternatives is held.
+ * Computes content-wrapped pixel bounds for the long-press popup anchored near
+ * the held key, clamped inside the keyboard surface.
  *
- * Rendered as one full-width row of equal-weight chips, so the pointer x
- * coordinate maps linearly onto the option index: no per-option geometry, no
- * measurement, no allocation while the finger moves.
+ * Shared between [LongPressOverlay] (rendering) and [keyboardGestures] (pointer
+ * drag selection) so visuals and hit-testing always match.
+ */
+internal fun computeLongPressPopupLayout(
+    keyLeftPx: Int,
+    keyTopPx: Int,
+    keyWidthPx: Int,
+    options: List<String>,
+    surfaceWidthPx: Int,
+    surfaceHeightPx: Int,
+    minCellWidthPx: Int,
+    contentPaddingPx: Int,
+    sideMarginPx: Int,
+    popupHeightPx: Int,
+    verticalGapPx: Int,
+): LongPressPopupLayout {
+    val optionCount = options.size.coerceAtLeast(1)
+    val maxOptionChars = options.maxOfOrNull { it.length } ?: 1
+    val baseCellWidth = maxOf(minCellWidthPx, keyWidthPx)
+    val desiredCellWidth = if (maxOptionChars >= 3) {
+        maxOf(baseCellWidth, (minCellWidthPx * 1.25f).roundToInt())
+    } else {
+        baseCellWidth
+    }
+
+    val safeSurfaceWidth = surfaceWidthPx.coerceAtLeast(1)
+    val maxPopupWidth = (safeSurfaceWidth - 2 * sideMarginPx).coerceAtLeast(1)
+    val desiredWidth = optionCount * desiredCellWidth + 2 * contentPaddingPx
+    val widthPx = desiredWidth.coerceAtMost(maxPopupWidth)
+    val cellWidthPx = ((widthPx - 2 * contentPaddingPx) / optionCount).coerceAtLeast(1)
+
+    val keyCenterX = keyLeftPx + keyWidthPx / 2
+    val minLeft = if (safeSurfaceWidth >= widthPx + 2 * sideMarginPx) sideMarginPx else 0
+    val maxLeft = (safeSurfaceWidth - widthPx - minLeft).coerceAtLeast(minLeft)
+    val leftPx = (keyCenterX - widthPx / 2).coerceIn(minLeft, maxLeft)
+
+    val safeSurfaceHeight = surfaceHeightPx.coerceAtLeast(popupHeightPx)
+    val minTop = sideMarginPx.coerceAtMost((safeSurfaceHeight - popupHeightPx).coerceAtLeast(0))
+    val maxTop = (safeSurfaceHeight - popupHeightPx - minTop).coerceAtLeast(minTop)
+    val rawTop = keyTopPx - popupHeightPx - verticalGapPx
+    val topPx = rawTop.coerceIn(minTop, maxTop)
+
+    return LongPressPopupLayout(
+        leftPx = leftPx,
+        topPx = topPx,
+        widthPx = widthPx,
+        heightPx = popupHeightPx,
+        cellWidthPx = cellWidthPx,
+        contentPaddingPx = contentPaddingPx,
+    )
+}
+
+/** Maps a pointer x coordinate inside the keyboard surface to a popup option index. */
+internal fun resolveLongPressOptionIndex(
+    pointerX: Float,
+    popup: LongPressPopupLayout,
+    optionCount: Int,
+): Int {
+    if (optionCount <= 1) return 0
+    val innerLeft = popup.leftPx + popup.contentPaddingPx
+    val innerWidth = (popup.widthPx - 2 * popup.contentPaddingPx).coerceAtLeast(1)
+    val fraction = ((pointerX - innerLeft) / innerWidth).coerceIn(0f, 0.9999f)
+    return (fraction * optionCount).toInt().coerceIn(0, optionCount - 1)
+}
+
+private fun computeLongPressPopupLayoutForKey(
+    keyIndex: Int,
+    geometry: KeyboardGeometry,
+    options: List<String>,
+    densityScale: Float,
+    popupHeightPx: Int,
+): LongPressPopupLayout {
+    val validKey = keyIndex in 0 until geometry.keyCount
+    val keyLeftPx = if (validKey) geometry.left(keyIndex) else geometry.widthPx / 2
+    val keyTopPx = if (validKey) geometry.top(keyIndex) else 0
+    val keyWidthPx = if (validKey) geometry.width(keyIndex) else 0
+    return computeLongPressPopupLayout(
+        keyLeftPx = keyLeftPx,
+        keyTopPx = keyTopPx,
+        keyWidthPx = keyWidthPx,
+        options = options,
+        surfaceWidthPx = geometry.widthPx,
+        surfaceHeightPx = geometry.heightPx,
+        minCellWidthPx = (LONG_PRESS_MIN_CELL_DP * densityScale).roundToInt(),
+        contentPaddingPx = (LONG_PRESS_PADDING_DP * densityScale).roundToInt(),
+        sideMarginPx = (LONG_PRESS_MARGIN_DP * densityScale).roundToInt(),
+        popupHeightPx = popupHeightPx,
+        verticalGapPx = (LONG_PRESS_GAP_DP * densityScale).roundToInt(),
+    )
+}
+
+/**
+ * Floating option popup shown while a key with alternatives is held.
+ *
+ * Wraps its content width tightly around the available options and anchors
+ * directly above the held key (clamped inside the keyboard surface).
  */
 @Composable
 private fun LongPressOverlay(
     key: KeyDef,
+    keyIndex: Int,
+    geometry: KeyboardGeometry,
     options: List<String>,
     selectedIndex: Int,
     tokens: KeyboardTokens,
 ) {
-    if (options.isEmpty()) return
-    Column(
+    if (options.isEmpty() || geometry.widthPx <= 0) return
+    val density = LocalDensity.current
+    val popupHeightPx = with(density) { tokens.stripHeight.roundToPx() }
+    val popup = computeLongPressPopupLayoutForKey(
+        keyIndex = keyIndex,
+        geometry = geometry,
+        options = options,
+        densityScale = density.density,
+        popupHeightPx = popupHeightPx,
+    )
+    val shape = RoundedCornerShape(tokens.functionCornerRadius)
+    val devanagari = key.labelStyle == KeyLabelStyle.DEVANAGARI
+
+    Row(
         modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = tokens.sidePadding, vertical = 2.dp),
+            .offset { IntOffset(popup.leftPx, popup.topPx) }
+            .width(with(density) { popup.widthPx.toDp() })
+            .height(with(density) { popup.heightPx.toDp() })
+            .shadow(elevation = 6.dp, shape = shape)
+            .clip(shape)
+            .background(tokens.panelSurface)
+            .padding(horizontal = LONG_PRESS_PADDING_DP.dp, vertical = 3.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = key.label,
-            style = latinStyle(11.sp, FontWeight.Medium),
-            color = tokens.suggestionText,
-            modifier = Modifier.padding(start = 6.dp, bottom = 2.dp),
-        )
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(tokens.stripHeight)
-                .clip(RoundedCornerShape(tokens.functionCornerRadius))
-                .background(tokens.panelSurface),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            for (index in options.indices) {
-                val selected = index == selectedIndex
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxSize()
-                        .padding(3.dp)
-                        .clip(RoundedCornerShape(tokens.keyCornerRadius))
-                        .background(if (selected) tokens.suggestionChipSelected else Color.Transparent),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = options[index],
-                        style = latinStyle(20.sp, FontWeight.Normal),
-                        color = if (selected) tokens.suggestionChipSelectedText else tokens.suggestionText,
-                        softWrap = false,
-                        maxLines = 1,
-                        overflow = TextOverflow.Visible,
-                    )
-                }
+        for (index in options.indices) {
+            val option = options[index]
+            val selected = index == selectedIndex
+            val fontSize = when {
+                option.length >= 3 -> 14.sp
+                options.size >= 7 -> 18.sp
+                else -> 20.sp
+            }
+            val optionStyle = if (devanagari || containsDevanagari(option)) {
+                devanagariStyle(fontSize, FontWeight.Normal)
+            } else {
+                latinStyle(fontSize, FontWeight.Normal)
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .padding(horizontal = 1.dp)
+                    .clip(RoundedCornerShape(tokens.keyCornerRadius))
+                    .background(if (selected) tokens.suggestionChipSelected else Color.Transparent),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = option,
+                    style = optionStyle,
+                    color = if (selected) tokens.suggestionChipSelectedText else tokens.suggestionText,
+                    softWrap = false,
+                    maxLines = 1,
+                    overflow = TextOverflow.Visible,
+                )
             }
         }
     }
@@ -750,6 +875,9 @@ private fun Modifier.keyboardGestures(
         var coreLongPress = hasCoreLongPressAction(startKey.kind, config.longPressEnabled)
         var repeating = startKey.kind == KeyKind.BACKSPACE
         var longPressFired = false
+        var longPressDragStarted = false
+        var longPressOriginX = down.position.x
+        var lastPointerX = down.position.x
         var gestureConsumed = false
         var cancelled = false
         var totalDx = 0f
@@ -785,7 +913,10 @@ private fun Modifier.keyboardGestures(
                 }
                 if (!cancelled) {
                     longPressFired = true
+                    longPressDragStarted = false
+                    longPressOriginX = lastPointerX
                     interaction.longPressKey = startKey
+                    interaction.longPressKeyIndex = startIndex
                     interaction.longPressOptions = options
                     interaction.longPressSelected = 0
                     feedback.onLongPress(config.feedback)
@@ -824,6 +955,9 @@ private fun Modifier.keyboardGestures(
                     coreLongPress = hasCoreLongPressAction(nextKey.kind, config.longPressEnabled)
                     repeating = nextKey.kind == KeyKind.BACKSPACE
                     longPressFired = false
+                    longPressDragStarted = false
+                    longPressOriginX = newDown.position.x
+                    lastPointerX = newDown.position.x
                     gestureConsumed = false
                     cancelled = false
                     totalDx = 0f
@@ -851,6 +985,7 @@ private fun Modifier.keyboardGestures(
                 }
             }
             val change = active ?: continue
+            lastPointerX = change.position.x
 
             if (change.changedToUpIgnoreConsumed()) {
                 interaction.pressedIndex = -1
@@ -873,11 +1008,26 @@ private fun Modifier.keyboardGestures(
             totalDx += dx
 
             if (longPressFired) {
-                val optionCount = interaction.longPressOptions.size
-                if (optionCount > 0 && geometry.widthPx > 0) {
-                    val fraction = (change.position.x / geometry.widthPx).coerceIn(0f, 0.9999f)
-                    interaction.longPressSelected =
-                        (fraction * optionCount).toInt().coerceIn(0, optionCount - 1)
+                val longPressOptions = interaction.longPressOptions
+                val optionCount = longPressOptions.size
+                if (optionCount > 1 && geometry.widthPx > 0) {
+                    if (!longPressDragStarted && abs(change.position.x - longPressOriginX) >= slop * 0.5f) {
+                        longPressDragStarted = true
+                    }
+                    if (longPressDragStarted) {
+                        val popup = computeLongPressPopupLayoutForKey(
+                            keyIndex = interaction.longPressKeyIndex,
+                            geometry = geometry,
+                            options = longPressOptions,
+                            densityScale = densityScale,
+                            popupHeightPx = 1,
+                        )
+                        interaction.longPressSelected = resolveLongPressOptionIndex(
+                            pointerX = change.position.x,
+                            popup = popup,
+                            optionCount = optionCount,
+                        )
+                    }
                 }
                 change.consume()
                 continue
@@ -987,3 +1137,7 @@ private const val MIN_LABEL_SP = 11f
 private const val MAX_LABEL_SP = 24f
 private const val CURSOR_STEP_DP = 7f
 private const val DELETE_STEP_DP = 22f
+private const val LONG_PRESS_MIN_CELL_DP = 44f
+private const val LONG_PRESS_PADDING_DP = 4f
+private const val LONG_PRESS_MARGIN_DP = 6f
+private const val LONG_PRESS_GAP_DP = 4f
