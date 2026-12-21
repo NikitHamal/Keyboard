@@ -483,7 +483,7 @@ internal class KeyboardController(
         composingEnd: Int,
     ) {
         val externalMove = target.isExternalSelectionUpdate()
-        target.noteSelectionUpdate()
+        target.noteSelectionUpdate(selectionStart, selectionEnd)
         val dropped = target.reconcileSelection(
             composingStart = composingStart,
             composingEnd = composingEnd,
@@ -645,11 +645,16 @@ internal class KeyboardController(
         handleBackspace()
     }
 
-    /** `KEYCODE_FORWARD_DEL`: one grapheme cluster to the right of the caret. */
+    /** `KEYCODE_FORWARD_DEL`: deletes active selection, or one grapheme cluster to the right of the caret. */
     fun hardwareForwardDelete() {
         clearUndo()
         if (!target.isConnected) return
-        target.deleteClusterForward()
+        if (target.deleteClusterForward()) {
+            composingPreview = ""
+            candidates = emptyList()
+            lastCommittedWord = null
+            updateShiftAfterEdit()
+        }
         refreshCandidates()
     }
 
@@ -691,7 +696,7 @@ internal class KeyboardController(
             return
         }
 
-        if (!target.hasRomanInput && !target.hasWordCharAfterCaret()) {
+        if (!target.hasRomanInput && !target.hasSelection() && !target.hasWordCharAfterCaret()) {
             val preceding = target.trailingAsciiWordAtCaret()
             if (preceding != null) {
                 target.reopenComposition(preceding, preceding)
@@ -771,7 +776,7 @@ internal class KeyboardController(
             return
         }
         // Double space after a Devanagari word turns into danda + space (Gboard's "double-space period").
-        if (mode != KeyboardMode.ENGLISH) {
+        if (mode != KeyboardMode.ENGLISH && !target.hasSelection()) {
             val before = target.readTextBefore(2)
             if (before != null && before.length == 2 && before[1] == ' ' &&
                 before[0] in '\u0900'..'\u097F' && before[0] != '\u0964'
@@ -813,6 +818,17 @@ internal class KeyboardController(
         clearUndo()
         justInsertedDanda = false
         if (!target.isConnected) return
+        // 0. Active selection: replace the selected range with empty text.
+        //    Android's deleteSurroundingText excludes the selection and getTextBeforeCursor
+        //    is empty when the selection starts at index 0.
+        if (target.deleteSelectedText() != null) {
+            composingPreview = ""
+            candidates = emptyList()
+            lastCommittedWord = null
+            updateShiftAfterEdit()
+            refreshCandidates()
+            return
+        }
         // 1. Uncommitted romanized text: delete inside the buffer and keep literal
         //    Roman text in the composing region.
         if (target.hasRomanInput) {
@@ -868,7 +884,7 @@ internal class KeyboardController(
             }
         }
         candidates = emptyList()
-        publish()
+        updateShiftAfterEdit()
         refreshCandidates()
     }
 

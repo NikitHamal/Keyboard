@@ -81,6 +81,7 @@ internal class CompositionController(
     private var mirrorValid = false
     private var mirrorComplete = false
     private var lastSelfEditAt = 0L
+    private var hasActiveSelection = false
 
     fun invalidateMirror() {
         mirrorValid = false
@@ -92,8 +93,22 @@ internal class CompositionController(
     fun isExternalSelectionUpdate(): Boolean = uptimeMillis() - lastSelfEditAt > SELF_EDIT_WINDOW_MS
 
     /** Called for every `onUpdateSelection`: an update long after our last edit is the user/app moving the caret. */
-    fun noteSelectionUpdate() {
-        if (mirrorValid && isExternalSelectionUpdate()) invalidateMirror()
+    fun noteSelectionUpdate(selectionStart: Int = -1, selectionEnd: Int = -1) {
+        if (selectionStart >= 0 && selectionEnd >= 0) {
+            hasActiveSelection = selectionStart != selectionEnd
+        }
+        if (mirrorValid && (hasActiveSelection || isExternalSelectionUpdate())) invalidateMirror()
+    }
+
+    /** True when the editor currently has a non-empty text selection. */
+    fun hasSelection(ic: InputConnection): Boolean {
+        val selected = try {
+            ic.getSelectedText(0)
+        } catch (_: RuntimeException) {
+            null
+        }
+        if (!selected.isNullOrEmpty()) return true
+        return hasActiveSelection
     }
 
     private fun touched() {
@@ -162,6 +177,7 @@ internal class CompositionController(
             }
         }
         comp.clearAll()
+        hasActiveSelection = false
         invalidateMirror()
     }
 
@@ -253,6 +269,7 @@ internal class CompositionController(
         try {
             if (shown != comp.fieldText || !comp.composingActive) ic.setComposingText(shown, 1)
             touched()
+            hasActiveSelection = false
             comp.fieldText = shown
             comp.composingActive = true
         } catch (_: RuntimeException) {
@@ -269,6 +286,7 @@ internal class CompositionController(
         val roman = comp.romanText()
         val payload = text ?: comp.fieldText.ifEmpty { roman }
         comp.clear()
+        hasActiveSelection = false
         if (payload.isNotEmpty()) {
             try {
                 // commitText replaces the composing region in place; finishComposingText first would leave the
@@ -292,6 +310,7 @@ internal class CompositionController(
     fun commitText(ic: InputConnection, text: String, addSpaceAfter: Boolean = false, devanagariDigits: Boolean = false) {
         if (text.isEmpty()) return
         comp.clear()
+        hasActiveSelection = false
         val payload = when {
             devanagariDigits && text.any { it in '0'..'9' } -> Devanagari.digitsToDevanagari(text)
             else -> text
@@ -318,10 +337,48 @@ internal class CompositionController(
     // Deletion (grapheme aware)
     // -----------------------------------------------------------------------
 
+    /**
+     * Deletes the editor's active selection if any.
+     *
+     * On Android `InputConnection`, `deleteSurroundingText` deletes characters
+     * *excluding* the selection, and `getTextBeforeCursor` is empty when the
+     * selection starts at index 0. Replacing the selection with `commitText("", 1)`
+     * deletes the selected range cleanly across all editors.
+     *
+     * Returns the deleted selected text (or `""` if the editor reported a
+     * selection via `onUpdateSelection` but returned null from `getSelectedText`),
+     * or `null` when nothing was selected.
+     */
+    fun deleteSelectedText(ic: InputConnection): String? {
+        val selected = try {
+            ic.getSelectedText(0)?.toString()
+        } catch (_: RuntimeException) {
+            null
+        }
+        if (selected.isNullOrEmpty() && !hasActiveSelection) return null
+        val hadComposition = comp.composingActive
+        comp.clearAll()
+        return try {
+            if (hadComposition) {
+                ic.finishComposingText()
+            }
+            ic.commitText("", 1)
+            touched()
+            hasActiveSelection = false
+            invalidateMirror()
+            selected ?: ""
+        } catch (_: RuntimeException) {
+            hasActiveSelection = false
+            invalidateMirror()
+            null
+        }
+    }
+
     /** Replaces [deleteChars] left of the caret and commits [replacement] in one batch edit. */
     fun replaceBeforeCaret(ic: InputConnection, deleteChars: Int, replacement: String, addSpaceAfter: Boolean = false) {
         if (replacement.isEmpty() && deleteChars <= 0) return
         comp.clear()
+        hasActiveSelection = false
         try {
             ic.beginBatchEdit()
             try {
@@ -359,6 +416,7 @@ internal class CompositionController(
     ) {
         val hadComposition = comp.composingActive
         comp.clear()
+        hasActiveSelection = false
         try {
             ic.beginBatchEdit()
             try {
@@ -416,13 +474,15 @@ internal class CompositionController(
     }
 
     /**
-     * Deletes exactly one grapheme cluster to the right of the caret.
+     * Deletes exactly one grapheme cluster to the right of the caret, or the
+     * active selection when text is selected.
      *
      * The mirror of [deleteClusterAndReturn]; used by the hardware Delete key. A cluster
      * is measured with the same rules as deletion to the left, so a surrogate
      * pair or a Devanagari conjunct is never cut in half.
      */
     fun deleteClusterForward(ic: InputConnection): Boolean {
+        if (deleteSelectedText(ic) != null) return true
         touched()
         val after = try {
             ic.getTextAfterCursor(DELETE_LOOKBACK, 0)?.toString()
@@ -445,10 +505,15 @@ internal class CompositionController(
 
     /**
      * Deletes [count] whole words to the left of the caret, cluster aligned.
+     * If text is currently selected, deletes the selection instead.
      * Returns how many words were actually consumed along with the exact deleted substring.
      */
     fun deleteWords(ic: InputConnection, count: Int): DeleteWordsResult {
         if (count <= 0) return DeleteWordsResult(0, "")
+        val selected = deleteSelectedText(ic)
+        if (selected != null) {
+            return DeleteWordsResult(1, selected)
+        }
         val before = readTextBefore(ic, DELETE_WORD_LOOKBACK) ?: return DeleteWordsResult(0, "")
         if (before.isEmpty()) return DeleteWordsResult(0, "")
         var cursor = before.length
@@ -640,6 +705,7 @@ internal class CompositionController(
     fun commitJoined(ic: InputConnection, text: String): String {
         val roman = comp.romanText()
         comp.clear()
+        hasActiveSelection = false
         try {
             ic.beginBatchEdit()
             try {

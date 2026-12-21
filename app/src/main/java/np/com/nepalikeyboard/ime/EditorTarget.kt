@@ -42,7 +42,9 @@ internal interface EditorTarget {
     fun reset()
     fun clearBuffer()
     fun isExternalSelectionUpdate(): Boolean = false
-    fun noteSelectionUpdate() = Unit
+    fun noteSelectionUpdate(selectionStart: Int = -1, selectionEnd: Int = -1) = Unit
+    fun hasSelection(): Boolean = false
+    fun deleteSelectedText(): String? = null
     fun reconcileSelection(composingStart: Int, composingEnd: Int, selectionStart: Int, selectionEnd: Int): Boolean = false
     fun invalidateMirror() = Unit
     fun typeRoman(text: String): String?
@@ -163,7 +165,12 @@ internal class LiveEditorTarget(
     override fun reset() = composer.reset(host.inputConnection)
     override fun clearBuffer() = composer.clearBuffer()
     override fun isExternalSelectionUpdate(): Boolean = composer.isExternalSelectionUpdate()
-    override fun noteSelectionUpdate() = composer.noteSelectionUpdate()
+    override fun noteSelectionUpdate(selectionStart: Int, selectionEnd: Int) =
+        composer.noteSelectionUpdate(selectionStart, selectionEnd)
+    override fun hasSelection(): Boolean =
+        host.inputConnection?.let { composer.hasSelection(it) } ?: false
+    override fun deleteSelectedText(): String? =
+        host.inputConnection?.let { composer.deleteSelectedText(it) }
     override fun reconcileSelection(composingStart: Int, composingEnd: Int, selectionStart: Int, selectionEnd: Int): Boolean =
         composer.reconcileSelection(composingStart, composingEnd, selectionStart, selectionEnd)
     override fun invalidateMirror() = composer.invalidateMirror()

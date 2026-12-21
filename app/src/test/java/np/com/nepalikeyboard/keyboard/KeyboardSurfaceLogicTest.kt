@@ -151,4 +151,34 @@ class KeyboardSurfaceLogicTest {
         assertEquals(",", keyAccessibilityLabel(enComma, "Enter", "English"))
         assertEquals(".", keyAccessibilityLabel(enPeriod, "Enter", "English"))
     }
+
+    @Test
+    fun moreMenuActions_matchesOneHandedState() {
+        assertEquals(
+            listOf(
+                MoreMenuAction.ENABLE_ONE_HANDED,
+                MoreMenuAction.OPEN_SETTINGS,
+                MoreMenuAction.HIDE_KEYBOARD,
+            ),
+            moreMenuActions(np.com.nepalikeyboard.data.OneHandedSide.OFF),
+        )
+        assertEquals(
+            listOf(
+                MoreMenuAction.EXPAND_KEYBOARD,
+                MoreMenuAction.SWITCH_ONE_HANDED_SIDE,
+                MoreMenuAction.OPEN_SETTINGS,
+                MoreMenuAction.HIDE_KEYBOARD,
+            ),
+            moreMenuActions(np.com.nepalikeyboard.data.OneHandedSide.LEFT),
+        )
+        assertEquals(
+            listOf(
+                MoreMenuAction.EXPAND_KEYBOARD,
+                MoreMenuAction.SWITCH_ONE_HANDED_SIDE,
+                MoreMenuAction.OPEN_SETTINGS,
+                MoreMenuAction.HIDE_KEYBOARD,
+            ),
+            moreMenuActions(np.com.nepalikeyboard.data.OneHandedSide.RIGHT),
+        )
+    }
 }
