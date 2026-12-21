@@ -108,6 +108,10 @@ android {
         generateLocaleConfig = false
         // Keep every asset deflated: the lexicon / weights shrink ~2x inside the APK.
     }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 kotlin {
