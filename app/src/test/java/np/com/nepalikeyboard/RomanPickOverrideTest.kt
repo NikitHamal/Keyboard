@@ -2,7 +2,7 @@ package np.com.nepalikeyboard
 
 import kotlinx.coroutines.runBlocking
 import np.com.nepalikeyboard.data.LearningRepository
-import np.com.nepalikeyboard.data.PersonalWord
+import np.com.nepalikeyboard.data.LearningStorage
 import np.com.nepalikeyboard.engine.Candidate
 import np.com.nepalikeyboard.engine.CandidateEngine
 import np.com.nepalikeyboard.engine.CandidateKind
@@ -15,31 +15,36 @@ import org.junit.Test
 
 class RomanPickOverrideTest {
 
+    private class InMemoryLearningStorage(var payload: String? = null) : LearningStorage {
+        override suspend fun readPayload(): String? = payload
+        override suspend fun writePayload(encoded: String) {
+            payload = encoded
+        }
+    }
+
     @Test
     fun learningRepositoryPersistsRomanOverridesThroughFlushAndRestore() = runBlocking {
-        var storedJson: String? = null
+        val storage = InMemoryLearningStorage()
         var now = 1_000L
 
         val writer = LearningRepository(
-            context = null,
+            storage = storage,
             clock = { now },
-            writePayloadJson = { storedJson = it },
         )
 
-        assertEquals(1, writer.recordRomanPick("sathi", "साथी"))
+        assertTrue(writer.recordRomanPick("sathi", "साथी"))
+        writer.awaitSnapshot()
         now += 100L
-        assertEquals(1, writer.recordRomanPick("Nikita", "निकिता"))
+        assertTrue(writer.recordRomanPick("Nikita", "निकिता"))
+        writer.awaitSnapshot()
         assertEquals("साथी", writer.preferredRomanOverride("sathi"))
         assertEquals("निकिता", writer.preferredRomanOverride("nikita"))
 
         writer.flush()
-        assertTrue(!storedJson.isNullOrBlank())
+        assertTrue(!storage.payload.isNullOrBlank())
 
-        val restored = LearningRepository(
-            context = null,
-            readPayloadJson = { storedJson },
-        )
-        restored.restore()
+        val restored = LearningRepository(storage = storage)
+        restored.awaitRestore()
 
         assertEquals("साथी", restored.preferredRomanOverride("sathi"))
         assertEquals("साथी", restored.preferredRomanOverride("SATHI"))
@@ -47,33 +52,36 @@ class RomanPickOverrideTest {
     }
 
     @Test
-    fun learningRepositorySwitchesOverrideWithinTwoTaps() {
+    fun learningRepositorySwitchesOverrideWithinTwoTaps() = runBlocking {
         var now = 1_000L
-        val repo = LearningRepository(context = null, clock = { now })
+        val repo = LearningRepository(storage = null, clock = { now })
 
         // Establish a strong prior preference (10 taps) for candidate A.
         repeat(10) {
             now += 10L
             repo.recordRomanPick("sharma", "शर्मा")
+            repo.awaitSnapshot()
         }
         assertEquals("शर्मा", repo.preferredRomanOverride("sharma"))
 
         // 1st tap on candidate B: established preference resists a single accidental tap.
         now += 10L
         repo.recordRomanPick("sharma", "सर्मा")
+        repo.awaitSnapshot()
         assertEquals("शर्मा", repo.preferredRomanOverride("sharma"))
 
         // 2nd tap on candidate B: overtakes the older override via recency + capped competitor count.
         now += 10L
         repo.recordRomanPick("sharma", "सर्मा")
+        repo.awaitSnapshot()
         assertEquals("सर्मा", repo.preferredRomanOverride("sharma"))
     }
 
     @Test
-    fun learningRepositoryEnforcesSizeCapAndClearsOverrides() {
+    fun learningRepositoryEnforcesSizeCapAndClearsOverrides() = runBlocking {
         var now = 1_000L
         val repo = LearningRepository(
-            context = null,
+            storage = null,
             clock = { now },
             maxRomanOverrideKeys = 4,
         )
@@ -87,6 +95,7 @@ class RomanPickOverrideTest {
             repeat(i + 1) {
                 now += 1L
                 repo.recordRomanPick(keys[i], words[i])
+                repo.awaitSnapshot()
             }
         }
 
@@ -94,29 +103,35 @@ class RomanPickOverrideTest {
         assertEquals("इको", repo.preferredRomanOverride("echo"))
 
         repo.clearLearning()
+        repo.awaitSnapshot()
         assertEquals(0, repo.romanOverrideKeyCount())
         assertNull(repo.preferredRomanOverride("echo"))
         assertNull(repo.preferredRomanOverride("delta"))
     }
 
     @Test
-    fun learningRepositoryRejectsSingleCharPureDigitsAndLiteralInputs() {
+    fun learningRepositoryRejectsSingleCharPureDigitsAndLiteralInputs() = runBlocking {
         val repo = LearningRepository(context = null)
 
-        assertEquals(0, repo.recordRomanPick("a", "अ"))
+        assertFalse(repo.recordRomanPick("a", "अ"))
+        repo.awaitSnapshot()
         assertNull(repo.preferredRomanOverride("a"))
 
-        assertEquals(0, repo.recordRomanPick("123", "१२३"))
+        assertFalse(repo.recordRomanPick("123", "१२३"))
+        repo.awaitSnapshot()
         assertNull(repo.preferredRomanOverride("123"))
 
-        assertEquals(0, repo.recordRomanPick("sathi", "123"))
+        assertFalse(repo.recordRomanPick("sathi", "123"))
+        repo.awaitSnapshot()
         assertNull(repo.preferredRomanOverride("sathi"))
 
-        assertEquals(0, repo.recordRomanPick("docker", "docker"))
+        assertFalse(repo.recordRomanPick("docker", "docker"))
+        repo.awaitSnapshot()
         assertNull(repo.preferredRomanOverride("docker"))
 
         // Two-character roman key with single-character Devanagari word (e.g. "ma" -> "म") is valid.
-        assertEquals(1, repo.recordRomanPick("ma", "म"))
+        assertTrue(repo.recordRomanPick("ma", "म"))
+        repo.awaitSnapshot()
         assertEquals("म", repo.preferredRomanOverride("ma"))
     }
 
@@ -136,11 +151,8 @@ class RomanPickOverrideTest {
             }
         """.trimIndent()
 
-        val repo = LearningRepository(
-            context = null,
-            readPayloadJson = { legacyJson },
-        )
-        repo.restore()
+        val repo = LearningRepository(storage = InMemoryLearningStorage(legacyJson))
+        repo.awaitRestore()
 
         assertTrue(repo.isPersonal("नेपाल"))
         assertEquals(5, repo.hitCount("नेपाल"))
@@ -151,9 +163,10 @@ class RomanPickOverrideTest {
     }
 
     @Test
-    fun buildTlmCandidatesPromotesCandidate3ToSlot1WithJoinPrevAndDemotesSlot0() {
+    fun buildTlmCandidatesPromotesCandidate3ToSlot1WithJoinPrevAndDemotesSlot0() = runBlocking {
         val repo = LearningRepository(context = null)
         repo.recordRomanPick("ko", "को")
+        repo.awaitSnapshot()
 
         val candidates = CandidateEngine.buildTlmCandidates(
             buffer = "ko",
@@ -184,10 +197,11 @@ class RomanPickOverrideTest {
     }
 
     @Test
-    fun buildTlmCandidatesPromotesPersonalWordAbsentFromTinyLmOutput() {
+    fun buildTlmCandidatesPromotesPersonalWordAbsentFromTinyLmOutput() = runBlocking {
         val repo = LearningRepository(context = null)
         repo.addPersonalWord("निकित", "nikit")
         repo.recordRomanPick("nikit", "निकित")
+        repo.awaitSnapshot()
 
         val candidates = CandidateEngine.buildTlmCandidates(
             buffer = "nikit",
@@ -212,9 +226,10 @@ class RomanPickOverrideTest {
     }
 
     @Test
-    fun buildTlmCandidatesKeepsLatinUnchangedEvenWhenOverrideExists() {
+    fun buildTlmCandidatesKeepsLatinUnchangedEvenWhenOverrideExists() = runBlocking {
         val repo = LearningRepository(context = null)
         repo.recordRomanPick("docker", "डकर")
+        repo.awaitSnapshot()
 
         val candidates = CandidateEngine.buildTlmCandidates(
             buffer = "docker",
@@ -233,7 +248,7 @@ class RomanPickOverrideTest {
     }
 
     @Test
-    fun controllerSpacebarCommitsPromotedCandidateAndSensitiveFieldsNeverRecord() {
+    fun controllerSpacebarCommitsPromotedCandidateAndSensitiveFieldsNeverRecord() = runBlocking {
         val repo = LearningRepository(context = null)
         val candidate3 = Candidate(
             text = "सर्मा",
@@ -251,6 +266,7 @@ class RomanPickOverrideTest {
                 sensitive = true,
             ),
         )
+        repo.awaitSnapshot()
         assertNull(repo.preferredRomanOverride("sharma"))
 
         // Non-sensitive explicit selection records the override.
@@ -262,6 +278,7 @@ class RomanPickOverrideTest {
                 sensitive = false,
             ),
         )
+        repo.awaitSnapshot()
         assertEquals("सर्मा", repo.preferredRomanOverride("sharma"))
 
         // Next typing of the buffer promotes candidate 3 to index 1.
