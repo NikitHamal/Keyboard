@@ -127,21 +127,6 @@ internal class KeyboardController(
     private var learningFlushJob: Job? = null
     private var heightPersistJob: Job? = null
 
-    /**
-     * The base character the last press inserted, kept only so that a long-press
-     * popup on the same key can replace it. Cleared by every other action, so it
-     * can never be used against text the user did not just type.
-     */
-    private var lastPressKey: KeyDef? = null
-    private var lastPressChar: String? = null
-
-    /**
-     * Text left of the caret (without our composing region); re-read only when a new word starts.
-     * Declared ABOVE `init`: collectors started there run eagerly on Dispatchers.Main.immediate and must never see
-     * a not-yet-initialised field (that was a null-deref crash on every second service start).
-     */
-    private var leftCtx: String = ""
-
     /** The roman buffer and generation of the last request handed to the model worker (for the Space commit). */
     private var submittedRoman: String = ""
     private var submittedGeneration = 0L
@@ -510,12 +495,15 @@ internal class KeyboardController(
 
     /** `KEYCODE_DEL`: identical to pressing the on-screen Backspace. */
     fun hardwareBackspace() {
+        flushPendingSpace()
         handleBackspace()
     }
 
     /** `KEYCODE_FORWARD_DEL`: deletes active selection, or one grapheme cluster to the right of the caret. */
     fun hardwareForwardDelete() {
+        flushPendingSpace()
         clearUndo()
+        justInsertedDanda = false
         val ic = host.inputConnection ?: return
         if (composer.deleteClusterForward(ic)) {
             composingPreview = ""
@@ -528,11 +516,13 @@ internal class KeyboardController(
 
     /** `KEYCODE_ENTER` / `KEYCODE_NUMPAD_ENTER`. */
     fun hardwareEnter() {
+        flushPendingSpace()
         handleEnter()
     }
 
     /** `KEYCODE_SPACE`. */
     fun hardwareSpace() {
+        flushPendingSpace()
         handleSpace()
     }
 
@@ -566,9 +556,9 @@ internal class KeyboardController(
             return
         }
 
-        if (!composer.hasRomanInput && !composer.hasSelection(ic) && !composer.hasWordCharAfterCaret(ic)) {
+        if (!composer.hasRomanInput) {
             val preceding = composer.trailingAsciiWordAtCaret(ic)
-            if (preceding != null) {
+            if (preceding != null && !composer.hasSelection(ic) && !composer.hasWordCharAfterCaret(ic)) {
                 composer.reopenComposition(ic, preceding, preceding)
             }
         }
@@ -642,10 +632,12 @@ internal class KeyboardController(
             return
         }
         // Double space after a Devanagari word turns into danda + space (Gboard's "double-space period").
-        if (mode != KeyboardMode.ENGLISH && !composer.hasSelection(ic)) {
+        if (mode != KeyboardMode.ENGLISH) {
             val before = composer.readTextBefore(ic, 2)
             if (before != null && before.length == 2 && before[1] == ' ' &&
-                before[0] in '\u0900'..'\u097F' && before[0] != '\u0964'
+                before[0] in '\u0900'..'\u097F' &&
+                before[0] != '\u0964' && before[0] != '\u0965' &&
+                !composer.hasSelection(ic)
             ) {
                 composer.deleteBefore(ic, 1)
                 composer.commitText(ic, "\u0964 ", addSpaceAfter = false, devanagariDigits = false)
@@ -734,11 +726,14 @@ internal class KeyboardController(
                     }
                 }
             }
-            if (deleted != null && !composer.hasWordCharAfterCaret(ic)) {
+            if (deleted != null) {
                 val trailingAscii = composer.trailingAsciiWordAtCaret(ic)
-                if (trailingAscii != null && composer.reopenComposition(ic, trailingAscii, trailingAscii)) {
+                if (trailingAscii != null &&
+                    !composer.hasWordCharAfterCaret(ic) &&
+                    composer.reopenComposition(ic, trailingAscii, trailingAscii)
+                ) {
                     composingPreview = if (snapshot.autoTransliterate) {
-                        composer.previewTransliteration(snapshot.devanagariNumerals)
+                        composer.previewTransliteration(usesDevanagariNumerals())
                     } else {
                         trailingAscii
                     }
@@ -1006,6 +1001,8 @@ internal class KeyboardController(
 
     /** Switching scripts mid-sentence finishes the word in progress first. */
     private fun setMode(next: KeyboardMode) {
+        flushPendingSpace()
+        justInsertedDanda = false
         if (next == KeyboardMode.ROMAN || next == KeyboardMode.NATIVE) {
             activeNepaliMode = next
         }
