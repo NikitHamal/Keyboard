@@ -178,7 +178,7 @@ class SpaceOnlyTransliterationTest {
             ),
         )
 
-        // Non-Space triggers (Enter, punctuation, mode switch, emoji, clipboard) never transliterate.
+        // Non-transliterating triggers (Enter, mode switch, emoji, clipboard, URL suffixes) keep literal Roman.
         assertEquals(
             "namaste",
             KeyboardController.resolveRomanCommitPayload(

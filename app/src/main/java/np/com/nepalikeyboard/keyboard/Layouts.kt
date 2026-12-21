@@ -49,7 +49,7 @@ object LayoutCatalog {
             LayoutId.URI -> qwerty(LayoutId.URI, shifted, numberRow, devanagariNumerals, urlRow = URI_ROW)
             LayoutId.DEVANAGARI -> devanagari(numberRow, devanagariNumerals)
             LayoutId.DEVANAGARI_ALT -> devanagariAlt()
-            LayoutId.SYMBOLS -> symbols(numberRow)
+            LayoutId.SYMBOLS -> symbols(numberRow, devanagariNumerals)
             LayoutId.SYMBOLS_ALT -> symbolsAlt(numberRow)
             LayoutId.NUMERIC -> numeric()
             LayoutId.PHONE -> phone()
@@ -194,11 +194,23 @@ object LayoutCatalog {
             )
         }
 
-        if (numberRow) rows += numberRowKeys(devanagariNumerals, nepaliFlavoured = false)
+        val nepaliFlavoured = id == LayoutId.ROMAN
+        if (numberRow) rows += numberRowKeys(devanagariNumerals, nepaliFlavoured = nepaliFlavoured)
 
+        val useDevanagariTopDigits = nepaliFlavoured && devanagariNumerals
         rows += KeyRow(
             keys = "qwertyuiop".mapIndexed { index, letter ->
-                latinLetter(letter, shifted, digit = if (numberRow) null else ((index + 1) % 10).toString())
+                val digit = if (numberRow) {
+                    null
+                } else {
+                    val asciiDigit = '0' + ((index + 1) % 10)
+                    if (useDevanagariTopDigits) {
+                        np.com.nepalikeyboard.engine.unicode.Devanagari.toDevanagariDigit(asciiDigit).toString()
+                    } else {
+                        asciiDigit.toString()
+                    }
+                }
+                latinLetter(letter, shifted, digit = digit)
             },
         )
         rows += KeyRow(
@@ -258,22 +270,64 @@ object LayoutCatalog {
     private fun latinLetter(letter: Char, shifted: Boolean, digit: String? = null): KeyDef {
         val lower = letter.toString()
         val output = if (shifted) lower.uppercase() else lower
-        val longPress = listOfNotNull(digit) + LATIN_ACCENTS[lower].orEmpty().let { accents ->
-            if (shifted) accents.map { it.uppercase() } else accents
+        val symbol = LATIN_SYMBOLS[lower]
+        val accents = LATIN_ACCENTS[lower].orEmpty().let { list ->
+            if (shifted) list.map { uppercaseAccent(it) } else list
+        }
+        val longPress = buildList {
+            if (digit != null) add(digit)
+            if (symbol != null) add(symbol)
+            addAll(accents)
         }
         return charKey(output = output, label = output, longPress = longPress)
     }
 
+    private fun uppercaseAccent(accent: String): String =
+        if (accent == "\u00DF") "\u1E9E" else accent.uppercase()
+
+    /** Standard secondary symbols reachable by holding a letter key. */
+    private val LATIN_SYMBOLS: Map<String, String> = mapOf(
+        "q" to "%",
+        "w" to "~",
+        "r" to "\u20B9",
+        "p" to "/",
+        "a" to "@",
+        "s" to "#",
+        "d" to "$",
+        "f" to "_",
+        "g" to "&",
+        "h" to "-",
+        "j" to "+",
+        "k" to "(",
+        "l" to ")",
+        "z" to "*",
+        "x" to "\"",
+        "c" to "'",
+        "v" to ":",
+        "b" to ";",
+        "n" to "!",
+        "m" to "?",
+    )
+
     /** Latin diacritics reachable by holding a letter. */
     private val LATIN_ACCENTS: Map<String, List<String>> = mapOf(
-        "a" to listOf("\u00E1", "\u00E0", "\u00E2", "\u00E4", "\u00E3", "\u00E5"),
+        "a" to listOf("\u00E1", "\u00E0", "\u00E2", "\u00E4", "\u00E3", "\u00E5", "\u00E6", "\u0101"),
         "c" to listOf("\u00E7", "\u0107", "\u010D"),
-        "e" to listOf("\u00E9", "\u00E8", "\u00EA", "\u00EB"),
-        "i" to listOf("\u00ED", "\u00EC", "\u00EE", "\u00EF"),
-        "n" to listOf("\u00F1", "\u0144"),
-        "o" to listOf("\u00F3", "\u00F2", "\u00F4", "\u00F6", "\u00F5", "\u00F8"),
-        "s" to listOf("\u015B", "\u0161", "\u015F"),
-        "u" to listOf("\u00FA", "\u00F9", "\u00FB", "\u00FC"),
+        "d" to listOf("\u0111", "\u010F", "\u00F0"),
+        "e" to listOf("\u00E9", "\u00E8", "\u00EA", "\u00EB", "\u0113", "\u0119"),
+        "g" to listOf("\u011F", "\u0123"),
+        "h" to listOf("\u0127"),
+        "i" to listOf("\u00ED", "\u00EC", "\u00EE", "\u00EF", "\u012B"),
+        "j" to listOf("\u0135"),
+        "k" to listOf("\u0137"),
+        "l" to listOf("\u0142", "\u013A", "\u013E"),
+        "n" to listOf("\u00F1", "\u0144", "\u0148"),
+        "o" to listOf("\u00F3", "\u00F2", "\u00F4", "\u00F6", "\u00F5", "\u00F8", "\u0153", "\u014D"),
+        "r" to listOf("\u0159", "\u0155"),
+        "s" to listOf("\u00DF", "\u015B", "\u0161", "\u015F"),
+        "t" to listOf("\u0165", "\u021B", "\u00FE"),
+        "u" to listOf("\u00FA", "\u00F9", "\u00FB", "\u00FC", "\u016B"),
+        "w" to listOf("\u0175"),
         "y" to listOf("\u00FD", "\u00FF"),
         "z" to listOf("\u017E", "\u017A", "\u017C"),
     )
@@ -418,10 +472,19 @@ object LayoutCatalog {
 
     // Page 2 ("=\\<"): currencies, maths and brackets.
     private val SYMBOLS_ALT_ROW_1 = listOf("~", "`", "|", "\u2022", "\u221A", "\u03C0", "\u00F7", "\u00D7", "<", ">")
-    private val SYMBOLS_ALT_ROW_2 = listOf("\u20B9", "\u00A2", "\u20AC", "\u00A5", "^", "\u00B0", "=", "{", "}", "\\")
+    private val SYMBOLS_ALT_ROW_2 = listOf("\u0930\u0942", "\u20B9", "\u20AC", "\u00A5", "^", "\u00B0", "=", "{", "}", "\\")
     private val SYMBOLS_ALT_ROW_3 = listOf("%", "\u00A9", "\u00AE", "\u2122", "\u2713", "[", "]")
 
-    private fun symbolRow(keys: List<String>) = KeyRow(keys.map { charKey(it) })
+    private val SYMBOL_LONG_PRESS: Map<String, List<String>> = mapOf(
+        "$" to listOf("\u0930\u0942", "\u20B9", "\u00A2", "\u20AC", "\u00A5"),
+    )
+
+    private fun symbolRow(keys: List<String>) = KeyRow(
+        keys.map { symbol ->
+            val style = if (symbol == "\u0930\u0942") KeyLabelStyle.DEVANAGARI else KeyLabelStyle.LATIN
+            charKey(symbol, style = style, longPress = SYMBOL_LONG_PRESS[symbol].orEmpty())
+        },
+    )
 
     /** Left key of the third row: flips between the two symbol pages. */
     private fun pageKey(label: String): KeyDef =
@@ -441,9 +504,9 @@ object LayoutCatalog {
         ),
     )
 
-    private fun symbols(numberRow: Boolean): KeyboardLayout {
+    private fun symbols(numberRow: Boolean, devanagariNumerals: Boolean): KeyboardLayout {
         val rows = ArrayList<KeyRow>(4)
-        rows += numberRowKeys(devanagariNumerals = false, nepaliFlavoured = false)
+        rows += numberRowKeys(devanagariNumerals = devanagariNumerals, nepaliFlavoured = true)
         rows += symbolRow(SYMBOLS_ROW_2)
         rows += KeyRow(
             keys = buildList {

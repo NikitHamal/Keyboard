@@ -100,6 +100,7 @@ internal class KeyboardController(
     private var symbolsAlt = false
     private var devanagariAlt = false
     private var oneHanded: OneHandedSide = OneHandedSide.OFF
+    private var voiceInputAvailable = false
 
     private var candidates: List<Candidate> = emptyList()
     private var candidatesLoading = false
@@ -109,6 +110,7 @@ internal class KeyboardController(
     private var justInsertedDanda = false
 
     private var clipboardEntries: List<ClipboardEntry> = emptyList()
+    private var inputViewVisible = false
     private var clipboardObserving = false
     private var emojiRecents: List<String> = emptyList()
     private var emojiQuery = ""
@@ -190,16 +192,15 @@ internal class KeyboardController(
     /**
      * Applies a settings snapshot.
      *
-     * The default-layout preference is only honoured for the first emission of a
-     * session: after that the user's in-keyboard script choice owns [mode], so
-     * toggling an unrelated setting in the settings app can never yank the script
-     * out from under a sentence in progress.
+     * The default-layout preference is applied on initial startup and whenever
+     * the user explicitly changes [SettingsSnapshot.defaultLayout] in Settings;
+     * toggling unrelated settings leaves the active session [mode] intact.
      */
     private fun applySettings(settings: SettingsSnapshot) {
         val previous = snapshot
         snapshot = settings
         ready = true
-        if (!defaultLayoutApplied) {
+        if (!defaultLayoutApplied || settings.defaultLayout != previous.defaultLayout) {
             defaultLayoutApplied = true
             mode = modeForPreference(settings.defaultLayout)
             activeNepaliMode = resolveNepaliMode(mode)
@@ -209,7 +210,7 @@ internal class KeyboardController(
         if (settings.autoTransliterate != previous.autoTransliterate && composer.hasRomanInput) {
             val roman = composer.romanText()
             composingPreview = if (settings.autoTransliterate) {
-                composer.previewTransliteration(settings.devanagariNumerals)
+                composer.previewTransliteration(usesDevanagariNumerals())
             } else {
                 roman
             }
@@ -235,10 +236,10 @@ internal class KeyboardController(
     // Session lifecycle (called by the service)
     // -----------------------------------------------------------------------
 
-    /** Input view became visible: a fresh session starts here. */
+    /** Input view became visible: a fresh session starts here while preserving the active script mode. */
     fun onInputViewShown() {
         cancelPendingSpace()
-        defaultLayoutApplied = false
+        inputViewVisible = true
         panel = ImePanel.NONE
         clearWrite()
         clearUndo()
@@ -251,8 +252,7 @@ internal class KeyboardController(
         composingPreview = ""
         justInsertedDanda = false
         composer.reset(host.inputConnection)
-        mode = modeForPreference(snapshot.defaultLayout)
-        activeNepaliMode = resolveNepaliMode(mode)
+        voiceInputAvailable = host.hasVoiceInputMethod()
         shift = initialShift()
         syncClipboardObservation()
         publish(layout = layoutForCurrentState())
@@ -262,6 +262,7 @@ internal class KeyboardController(
     /** Input view hidden: nothing may keep writing into the editor. */
     fun onInputViewHidden() {
         cancelPendingSpace()
+        inputViewVisible = false
         composer.reset(host.inputConnection)
         panel = ImePanel.NONE
         clearWrite()
@@ -296,6 +297,7 @@ internal class KeyboardController(
         symbolsAlt = false
         devanagariAlt = false
         shift = initialShift()
+        syncClipboardObservation()
         publish(layout = layoutForCurrentState())
         refreshCandidates()
     }
@@ -303,6 +305,7 @@ internal class KeyboardController(
     /** The editor went away with no successor. */
     fun editorFinished() {
         cancelPendingSpace()
+        inputViewVisible = false
         composer.reset(host.inputConnection)
         composer.clearBuffer()
         clearUndo()
@@ -310,8 +313,17 @@ internal class KeyboardController(
         composingPreview = ""
         justInsertedDanda = false
         generation++
+        syncClipboardObservation()
         publish()
         flushLearning()
+    }
+
+    /** Service is being torn down: release any external listeners immediately. */
+    fun onDestroy() {
+        cancelPendingSpace()
+        inputViewVisible = false
+        clipboardObserving = false
+        runtime.clipboard.stopObservation()
     }
 
     /**
@@ -397,6 +409,7 @@ internal class KeyboardController(
             KeyKind.CLIPBOARD -> togglePanel(ImePanel.CLIPBOARD)
             KeyKind.SETTINGS -> host.openSettings()
             KeyKind.HIDE -> host.hideInputView()
+            KeyKind.VOICE -> onVoiceInputRequested()
             KeyKind.ONE_HANDED -> toggleOneHanded()
             else -> Unit
         }
@@ -526,24 +539,31 @@ internal class KeyboardController(
 
         if (!usesComposition(editor) || !isRomanKey(text)) {
             if (composer.hasRomanInput) {
-                // A digit, symbol or matra ends the romanized word: commit the
-                // literal Roman text without transliterating, then insert literally.
-                commitRoman(ic, correctedWord = null, transliterate = false)
+                val shouldConvert = usesComposition(editor) && isTransliterationPunctuation(text)
+                commitRoman(ic, correctedWord = null, transliterate = shouldConvert)
             }
             composer.commitText(
                 ic = ic,
                 text = text,
                 addSpaceAfter = false,
-                devanagariDigits = snapshot.devanagariNumerals,
+                devanagariDigits = false,
             )
             afterLiteralCommit(text)
             return
         }
 
+        if (!composer.hasRomanInput && !composer.hasWordCharAfterCaret(ic)) {
+            val preceding = composer.trailingAsciiWordAtCaret(ic)
+            if (preceding != null) {
+                composer.reopenComposition(ic, preceding, preceding)
+            }
+        }
+
+        val devanagariDigits = usesDevanagariNumerals(editor)
         composer.typeRoman(ic, text)
         val roman = composer.romanText()
         composingPreview = if (snapshot.autoTransliterate) {
-            composer.previewTransliteration(snapshot.devanagariNumerals)
+            composer.previewTransliteration(devanagariDigits)
         } else {
             roman
         }
@@ -557,18 +577,20 @@ internal class KeyboardController(
         clearUndo()
         val text = key.output
         val ic = host.inputConnection ?: return
-        val hadWord = composer.hasRomanInput
-        val prevRoman = if (hadWord) composer.romanText() else ""
-        if (hadWord) {
-            commitRoman(ic, correctedWord = null, transliterate = false)
-        }
         val currentLayout = layoutId()
+        val hadWord = composer.hasRomanInput
+        val allowPeriodTransliteration = currentLayout != LayoutId.EMAIL && currentLayout != LayoutId.URI
+        val committedWord = if (hadWord) {
+            val shouldTransliterate = key.kind != KeyKind.PERIOD || allowPeriodTransliteration
+            commitRoman(ic, correctedWord = null, transliterate = shouldTransliterate)
+        } else {
+            ""
+        }
         val out = if (key.kind == KeyKind.PERIOD &&
             mode != KeyboardMode.ENGLISH &&
-            currentLayout != LayoutId.EMAIL &&
-            currentLayout != LayoutId.URI
+            allowPeriodTransliteration
         ) {
-            val prevChar = if (hadWord) prevRoman.lastOrNull() else composer.readTextBefore(ic, 1)?.lastOrNull()
+            val prevChar = if (hadWord) committedWord.lastOrNull() else composer.readTextBefore(ic, 1)?.lastOrNull()
             val afterAsciiToken = prevChar != null &&
                 (prevChar in '0'..'9' || prevChar in 'a'..'z' || prevChar in 'A'..'Z')
             if (afterAsciiToken) "." else "\u0964"
@@ -583,7 +605,9 @@ internal class KeyboardController(
     private fun typePunctuationLiteral(text: String) {
         clearUndo()
         val ic = host.inputConnection ?: return
-        if (composer.hasRomanInput) commitRoman(ic, correctedWord = null, transliterate = false)
+        if (composer.hasRomanInput) {
+            commitRoman(ic, correctedWord = null, transliterate = isTransliterationPunctuation(text))
+        }
         composer.commitText(ic, text, addSpaceAfter = false, devanagariDigits = false)
         justInsertedDanda = false
         afterLiteralCommit(text)
@@ -653,7 +677,7 @@ internal class KeyboardController(
             if (composer.hasRomanInput) {
                 val roman = composer.romanText()
                 composingPreview = if (snapshot.autoTransliterate) {
-                    composer.previewTransliteration(snapshot.devanagariNumerals)
+                    composer.previewTransliteration(usesDevanagariNumerals())
                 } else {
                     roman
                 }
@@ -671,13 +695,29 @@ internal class KeyboardController(
         //    shows the original English word + all alternatives (Gboard / Hamro standard).
         composingPreview = ""
         val deleted = composer.deleteClusterAndReturn(ic)
-        if (deleted == " " && mode == KeyboardMode.ROMAN && !host.editorDescriptor.sensitive) {
-            val trailing = composer.readTextBefore(ic, CONTEXT_LOOKBACK)?.let { composer.trailingWord(it) }
-            if (trailing != null) {
-                val roman = composer.popRecentCommitIfMatches(trailing)
-                if (roman != null && composer.reopenComposition(ic, trailing, roman)) {
-                    composingPreview = trailing
-                    seedRomanCandidates(roman, trailing)
+        if (mode == KeyboardMode.ROMAN && !host.editorDescriptor.sensitive) {
+            if (deleted == " ") {
+                val trailing = composer.readTextBefore(ic, CONTEXT_LOOKBACK)?.let { composer.trailingWord(it) }
+                if (trailing != null) {
+                    val roman = composer.popRecentCommitIfMatches(trailing)
+                    if (roman != null && composer.reopenComposition(ic, trailing, roman)) {
+                        composingPreview = trailing
+                        seedRomanCandidates(roman, trailing)
+                        publish()
+                        refreshCandidates()
+                        return
+                    }
+                }
+            }
+            if (deleted != null && !composer.hasWordCharAfterCaret(ic)) {
+                val trailingAscii = composer.trailingAsciiWordAtCaret(ic)
+                if (trailingAscii != null && composer.reopenComposition(ic, trailingAscii, trailingAscii)) {
+                    composingPreview = if (snapshot.autoTransliterate) {
+                        composer.previewTransliteration(snapshot.devanagariNumerals)
+                    } else {
+                        trailingAscii
+                    }
+                    seedRomanCandidates(trailingAscii, composingPreview)
                     publish()
                     refreshCandidates()
                     return
@@ -696,9 +736,9 @@ internal class KeyboardController(
     /**
      * Ends the romanized composition.
      *
-     * Words are only replaced/transliterated when [correctedWord] is provided
-     * (suggestion tap) or when [transliterate] is true (Space with
-     * [SettingsSnapshot.autoTransliterate] enabled). All other commit triggers
+     * Words are replaced/transliterated when [correctedWord] is provided
+     * (suggestion tap) or when [transliterate] is true (Space or punctuation
+     * with [SettingsSnapshot.autoTransliterate] enabled). Other commit triggers
      * keep the literal Roman text as typed.
      */
     private fun commitRoman(
@@ -706,10 +746,12 @@ internal class KeyboardController(
         correctedWord: String?,
         addSpaceAfter: Boolean = false,
         transliterate: Boolean = false,
+        waitMs: Long = SPACE_WAIT_MS,
     ): String {
         if (!composer.hasRomanInput) return ""
         val roman = composer.romanText()
         val shouldTransliterate = correctedWord == null && transliterate && snapshot.autoTransliterate && !keepsLatin(roman)
+        spaceWaitMs = waitMs
         val best = if (shouldTransliterate) tlmBest(roman) else null
         val payload = resolveRomanCommitPayload(
             roman = roman,
@@ -721,7 +763,7 @@ internal class KeyboardController(
             tlmBestText = best?.text,
             bestCommitForm = if (shouldTransliterate && best == null) bestCommitForm() else null,
             phoneticFallback = if (shouldTransliterate && best == null) {
-                composer.previewTransliteration(snapshot.devanagariNumerals)
+                composer.previewTransliteration(usesDevanagariNumerals())
             } else {
                 ""
             },
@@ -768,7 +810,7 @@ internal class KeyboardController(
         if (editor.sensitive || !editor.autoCorrectAllowed) return null
         val roman = composer.romanText()
         if (keepsLatin(roman)) return roman
-        val transliteration = composer.previewTransliteration(snapshot.devanagariNumerals)
+        val transliteration = composer.previewTransliteration(usesDevanagariNumerals(editor))
         if (transliteration.isEmpty()) return null
         val lexicon = runtime.lexicon ?: return null
 
@@ -1007,36 +1049,27 @@ internal class KeyboardController(
     // Layout resolution
     // -----------------------------------------------------------------------
 
-    private fun layoutId(): LayoutId {
-        val editor = host.editorDescriptor
-        when (editor.kind) {
-            EditorKind.NUMBER, EditorKind.DECIMAL, EditorKind.DATE, EditorKind.TIME -> return LayoutId.NUMERIC
-            EditorKind.PHONE -> return LayoutId.PHONE
-            else -> Unit
-        }
-        if (editor.sensitive) return LayoutId.ENGLISH
-        if (showingSymbols) return if (symbolsAlt) LayoutId.SYMBOLS_ALT else LayoutId.SYMBOLS
-        return when (mode) {
-            KeyboardMode.ROMAN -> when (editor.kind) {
-                EditorKind.EMAIL -> LayoutId.EMAIL
-                EditorKind.URI -> LayoutId.URI
-                else -> LayoutId.ROMAN
-            }
+    private fun usesDevanagariNumerals(editor: EditorDescriptor = host.editorDescriptor): Boolean =
+        snapshot.devanagariNumerals && allowsDevanagariNumerals(editor, mode)
 
-            KeyboardMode.NATIVE -> if (devanagariAlt) LayoutId.DEVANAGARI_ALT else LayoutId.DEVANAGARI
-            KeyboardMode.ENGLISH -> LayoutId.ENGLISH
-        }
-    }
+    private fun layoutId(): LayoutId = resolveLayoutId(
+        editor = host.editorDescriptor,
+        mode = mode,
+        showingSymbols = showingSymbols,
+        symbolsAlt = symbolsAlt,
+        devanagariAlt = devanagariAlt,
+    )
 
-    private fun layoutForCurrentState(): KeyboardLayout {
-        val id = layoutId()
-        return LayoutCatalog.resolve(
-            id = id,
-            shifted = shift.isShifted && id.isLetterLayout,
-            numberRow = snapshot.numberRow && id.isLetterLayout,
-            devanagariNumerals = snapshot.devanagariNumerals,
-        )
-    }
+    private fun layoutForCurrentState(): KeyboardLayout = resolveLayout(
+        editor = host.editorDescriptor,
+        mode = mode,
+        showingSymbols = showingSymbols,
+        symbolsAlt = symbolsAlt,
+        devanagariAlt = devanagariAlt,
+        shifted = shift.isShifted,
+        numberRow = snapshot.numberRow,
+        devanagariNumerals = snapshot.devanagariNumerals,
+    )
 
     // -----------------------------------------------------------------------
     // Candidates
@@ -1095,7 +1128,7 @@ internal class KeyboardController(
                 generation = request,
                 buffer = roman,
                 previousWord = contextWordBeforeCaret(),
-                devanagariDigits = snapshot.devanagariNumerals,
+                devanagariDigits = usesDevanagariNumerals(editor),
                 leftContext = leftContext(),
             )
             publish()
@@ -1394,6 +1427,21 @@ internal class KeyboardController(
         host.switchToNextInputMethod()
     }
 
+    override fun onVoiceInputRequested() {
+        flushPendingSpace()
+        if (host.editorDescriptor.sensitive) return
+        host.inputConnection?.let { ic ->
+            if (composer.hasRomanInput) {
+                commitRoman(ic, correctedWord = bestCommitForm())
+                candidates = emptyList()
+            }
+        }
+        panel = ImePanel.NONE
+        clearWrite()
+        publish()
+        host.switchToVoiceInputMethod()
+    }
+
     override fun onOneHandedChanged(side: OneHandedSide) {
         oneHanded = side
         scope.launch { runtime.settings.setOneHanded(side) }
@@ -1469,7 +1517,11 @@ internal class KeyboardController(
     // -----------------------------------------------------------------------
 
     private fun syncClipboardObservation() {
-        val shouldObserve = snapshot.clipboardEnabled
+        val shouldObserve = shouldObserveClipboard(
+            inputViewVisible = inputViewVisible,
+            clipboardEnabled = snapshot.clipboardEnabled,
+            editorSensitive = host.editorDescriptor.sensitive,
+        )
         if (shouldObserve == clipboardObserving) return
         clipboardObserving = shouldObserve
         if (shouldObserve) {
@@ -1522,6 +1574,7 @@ internal class KeyboardController(
     private fun publish(layout: KeyboardLayout? = null) {
         val current = _state.value
         val resolvedLayout = layout ?: current.layout ?: layoutForCurrentState()
+        val editor = host.editorDescriptor
         val next = ImeUiState(
             ready = ready,
             mode = mode,
@@ -1532,13 +1585,14 @@ internal class KeyboardController(
             showingSymbols = showingSymbols,
             symbolsAlt = symbolsAlt,
             devanagariAlt = devanagariAlt,
-            editor = host.editorDescriptor,
+            editor = editor,
             candidates = candidates,
             candidatesLoading = candidatesLoading,
             romanBuffer = composer.romanText(),
             composingPreview = composingPreview,
             suggestionsVisible = snapshot.showSuggestions,
             toolbarVisible = snapshot.showToolbar,
+            voiceInputAvailable = voiceInputAvailable,
             numberRow = snapshot.numberRow,
             devanagariNumerals = snapshot.devanagariNumerals,
             autoTransliterate = snapshot.autoTransliterate,
@@ -1556,8 +1610,8 @@ internal class KeyboardController(
             oneHandedWidthFraction = snapshot.oneHandedWidthFraction,
             keyboardHeightScale = snapshot.keyboardHeightScale,
             keyRoundnessScale = snapshot.keyRoundnessScale,
-            clipboardEntries = clipboardEntries,
-            clipboardEnabled = snapshot.clipboardEnabled,
+            clipboardEntries = if (editor.sensitive) emptyList() else clipboardEntries,
+            clipboardEnabled = snapshot.clipboardEnabled && !editor.sensitive,
             emojiRecents = emojiRecents,
             emojiQuery = emojiQuery,
             emojiCategory = emojiCategory,
@@ -1581,6 +1635,67 @@ internal class KeyboardController(
         const val HEIGHT_PERSIST_DELAY_MS = 220L
         const val WRITE_WAIT_MS = 15_000L
 
+        internal fun shouldObserveClipboard(
+            inputViewVisible: Boolean,
+            clipboardEnabled: Boolean,
+            editorSensitive: Boolean,
+        ): Boolean = inputViewVisible && clipboardEnabled && !editorSensitive
+
+        /**
+         * Devanagari numerals apply only in Nepali letter modes (`ROMAN` and `NATIVE`)
+         * and their symbols layers on plain text fields, never in English mode or
+         * structured/sensitive fields.
+         */
+        fun allowsDevanagariNumerals(editor: EditorDescriptor, mode: KeyboardMode): Boolean =
+            !editor.sensitive &&
+                (editor.kind == EditorKind.TEXT || editor.kind == EditorKind.MULTILINE) &&
+                mode != KeyboardMode.ENGLISH
+
+        fun resolveLayoutId(
+            editor: EditorDescriptor,
+            mode: KeyboardMode,
+            showingSymbols: Boolean,
+            symbolsAlt: Boolean,
+            devanagariAlt: Boolean,
+        ): LayoutId {
+            when (editor.kind) {
+                EditorKind.NUMBER, EditorKind.DECIMAL, EditorKind.DATE, EditorKind.TIME -> return LayoutId.NUMERIC
+                EditorKind.PHONE -> return LayoutId.PHONE
+                else -> Unit
+            }
+            if (editor.sensitive) return LayoutId.ENGLISH
+            if (showingSymbols) return if (symbolsAlt) LayoutId.SYMBOLS_ALT else LayoutId.SYMBOLS
+            return when (mode) {
+                KeyboardMode.ROMAN -> when (editor.kind) {
+                    EditorKind.EMAIL -> LayoutId.EMAIL
+                    EditorKind.URI -> LayoutId.URI
+                    else -> LayoutId.ROMAN
+                }
+
+                KeyboardMode.NATIVE -> if (devanagariAlt) LayoutId.DEVANAGARI_ALT else LayoutId.DEVANAGARI
+                KeyboardMode.ENGLISH -> LayoutId.ENGLISH
+            }
+        }
+
+        fun resolveLayout(
+            editor: EditorDescriptor,
+            mode: KeyboardMode,
+            showingSymbols: Boolean,
+            symbolsAlt: Boolean,
+            devanagariAlt: Boolean,
+            shifted: Boolean,
+            numberRow: Boolean,
+            devanagariNumerals: Boolean,
+        ): KeyboardLayout {
+            val id = resolveLayoutId(editor, mode, showingSymbols, symbolsAlt, devanagariAlt)
+            return LayoutCatalog.resolve(
+                id = id,
+                shifted = shifted && id.isLetterLayout,
+                numberRow = numberRow && id.isLetterLayout,
+                devanagariNumerals = devanagariNumerals && allowsDevanagariNumerals(editor, mode),
+            )
+        }
+
         internal fun resolveNepaliMode(mode: KeyboardMode): KeyboardMode = when (mode) {
             KeyboardMode.ROMAN, KeyboardMode.NATIVE -> mode
             KeyboardMode.ENGLISH -> KeyboardMode.ROMAN
@@ -1602,6 +1717,14 @@ internal class KeyboardController(
                 }
             }
             return hasLetter
+        }
+
+        internal fun isTransliterationPunctuation(text: String): Boolean {
+            if (text.length != 1) return false
+            return when (text[0]) {
+                '.', ',', '!', '?', ';', ':', ')', ']', '}', '"', '\u0964', '\u0965', '\u2026' -> true
+                else -> false
+            }
         }
 
         internal fun resolveRomanCommitPayload(

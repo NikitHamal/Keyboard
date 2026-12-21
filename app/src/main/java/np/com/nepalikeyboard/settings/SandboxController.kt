@@ -20,11 +20,13 @@ import np.com.nepalikeyboard.engine.CandidateKind
 import np.com.nepalikeyboard.engine.PhoneticEngine
 import np.com.nepalikeyboard.engine.unicode.Devanagari
 import np.com.nepalikeyboard.engine.unicode.Graphemes
+import np.com.nepalikeyboard.ime.CompositionController
 import np.com.nepalikeyboard.ime.EditorDescriptor
 import np.com.nepalikeyboard.ime.ImePanel
 import np.com.nepalikeyboard.ime.ImeRuntime
 import np.com.nepalikeyboard.ime.ImeUiState
 import np.com.nepalikeyboard.ime.KeyboardActionSink
+import np.com.nepalikeyboard.ime.KeyboardController
 import np.com.nepalikeyboard.ime.KeyboardMode
 import np.com.nepalikeyboard.ime.ShiftState
 import np.com.nepalikeyboard.ime.WriteStatus
@@ -191,6 +193,7 @@ class SandboxController(
             KeyKind.CLIPBOARD -> togglePanel(ImePanel.CLIPBOARD)
             KeyKind.SETTINGS -> togglePanel(ImePanel.LAYOUT)
             KeyKind.HIDE -> { /* the sandbox has nothing to hide */ }
+            KeyKind.VOICE -> onVoiceInputRequested()
             KeyKind.ONE_HANDED -> onOneHandedChanged(
                 if (oneHanded == OneHandedSide.OFF) OneHandedSide.LEFT else OneHandedSide.OFF,
             )
@@ -202,7 +205,12 @@ class SandboxController(
     override fun onKeyLongPressed(key: KeyDef, option: String?) {
         if (option != null) {
             if (key.kind == KeyKind.PERIOD || key.kind == KeyKind.COMMA) {
-                if (roman.isNotEmpty()) commitRoman(corrected = null)
+                if (roman.isNotEmpty()) {
+                    commitRoman(
+                        corrected = null,
+                        transliterate = KeyboardController.isTransliterationPunctuation(option),
+                    )
+                }
                 insert(option)
                 afterInsert(option)
             } else {
@@ -263,10 +271,17 @@ class SandboxController(
     private fun typeCharacter(text: String) {
         if (text.isEmpty()) return
         if (mode != KeyboardMode.ROMAN || !isRomanKey(text)) {
-            if (roman.isNotEmpty()) commitRoman(corrected = null, transliterate = false)
+            if (roman.isNotEmpty()) {
+                val shouldConvert = mode == KeyboardMode.ROMAN &&
+                    KeyboardController.isTransliterationPunctuation(text)
+                commitRoman(corrected = null, transliterate = shouldConvert)
+            }
             insert(text)
             afterInsert(text)
             return
+        }
+        if (roman.isEmpty()) {
+            reopenTrailingAsciiWord()
         }
         roman.append(text)
         preview = roman.toString()
@@ -278,10 +293,9 @@ class SandboxController(
     private fun typePunctuation(key: KeyDef) {
         val text = key.output
         val hadWord = roman.isNotEmpty()
-        val prevRoman = if (hadWord) roman.toString() else ""
-        if (hadWord) commitRoman(corrected = null, transliterate = false)
+        val committedWord = if (hadWord) commitRoman(corrected = null, transliterate = true) else ""
         val out = if (key.kind == KeyKind.PERIOD && mode != KeyboardMode.ENGLISH) {
-            val prevChar = if (hadWord) prevRoman.lastOrNull() else buffer.substring(0, caret).lastOrNull()
+            val prevChar = if (hadWord) committedWord.lastOrNull() else buffer.substring(0, caret).lastOrNull()
             val afterAscii = prevChar != null &&
                 (prevChar in '0'..'9' || prevChar in 'a'..'z' || prevChar in 'A'..'Z')
             if (afterAscii) "." else "\u0964"
@@ -332,11 +346,31 @@ class SandboxController(
         if (target < 0) return
         buffer.delete(target, caret)
         caret = target
+        if (mode == KeyboardMode.ROMAN && reopenTrailingAsciiWord()) {
+            preview = roman.toString()
+            publish()
+            refreshCandidates()
+            return
+        }
         publish()
     }
 
-    private fun commitRoman(corrected: String?, transliterate: Boolean = false) {
-        if (roman.isEmpty()) return
+    private fun reopenTrailingAsciiWord(): Boolean {
+        if (caret <= 0 || caret > buffer.length) return false
+        if (caret < buffer.length) {
+            val next = buffer[caret]
+            if (next in 'a'..'z' || next in 'A'..'Z' || Devanagari.isDevanagariBlock(next)) return false
+        }
+        val trailing = CompositionController.trailingAsciiWord(buffer.substring(0, caret)) ?: return false
+        buffer.delete(caret - trailing.length, caret)
+        caret -= trailing.length
+        roman.setLength(0)
+        roman.append(trailing)
+        return true
+    }
+
+    private fun commitRoman(corrected: String?, transliterate: Boolean = false): String {
+        if (roman.isEmpty()) return ""
         val raw = roman.toString()
         val keepLatin = runtime.tlm?.keepsLatin(raw) == true || runtime.learning.keepsLatin(raw)
         val shouldTransliterate = corrected == null && transliterate && snapshot.autoTransliterate && !keepLatin
@@ -356,6 +390,7 @@ class SandboxController(
         candidates = emptyList()
         lastCommit = payload
         publish()
+        return payload
     }
 
     private var joinNext = false
@@ -595,6 +630,8 @@ class SandboxController(
 
     override fun onSwitchInputMethod() = Unit
 
+    override fun onVoiceInputRequested() = Unit
+
     override fun onCandidatesReady(generation: Long, candidates: List<Candidate>, predictionOnly: Boolean, isFinal: Boolean) {
         if (generation != this.generation) return
         this.candidates = candidates
@@ -661,7 +698,7 @@ class SandboxController(
             id = id,
             shifted = shift.isShifted && id.isLetterLayout,
             numberRow = snapshot.numberRow && id.isLetterLayout,
-            devanagariNumerals = snapshot.devanagariNumerals,
+            devanagariNumerals = snapshot.devanagariNumerals && mode != KeyboardMode.ENGLISH,
         )
     }
 
@@ -691,6 +728,7 @@ class SandboxController(
             composingPreview = preview,
             suggestionsVisible = snapshot.showSuggestions,
             toolbarVisible = snapshot.showToolbar,
+            voiceInputAvailable = false,
             numberRow = snapshot.numberRow,
             devanagariNumerals = snapshot.devanagariNumerals,
             autoTransliterate = snapshot.autoTransliterate,

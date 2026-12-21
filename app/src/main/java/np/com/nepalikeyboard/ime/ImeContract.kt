@@ -144,6 +144,7 @@ data class ImeUiState(
 
     val suggestionsVisible: Boolean = true,
     val toolbarVisible: Boolean = true,
+    val voiceInputAvailable: Boolean = false,
     val numberRow: Boolean = false,
     val devanagariNumerals: Boolean = false,
     val autoTransliterate: Boolean = true,
@@ -264,6 +265,9 @@ interface KeyboardActionSink : ImeKeySink {
 
     /** Opens the system input-method picker. */
     fun onSwitchInputMethod()
+
+    /** Switches to an enabled system voice input method subtype. */
+    fun onVoiceInputRequested()
 
     /** Runs a writing tool on the selection, or on the whole field when nothing is selected. */
     fun onWriteToolRequested(tool: WriteTool) = Unit
