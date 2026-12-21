@@ -134,6 +134,12 @@ internal fun TypingPreferences(snapshot: SettingsSnapshot, writer: SettingsWrite
                 onCheckedChange = { value -> writer.write { it.setShowSuggestions(value) } },
             )
             SettingSwitchRow(
+                title = stringResource(R.string.setting_smart_utilities),
+                description = stringResource(R.string.setting_smart_utilities_desc),
+                checked = snapshot.smartUtilitiesEnabled,
+                onCheckedChange = { value -> writer.write { it.setSmartUtilitiesEnabled(value) } },
+            )
+            SettingSwitchRow(
                 title = stringResource(R.string.setting_auto_capitalization),
                 description = stringResource(R.string.setting_auto_capitalization_desc),
                 checked = snapshot.autoCapitalize,

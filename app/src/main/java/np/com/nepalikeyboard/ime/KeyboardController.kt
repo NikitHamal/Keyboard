@@ -216,6 +216,11 @@ internal class KeyboardController(
             }
             seedRomanCandidates(roman, composingPreview)
             refreshCandidates()
+        } else if (
+            settings.smartUtilitiesEnabled != previous.smartUtilitiesEnabled ||
+            settings.devanagariNumerals != previous.devanagariNumerals
+        ) {
+            refreshCandidates()
         }
         if (settings.keyboardHeightScale != previous.keyboardHeightScale) {
             // The view applies its own size immediately; this keeps the persisted
@@ -898,6 +903,22 @@ internal class KeyboardController(
         flushPendingSpace()
         clearUndo()
         val ic = host.inputConnection ?: return
+        if (candidate.kind == CandidateKind.UTILITY) {
+            // Replace the matched trigger span atomically and never learn utility outputs.
+            composer.commitUtility(
+                ic = ic,
+                replaceLeftChars = candidate.replaceLeftChars,
+                replacement = candidate.text,
+                addSpaceAfter = true,
+            )
+            lastCommittedWord = null
+            composingPreview = ""
+            justInsertedDanda = false
+            candidates = emptyList()
+            updateShiftAfterEdit()
+            refreshCandidates()
+            return
+        }
         if (composer.hasRomanInput) {
             val roman = composer.romanText()
             if (candidate.joinPrev && snapshot.joinPadayog) {
@@ -1116,6 +1137,7 @@ internal class KeyboardController(
         generation++
         val request = generation
 
+        val utilitiesEnabled = snapshot.smartUtilitiesEnabled && snapshot.showSuggestions && !editor.sensitive
         if (romanComposing) {
             candidatesLoading = true
             val roman = composer.romanText()
@@ -1130,6 +1152,7 @@ internal class KeyboardController(
                 previousWord = contextWordBeforeCaret(),
                 devanagariDigits = usesDevanagariNumerals(editor),
                 leftContext = leftContext(),
+                smartUtilitiesEnabled = utilitiesEnabled,
             )
             publish()
             return
@@ -1155,6 +1178,9 @@ internal class KeyboardController(
             generation = request,
             previousWord = previous,
             devanagariPrefix = prefix,
+            devanagariDigits = usesDevanagariNumerals(editor),
+            leftContext = leftContext(),
+            smartUtilitiesEnabled = utilitiesEnabled,
         )
         publish()
     }
@@ -1171,11 +1197,12 @@ internal class KeyboardController(
         if (!predictionOnly && composer.hasRomanInput && snapshot.autoTransliterate) {
             val roman = composer.romanText()
             val top = if (!keepsLatin(roman)) {
-                resolved.firstOrNull { it.kind != CandidateKind.LITERAL } ?: resolved.firstOrNull()
+                resolved.firstOrNull { it.kind != CandidateKind.LITERAL && it.kind != CandidateKind.UTILITY }
+                    ?: resolved.firstOrNull { it.kind != CandidateKind.UTILITY }
             } else {
-                resolved.firstOrNull()
+                resolved.firstOrNull { it.kind != CandidateKind.UTILITY }
             }
-            if (top != null && top.kind != CandidateKind.PREDICTION) {
+            if (top != null && top.kind != CandidateKind.PREDICTION && top.kind != CandidateKind.UTILITY) {
                 composingPreview = top.text
             }
         }

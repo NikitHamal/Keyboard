@@ -420,6 +420,48 @@ internal class CompositionController(
         }
     }
 
+    /**
+     * Commits a utility chip replacement: clears any active composing region, deletes
+     * [replaceLeftChars] UTF-16 characters immediately left of it, and inserts [replacement]
+     * in one batch edit without recording it as a learned/reopenable roman commit.
+     */
+    fun commitUtility(
+        ic: InputConnection,
+        replaceLeftChars: Int,
+        replacement: String,
+        addSpaceAfter: Boolean = true,
+    ) {
+        val hadComposition = composingActive
+        buffer.setLength(0)
+        composingActive = false
+        resetField()
+        try {
+            ic.beginBatchEdit()
+            try {
+                if (hadComposition) {
+                    ic.setComposingText("", 1)
+                }
+                if (replaceLeftChars > 0) {
+                    ic.deleteSurroundingText(replaceLeftChars, 0)
+                    mirrorDeleteLast(replaceLeftChars)
+                }
+                if (replacement.isNotEmpty()) {
+                    ic.commitText(replacement, 1)
+                    mirrorAppend(replacement)
+                }
+                if (addSpaceAfter) {
+                    ic.commitText(" ", 1)
+                    mirrorAppend(" ")
+                }
+            } finally {
+                ic.endBatchEdit()
+            }
+            touched()
+        } catch (_: RuntimeException) {
+            invalidateMirror()
+        }
+    }
+
     /** Deletes exactly one grapheme cluster. Returns true when something was deleted. */
     fun deleteCluster(ic: InputConnection): Boolean = deleteClusterAndReturn(ic) != null
 
