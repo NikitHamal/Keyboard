@@ -482,9 +482,8 @@ internal class KeyboardController(
 
         if (!usesComposition(editor) || !isRomanKey(text)) {
             if (composer.hasRomanInput) {
-                // A digit, symbol or matra ends the romanized word: commit the
-                // literal Roman text without transliterating, then insert literally.
-                commitRoman(ic, correctedWord = null, transliterate = false)
+                val shouldConvert = usesComposition(editor) && isTransliterationPunctuation(text)
+                commitRoman(ic, correctedWord = null, transliterate = shouldConvert)
             }
             composer.commitText(
                 ic = ic,
@@ -494,6 +493,13 @@ internal class KeyboardController(
             )
             afterLiteralCommit(text)
             return
+        }
+
+        if (!composer.hasRomanInput && !composer.hasWordCharAfterCaret(ic)) {
+            val preceding = composer.trailingAsciiWordAtCaret(ic)
+            if (preceding != null) {
+                composer.reopenComposition(ic, preceding, preceding)
+            }
         }
 
         composer.typeRoman(ic, text)
@@ -512,18 +518,20 @@ internal class KeyboardController(
     private fun typePunctuation(key: KeyDef) {
         val text = key.output
         val ic = host.inputConnection ?: return
-        val hadWord = composer.hasRomanInput
-        val prevRoman = if (hadWord) composer.romanText() else ""
-        if (hadWord) {
-            commitRoman(ic, correctedWord = null, transliterate = false)
-        }
         val currentLayout = layoutId()
+        val hadWord = composer.hasRomanInput
+        val allowPeriodTransliteration = currentLayout != LayoutId.EMAIL && currentLayout != LayoutId.URI
+        val committedWord = if (hadWord) {
+            val shouldTransliterate = key.kind != KeyKind.PERIOD || allowPeriodTransliteration
+            commitRoman(ic, correctedWord = null, transliterate = shouldTransliterate)
+        } else {
+            ""
+        }
         val out = if (key.kind == KeyKind.PERIOD &&
             mode != KeyboardMode.ENGLISH &&
-            currentLayout != LayoutId.EMAIL &&
-            currentLayout != LayoutId.URI
+            allowPeriodTransliteration
         ) {
-            val prevChar = if (hadWord) prevRoman.lastOrNull() else composer.readTextBefore(ic, 1)?.lastOrNull()
+            val prevChar = if (hadWord) committedWord.lastOrNull() else composer.readTextBefore(ic, 1)?.lastOrNull()
             val afterAsciiToken = prevChar != null &&
                 (prevChar in '0'..'9' || prevChar in 'a'..'z' || prevChar in 'A'..'Z')
             if (afterAsciiToken) "." else "\u0964"
@@ -537,7 +545,9 @@ internal class KeyboardController(
 
     private fun typePunctuationLiteral(text: String) {
         val ic = host.inputConnection ?: return
-        if (composer.hasRomanInput) commitRoman(ic, correctedWord = null, transliterate = false)
+        if (composer.hasRomanInput) {
+            commitRoman(ic, correctedWord = null, transliterate = isTransliterationPunctuation(text))
+        }
         composer.commitText(ic, text, addSpaceAfter = false, devanagariDigits = false)
         justInsertedDanda = false
         afterLiteralCommit(text)
@@ -622,13 +632,29 @@ internal class KeyboardController(
         //    shows the original English word + all alternatives (Gboard / Hamro standard).
         composingPreview = ""
         val deleted = composer.deleteClusterAndReturn(ic)
-        if (deleted == " " && mode == KeyboardMode.ROMAN && !host.editorDescriptor.sensitive) {
-            val trailing = composer.readTextBefore(ic, CONTEXT_LOOKBACK)?.let { composer.trailingWord(it) }
-            if (trailing != null) {
-                val roman = composer.popRecentCommitIfMatches(trailing)
-                if (roman != null && composer.reopenComposition(ic, trailing, roman)) {
-                    composingPreview = trailing
-                    seedRomanCandidates(roman, trailing)
+        if (mode == KeyboardMode.ROMAN && !host.editorDescriptor.sensitive) {
+            if (deleted == " ") {
+                val trailing = composer.readTextBefore(ic, CONTEXT_LOOKBACK)?.let { composer.trailingWord(it) }
+                if (trailing != null) {
+                    val roman = composer.popRecentCommitIfMatches(trailing)
+                    if (roman != null && composer.reopenComposition(ic, trailing, roman)) {
+                        composingPreview = trailing
+                        seedRomanCandidates(roman, trailing)
+                        publish()
+                        refreshCandidates()
+                        return
+                    }
+                }
+            }
+            if (deleted != null && !composer.hasWordCharAfterCaret(ic)) {
+                val trailingAscii = composer.trailingAsciiWordAtCaret(ic)
+                if (trailingAscii != null && composer.reopenComposition(ic, trailingAscii, trailingAscii)) {
+                    composingPreview = if (snapshot.autoTransliterate) {
+                        composer.previewTransliteration(snapshot.devanagariNumerals)
+                    } else {
+                        trailingAscii
+                    }
+                    seedRomanCandidates(trailingAscii, composingPreview)
                     publish()
                     refreshCandidates()
                     return
@@ -647,9 +673,9 @@ internal class KeyboardController(
     /**
      * Ends the romanized composition.
      *
-     * Words are only replaced/transliterated when [correctedWord] is provided
-     * (suggestion tap) or when [transliterate] is true (Space with
-     * [SettingsSnapshot.autoTransliterate] enabled). All other commit triggers
+     * Words are replaced/transliterated when [correctedWord] is provided
+     * (suggestion tap) or when [transliterate] is true (Space or punctuation
+     * with [SettingsSnapshot.autoTransliterate] enabled). Other commit triggers
      * keep the literal Roman text as typed.
      */
     private fun commitRoman(
@@ -657,10 +683,12 @@ internal class KeyboardController(
         correctedWord: String?,
         addSpaceAfter: Boolean = false,
         transliterate: Boolean = false,
+        waitMs: Long = SPACE_WAIT_MS,
     ): String {
         if (!composer.hasRomanInput) return ""
         val roman = composer.romanText()
         val shouldTransliterate = correctedWord == null && transliterate && snapshot.autoTransliterate && !keepsLatin(roman)
+        spaceWaitMs = waitMs
         val best = if (shouldTransliterate) tlmBest(roman) else null
         val payload = resolveRomanCommitPayload(
             roman = roman,
@@ -1483,6 +1511,14 @@ internal class KeyboardController(
                 }
             }
             return hasLetter
+        }
+
+        internal fun isTransliterationPunctuation(text: String): Boolean {
+            if (text.length != 1) return false
+            return when (text[0]) {
+                '.', ',', '!', '?', ';', ':', ')', ']', '}', '"', '\u0964', '\u0965', '\u2026' -> true
+                else -> false
+            }
         }
 
         internal fun resolveRomanCommitPayload(
