@@ -40,6 +40,7 @@
     <string name="write_unchanged">Looks good. Nothing to change.</string>
     <string name="write_scope_selection">Selected text</string>
     <string name="write_scope_field">Whole field</string>
+    <string name="undo_action">Undo</string>
 
     <string name="action_default">Enter</string>
     <string name="action_none">Enter</string>
