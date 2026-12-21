@@ -39,11 +39,20 @@ internal data class BigramDto(
 )
 
 @Serializable
+internal data class RomanPickOverrideDto(
+    val roman: String,
+    val word: String,
+    val hits: Int = 1,
+    val lastUsed: Long = 0L,
+)
+
+@Serializable
 internal data class LearningPayloadDto(
     val version: Int = 1,
     val words: List<PersonalWordDto> = emptyList(),
     val bigrams: List<BigramDto> = emptyList(),
     val latinWords: List<String> = emptyList(),
+    val romanOverrides: List<RomanPickOverrideDto> = emptyList(),
 )
 
 // ---------------------------------------------------------------------------

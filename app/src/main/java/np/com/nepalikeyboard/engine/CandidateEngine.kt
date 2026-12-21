@@ -314,12 +314,14 @@ class CandidateEngine(
         )
         pendingDeep = !deep && suggestion.pending
         val keepLatin = tlm.keepsLatin(buffer) || learning.keepsLatin(buffer)
+        val preferredOverride = if (keepLatin) null else learning.preferredRomanOverride(buffer)
         return buildTlmCandidates(
             buffer = buffer,
             words = suggestion.words,
             joins = suggestion.joins,
             keepLatin = keepLatin,
             personalWords = learning.personalState.value,
+            preferredOverride = preferredOverride,
         )
     }
 
@@ -437,6 +439,7 @@ class CandidateEngine(
         private const val BUNDLED_BIGRAM_WEIGHT = 40
         private const val LEARNED_BIGRAM_WEIGHT = 35
         private const val LITERAL_TRANSLITERATION_SCORE = Int.MAX_VALUE - 1
+        private const val OVERRIDE_SCORE = 10_001
 
         private val BY_SCORE_DESCENDING = Comparator<Candidate> { a, b -> b.score.compareTo(a.score) }
 
@@ -450,6 +453,7 @@ class CandidateEngine(
             joins: BooleanArray,
             keepLatin: Boolean,
             personalWords: List<np.com.nepalikeyboard.data.PersonalWord>,
+            preferredOverride: String? = null,
         ): List<Candidate> {
             val result = ArrayList<Candidate>(MAX_CANDIDATES)
             val seen = HashSet<String>()
@@ -458,10 +462,34 @@ class CandidateEngine(
             result += Candidate(text = buffer, kind = CandidateKind.LITERAL, score = Int.MAX_VALUE)
             seen.add(buffer)
             seen.add(lowercase)
-            var emitted = 0
+
+            val activeOverride = if (
+                !keepLatin &&
+                !preferredOverride.isNullOrBlank() &&
+                !preferredOverride.equals(buffer, ignoreCase = true)
+            ) {
+                preferredOverride
+            } else {
+                null
+            }
+
+            var hasPrimaryTransliteration = false
+            if (activeOverride != null && seen.add(activeOverride)) {
+                val overrideIndex = words.indexOf(activeOverride)
+                val overrideJoin = if (overrideIndex >= 0) joins.getOrElse(overrideIndex) { false } else false
+                result += Candidate(
+                    text = activeOverride,
+                    hint = buffer,
+                    kind = CandidateKind.TRANSLITERATION,
+                    score = OVERRIDE_SCORE,
+                    joinPrev = overrideJoin,
+                )
+                hasPrimaryTransliteration = true
+            }
+
             for ((index, word) in words.withIndex()) {
                 if (word.equals(buffer, ignoreCase = true) || !seen.add(word)) continue
-                val isPrimaryTransliteration = !keepLatin && emitted == 0
+                val isPrimaryTransliteration = !keepLatin && !hasPrimaryTransliteration
                 result += Candidate(
                     text = word,
                     hint = if (isPrimaryTransliteration) buffer else null,
@@ -469,7 +497,7 @@ class CandidateEngine(
                     score = 10_000 - index,
                     joinPrev = joins.getOrElse(index) { false },
                 )
-                emitted++
+                if (isPrimaryTransliteration) hasPrimaryTransliteration = true
             }
             // A word the user taught the keyboard for exactly this roman key goes right behind the top pick,
             // except when the literal Latin chip itself is the promoted target or matches the personal word.
@@ -481,8 +509,9 @@ class CandidateEngine(
                         it.word !in seen
                 }
                 if (personal != null) {
+                    val insertIndex = if (activeOverride != null) minOf(2, result.size) else minOf(1, result.size)
                     result.add(
-                        minOf(1, result.size),
+                        insertIndex,
                         Candidate(text = personal.word, hint = personal.roman, kind = CandidateKind.PERSONAL, score = 9_000),
                     )
                 }

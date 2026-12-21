@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import np.com.nepalikeyboard.engine.unicode.Devanagari
 import np.com.nepalikeyboard.util.KeyboardLog
 
 private val Context.learningDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -48,10 +49,31 @@ data class PersonalWord(
  *
  * Sensitive (password) fields never call into this class at all.
  */
-class LearningRepository(
+class LearningRepository internal constructor(
     private val context: Context?,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val maxRomanOverrideKeys: Int = MAX_ROMAN_OVERRIDE_KEYS,
+    private val readPayloadJson: (suspend () -> String?)? = null,
+    private val writePayloadJson: (suspend (String) -> Unit)? = null,
 ) {
+    constructor(
+        context: Context?,
+        scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    ) : this(
+        context = context,
+        scope = scope,
+        clock = System::currentTimeMillis,
+        maxRomanOverrideKeys = MAX_ROMAN_OVERRIDE_KEYS,
+        readPayloadJson = null,
+        writePayloadJson = null,
+    )
+
+    internal data class RomanPickEntry(
+        val word: String,
+        val hits: Int,
+        val lastUsed: Long,
+    )
 
     private val lock = Any()
     private val wordCounts = HashMap<String, Int>(256)
@@ -59,9 +81,13 @@ class LearningRepository(
     private val personalWords = LinkedHashMap<String, PersonalWord>(32)
     private val latinSelectionCounts = HashMap<String, Int>(32)
     private val keptLatinWords = HashSet<String>(32)
+    private val romanOverrides = HashMap<String, HashMap<String, RomanPickEntry>>(64)
 
     @Volatile
     private var hasKeptLatinWords = false
+
+    @Volatile
+    private var hasRomanOverrides = false
 
     private val _personalState = MutableStateFlow<List<PersonalWord>>(emptyList())
     val personalState: StateFlow<List<PersonalWord>> = _personalState.asStateFlow()
@@ -198,6 +224,74 @@ class LearningRepository(
     }
 
     /**
+     * Records an explicit suggestion-strip selection of [word] for the active [roman] buffer.
+     *
+     * Tracks hit counts and recency per normalized Romanized key while capping competing
+     * entries at [MAX_COMPETITOR_HITS] so switching preference to a different candidate
+     * overtakes an older override within two taps.
+     */
+    fun recordRomanPick(roman: String, word: String): Int {
+        val key = normalizeRomanKey(roman)
+        val trimmed = word.trim()
+        if (key.isEmpty() || trimmed.isEmpty() || !hasLetter(trimmed) || trimmed.equals(key, ignoreCase = true)) {
+            return 0
+        }
+        val nextHits: Int
+        synchronized(lock) {
+            val bucket = romanOverrides.getOrPut(key) { HashMap(4) }
+            var maxTs = 0L
+            for (entry in bucket.values) {
+                if (entry.lastUsed > maxTs) maxTs = entry.lastUsed
+            }
+            val now = maxOf(clock(), maxTs + 1L)
+            for ((otherWord, otherEntry) in bucket) {
+                if (otherWord != trimmed && otherEntry.hits > MAX_COMPETITOR_HITS) {
+                    bucket[otherWord] = otherEntry.copy(hits = MAX_COMPETITOR_HITS)
+                }
+            }
+            val existing = bucket[trimmed]
+            nextHits = (existing?.hits ?: 0) + 1
+            bucket[trimmed] = RomanPickEntry(word = trimmed, hits = nextHits, lastUsed = now)
+            if (bucket.size > MAX_OVERRIDES_PER_KEY) {
+                pruneBucketLocked(bucket, keepWord = trimmed)
+            }
+            if (romanOverrides.size > maxRomanOverrideKeys) {
+                pruneRomanOverridesLocked(keepKey = key)
+            }
+            hasRomanOverrides = romanOverrides.isNotEmpty()
+        }
+        requestFlush()
+        return nextHits
+    }
+
+    /**
+     * Returns the highest-priority learned override word for [roman], or null when none exists.
+     *
+     * Ranks by hit count descending, breaking ties by most recent selection timestamp.
+     */
+    fun preferredRomanOverride(roman: String): String? {
+        if (!hasRomanOverrides || roman.length < MIN_LATIN_LENGTH) return null
+        val key = normalizeRomanKey(roman)
+        if (key.isEmpty()) return null
+        return synchronized(lock) {
+            val bucket = romanOverrides[key] ?: return@synchronized null
+            var best: RomanPickEntry? = null
+            for (entry in bucket.values) {
+                if (entry.hits < OVERRIDE_MIN_HITS) continue
+                if (best == null ||
+                    entry.hits > best.hits ||
+                    (entry.hits == best.hits && entry.lastUsed > best.lastUsed)
+                ) {
+                    best = entry
+                }
+            }
+            best?.word
+        }
+    }
+
+    internal fun romanOverrideKeyCount(): Int = synchronized(lock) { romanOverrides.size }
+
+    /**
      * Ranking bonus for a candidate word, derived from personal dictionary
      * membership and observed usage. Bounded so that a heavily used word cannot
      * swamp a much more frequent dictionary word.
@@ -264,6 +358,15 @@ class LearningRepository(
                     hasKeptLatinWords = keptLatinWords.isNotEmpty()
                 }
             }
+            if (romanOverrides.isNotEmpty()) {
+                val iterator = romanOverrides.entries.iterator()
+                while (iterator.hasNext()) {
+                    val bucket = iterator.next().value
+                    bucket.remove(word)
+                    if (bucket.isEmpty()) iterator.remove()
+                }
+                hasRomanOverrides = romanOverrides.isNotEmpty()
+            }
         }
         publishPersonal()
         requestFlush()
@@ -278,6 +381,8 @@ class LearningRepository(
             latinSelectionCounts.clear()
             keptLatinWords.clear()
             hasKeptLatinWords = false
+            romanOverrides.clear()
+            hasRomanOverrides = false
         }
         publishPersonal()
         _learnedCountState.value = 0
@@ -302,7 +407,9 @@ class LearningRepository(
     }
 
     suspend fun flush() = withContext(Dispatchers.IO) {
-        val ctx = context ?: return@withContext
+        val ctx = context
+        val writer = writePayloadJson
+        if (ctx == null && writer == null) return@withContext
         val payload = synchronized(lock) {
             val learned = wordCounts.entries.asSequence()
                 .sortedByDescending { it.value }
@@ -317,22 +424,51 @@ class LearningRepository(
                 }
             }
             val latin = keptLatinWords.toList()
-            LearningPayloadDto(words = curated + learned, bigrams = pairs, latinWords = latin)
+            val overrides = romanOverrides.entries.asSequence()
+                .flatMap { (roman, bucket) ->
+                    bucket.values.asSequence().map { entry ->
+                        RomanPickOverrideDto(
+                            roman = roman,
+                            word = entry.word,
+                            hits = entry.hits,
+                            lastUsed = entry.lastUsed,
+                        )
+                    }
+                }
+                .sortedWith(compareByDescending<RomanPickOverrideDto> { it.hits }.thenByDescending { it.lastUsed })
+                .take(MAX_PERSISTED_OVERRIDES)
+                .toList()
+            LearningPayloadDto(
+                words = curated + learned,
+                bigrams = pairs,
+                latinWords = latin,
+                romanOverrides = overrides,
+            )
         }
         try {
-            ctx.learningDataStore.edit { prefs ->
-                prefs[PAYLOAD_KEY] = KeyboardJson.encodeToString(LearningPayloadDto.serializer(), payload)
+            val encoded = KeyboardJson.encodeToString(LearningPayloadDto.serializer(), payload)
+            if (writer != null) {
+                writer(encoded)
+            } else if (ctx != null) {
+                ctx.learningDataStore.edit { prefs ->
+                    prefs[PAYLOAD_KEY] = encoded
+                }
             }
         } catch (error: Exception) {
             KeyboardLog.w("Learning persist failed: ${error.message}")
         }
     }
 
-    private suspend fun restore() = withContext(Dispatchers.IO) {
-        val ctx = context ?: return@withContext
+    internal suspend fun restore() = withContext(Dispatchers.IO) {
+        val ctx = context
+        val reader = readPayloadJson
+        if (ctx == null && reader == null) return@withContext
         val payload = try {
-            val prefs = ctx.learningDataStore.data.first()
-            val raw = prefs[PAYLOAD_KEY] ?: return@withContext
+            val raw = if (reader != null) {
+                reader()
+            } else {
+                ctx!!.learningDataStore.data.first()[PAYLOAD_KEY]
+            } ?: return@withContext
             KeyboardJson.decodeFromString(LearningPayloadDto.serializer(), raw)
         } catch (error: Exception) {
             KeyboardLog.w("Learning restore failed: ${error.message}")
@@ -357,6 +493,30 @@ class LearningRepository(
                 latinSelectionCounts[key] = LATIN_PROMOTION_HITS
             }
             hasKeptLatinWords = keptLatinWords.isNotEmpty()
+            for (dto in payload.romanOverrides) {
+                val key = normalizeRomanKey(dto.roman)
+                val word = dto.word.trim()
+                if (key.isEmpty() || word.isEmpty() || !hasLetter(word) || word.equals(key, ignoreCase = true)) {
+                    continue
+                }
+                val bucket = romanOverrides.getOrPut(key) { HashMap(4) }
+                val hits = dto.hits.coerceAtLeast(1)
+                val lastUsed = dto.lastUsed.coerceAtLeast(0L)
+                val existing = bucket[word]
+                if (existing == null ||
+                    hits > existing.hits ||
+                    (hits == existing.hits && lastUsed > existing.lastUsed)
+                ) {
+                    bucket[word] = RomanPickEntry(word = word, hits = hits, lastUsed = lastUsed)
+                }
+                if (bucket.size > MAX_OVERRIDES_PER_KEY) {
+                    pruneBucketLocked(bucket, keepWord = null)
+                }
+            }
+            if (romanOverrides.size > maxRomanOverrideKeys) {
+                pruneRomanOverridesLocked(keepKey = null)
+            }
+            hasRomanOverrides = romanOverrides.isNotEmpty()
         }
         publishPersonal()
     }
@@ -371,12 +531,62 @@ class LearningRepository(
         wordCounts.keys.retainAll(survivors)
         bigramsByFirst.keys.retainAll(survivors)
         for (bucket in bigramsByFirst.values) bucket.keys.retainAll(survivors)
+        if (romanOverrides.size > maxRomanOverrideKeys) {
+            pruneRomanOverridesLocked(keepKey = null)
+        }
+    }
+
+    private fun pruneBucketLocked(bucket: HashMap<String, RomanPickEntry>, keepWord: String?) {
+        while (bucket.size > MAX_OVERRIDES_PER_KEY) {
+            var weakestWord: String? = null
+            var weakestEntry: RomanPickEntry? = null
+            for ((word, entry) in bucket) {
+                if (word == keepWord) continue
+                if (weakestEntry == null ||
+                    entry.hits < weakestEntry.hits ||
+                    (entry.hits == weakestEntry.hits && entry.lastUsed < weakestEntry.lastUsed)
+                ) {
+                    weakestWord = word
+                    weakestEntry = entry
+                }
+            }
+            if (weakestWord == null) break
+            bucket.remove(weakestWord)
+        }
+    }
+
+    private fun pruneRomanOverridesLocked(keepKey: String?) {
+        val targetSize = (maxRomanOverrideKeys * KEEP_RATIO).toInt().coerceAtLeast(1)
+        val rankedKeys = romanOverrides.entries
+            .sortedWith(
+                compareByDescending<Map.Entry<String, HashMap<String, RomanPickEntry>>> { entry ->
+                    entry.value.values.maxOfOrNull { it.hits } ?: 0
+                }.thenByDescending { entry ->
+                    entry.value.values.maxOfOrNull { it.lastUsed } ?: 0L
+                },
+            )
+            .map { it.key }
+        val survivors = HashSet<String>(targetSize + 1)
+        if (keepKey != null && romanOverrides.containsKey(keepKey)) {
+            survivors.add(keepKey)
+        }
+        for (key in rankedKeys) {
+            if (survivors.size >= targetSize) break
+            survivors.add(key)
+        }
+        romanOverrides.keys.retainAll(survivors)
+        hasRomanOverrides = romanOverrides.isNotEmpty()
     }
 
     companion object {
         private const val MAX_LEARNED_WORDS = 4_000
         private const val MAX_BIGRAM_HEADS = 3_000
         private const val MAX_PERSISTED_LEARNED = 2_500
+        private const val MAX_ROMAN_OVERRIDE_KEYS = 500
+        private const val MAX_OVERRIDES_PER_KEY = 4
+        private const val MAX_PERSISTED_OVERRIDES = 1_000
+        private const val OVERRIDE_MIN_HITS = 1
+        private const val MAX_COMPETITOR_HITS = 2
         private const val MIN_PERSISTED_BIGRAM = 2
         private const val KEEP_RATIO = 0.75f
         private const val PERSONAL_BASE = 900
@@ -385,6 +595,16 @@ class LearningRepository(
         internal const val LATIN_PROMOTION_HITS = 2
         private const val MIN_LATIN_LENGTH = 2
         private val PAYLOAD_KEY = stringPreferencesKey("learning_json")
+
+        internal fun normalizeRomanKey(roman: String): String = normalizeLatinKey(roman)
+
+        private fun hasLetter(text: String): Boolean {
+            for (index in text.indices) {
+                val c = text[index]
+                if (c in 'a'..'z' || c in 'A'..'Z' || Devanagari.isDevanagariBlock(c)) return true
+            }
+            return false
+        }
 
         internal fun normalizeLatinKey(roman: String): String {
             var start = 0
