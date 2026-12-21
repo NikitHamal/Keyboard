@@ -167,4 +167,45 @@ class SlangAndTieredKeepTest {
         assertFalse(engine.keepsLatin("bro"))
         assertEquals("ब्रो", engine.transliterate("bro"))
     }
+
+    @Test
+    fun redditMinedCasualTypingStylesHitLayer1Lookup() {
+        val (engine, direct) = buildEngine()
+        val expected = mapOf(
+            "tmro" to "तिम्रो",
+            "mro" to "मेरो",
+            "molae" to "मलाई",
+            "mlai" to "मलाई",
+            "tme" to "तिमी",
+            "tmi" to "तिमी",
+            "moon" to "मन",
+            "paro" to "पर्यो",
+            "pryo" to "पर्यो",
+            "hjr" to "हजुर",
+            "ksto" to "कस्तो",
+            "rw" to "र",
+            "vayerw" to "भएर",
+            "pugo" to "पुग्यो",
+            "vakar" to "भर्खर",
+            "baira" to "बाहिर",
+            "esma" to "यसमा",
+            "esto" to "यस्तो",
+            "ettikai" to "यत्तिकै",
+            "yei" to "यही",
+            "rexa" to "रहेछ",
+            "vanesi" to "भनेपछि",
+            "garirako" to "गरिरहेको",
+        )
+        for ((rom, dev) in expected) {
+            val cands = engine.candidates(rom, n = 8)
+            assertTrue("Expected $dev in Layer-1 candidates for $rom, got $cands", dev in cands)
+        }
+        // Ambiguous words preserve both casual Nepali and loanword/standard candidates and remain unlocked
+        assertTrue("मून" in engine.candidates("moon", n = 5))
+        assertTrue("पारो" in engine.candidates("paro", n = 5))
+        assertFalse("moon must remain unlocked", "moon" in engine.definitive)
+        assertFalse("paro must remain unlocked", "paro" in engine.definitive)
+        assertEquals(listOf("मन", "मून"), direct["moon"])
+    }
 }
+
