@@ -17,5 +17,6 @@ M, D = sys.argv[1], sys.argv[2]
 pk.pack_seq2seq(f"{M}/v6_pro/encoder.int8.onnx", f"{M}/v6_pro/decoder.int8.onnx", f"{D}/s2s.tlmw")
 pk.pack_ctx(f"{M}/ctx.int8.onnx", f"{D}/ctx.tlmw")
 PY
+"${PYTHON:-python3}" tools/pack_lexicon.py "$DST/lex_ne.tsv" "$DST/lex_ne.tlx"
 echo "Assets synced from $(git -C "$SRC" rev-parse --short HEAD)."
 echo "Regenerate prefixes.bin with GeneratePrefixes.kt (tools/tlm_jvm_check/README.md)."
