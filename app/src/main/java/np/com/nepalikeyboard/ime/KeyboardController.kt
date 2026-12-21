@@ -14,6 +14,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import np.com.nepalikeyboard.data.ClipboardEntry
 import np.com.nepalikeyboard.data.LayoutPreference
+import np.com.nepalikeyboard.data.LearningRepository
 import np.com.nepalikeyboard.data.OneHandedSide
 import np.com.nepalikeyboard.data.SettingsSnapshot
 import np.com.nepalikeyboard.engine.Candidate
@@ -788,13 +789,19 @@ internal class KeyboardController(
     private fun tlmBest(roman: String): Candidate? {
         val tlm = runtime.tlm ?: return null
         if (host.editorDescriptor.sensitive) return null
-        for (c in roman) if (!(c in 'a'..'z' || c in 'A'..'Z' || c == '\'')) return null
-        if (tlm.keepsLatin(roman) || runtime.learning.keepsLatin(roman)) {
+        if (!isTlmRomanBuffer(roman)) return null
+        val keepLatin = tlm.keepsLatin(roman) || runtime.learning.keepsLatin(roman)
+        if (keepLatin) {
             return Candidate(text = roman, kind = CandidateKind.LITERAL)
         }
         if (submittedRoman != roman || submittedGeneration != generation) return null
-        val list = engine.awaitPublished(submittedGeneration, spaceWaitMs) ?: return null
-        return list.firstOrNull { it.kind == CandidateKind.TRANSLITERATION }
+        val list = engine.awaitPublished(submittedGeneration, spaceWaitMs)
+        return selectTlmBestCandidate(
+            roman = roman,
+            sensitive = false,
+            keepLatin = false,
+            publishedCandidates = list,
+        )
     }
 
     override fun onCandidateSelected(candidate: Candidate) {
@@ -809,16 +816,10 @@ internal class KeyboardController(
             }
             val previous = lastCommittedWord
             learnWord(candidate.text, roman)
-            if (!host.editorDescriptor.sensitive) {
-                if (candidate.kind == CandidateKind.LITERAL && isAsciiLatinMatch(candidate.text, roman)) {
-                    runtime.learning.recordLatinSelection(roman)
-                    scheduleLearningFlush()
-                } else if (candidate.usesDevanagari) {
-                    runtime.learning.demoteLatinSelection(roman)
-                    scheduleLearningFlush()
-                }
+            if (recordExplicitRomanSelection(runtime.learning, roman, candidate, host.editorDescriptor.sensitive)) {
+                scheduleLearningFlush()
             }
-            if (previous != null && previous != candidate.text) {
+            if (!host.editorDescriptor.sensitive && previous != null && previous != candidate.text) {
                 runtime.learning.recordBigram(previous, candidate.text)
             }
             lastCommittedWord = candidate.text
@@ -1467,6 +1468,45 @@ internal class KeyboardController(
 
         internal fun nextToggledMode(current: KeyboardMode, activeNepaliMode: KeyboardMode): KeyboardMode =
             if (current == KeyboardMode.ENGLISH) resolveNepaliMode(activeNepaliMode) else KeyboardMode.ENGLISH
+
+        internal fun isTlmRomanBuffer(roman: String): Boolean {
+            if (roman.isEmpty()) return false
+            for (c in roman) if (!(c in 'a'..'z' || c in 'A'..'Z' || c == '\'')) return false
+            return true
+        }
+
+        internal fun selectTlmBestCandidate(
+            roman: String,
+            sensitive: Boolean,
+            keepLatin: Boolean,
+            publishedCandidates: List<Candidate>?,
+        ): Candidate? {
+            if (sensitive) return null
+            if (!isTlmRomanBuffer(roman)) return null
+            if (keepLatin) return Candidate(text = roman, kind = CandidateKind.LITERAL)
+            return publishedCandidates?.firstOrNull { it.kind == CandidateKind.TRANSLITERATION }
+        }
+
+        internal fun recordExplicitRomanSelection(
+            learning: LearningRepository,
+            roman: String,
+            candidate: Candidate,
+            sensitive: Boolean,
+        ): Boolean {
+            if (sensitive) return false
+            if (candidate.kind == CandidateKind.LITERAL && isAsciiLatinMatch(candidate.text, roman)) {
+                learning.recordLatinSelection(roman)
+                return true
+            }
+            if (candidate.kind != CandidateKind.LITERAL) {
+                if (candidate.usesDevanagari) {
+                    learning.demoteLatinSelection(roman)
+                }
+                learning.recordRomanPick(roman, candidate.text)
+                return true
+            }
+            return false
+        }
 
         internal fun isAsciiLatinMatch(candidateText: String, roman: String): Boolean {
             if (roman.length < 2) return false
