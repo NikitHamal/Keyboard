@@ -935,9 +935,7 @@ internal class KeyboardController(
             }
             val previous = lastCommittedWord
             learnWord(candidate.text, roman)
-            if (recordExplicitRomanSelection(runtime.learning, roman, candidate, host.editorDescriptor.sensitive)) {
-                scheduleLearningFlush()
-            }
+            recordExplicitRomanSelection(runtime.learning, roman, candidate, host.editorDescriptor.sensitive)
             if (!host.editorDescriptor.sensitive && previous != null && previous != candidate.text) {
                 runtime.learning.recordBigram(previous, candidate.text)
             }
@@ -1509,9 +1507,7 @@ internal class KeyboardController(
         if (word.length < 2) return
         if (host.editorDescriptor.sensitive) return
         if (!hasLetter(word)) return
-        val hits = runtime.learning.recordWord(word)
-        if (hits == PROMOTION_HITS) runtime.learning.addPersonalWord(word, roman)
-        scheduleLearningFlush()
+        runtime.learning.recordWord(word, roman)
     }
 
     private fun hasLetter(text: String): Boolean {
@@ -1520,16 +1516,6 @@ internal class KeyboardController(
             if (c in 'a'..'z' || c in 'A'..'Z' || Devanagari.isDevanagariBlock(c)) return true
         }
         return false
-    }
-
-    /** Coalesces writes: bursts of typing collapse into one DataStore commit. */
-    private fun scheduleLearningFlush() {
-        learningFlushJob?.cancel()
-        learningFlushJob = scope.launch {
-            delay(LEARNING_FLUSH_DELAY_MS)
-            runCatching { runtime.learning.flush() }
-                .onFailure { error -> KeyboardLog.w("Learning flush failed: ${error.message}") }
-        }
     }
 
     private fun flushLearning() {
@@ -1656,10 +1642,8 @@ internal class KeyboardController(
         const val SPACE_WAIT_MS = 12L
         const val SPACE_DEFER_MS = 35L
         const val PREFIX_LOOKBACK = 24
-        const val PROMOTION_HITS = 2
         const val MIN_HEIGHT_SCALE = 0.7f
         const val MAX_HEIGHT_SCALE = 1.6f
-        const val LEARNING_FLUSH_DELAY_MS = 4_000L
         const val HEIGHT_PERSIST_DELAY_MS = 220L
         const val WRITE_WAIT_MS = 15_000L
 
