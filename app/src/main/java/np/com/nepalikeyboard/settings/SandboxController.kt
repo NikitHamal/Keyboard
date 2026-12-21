@@ -189,8 +189,12 @@ class SandboxController(
             KeyKind.ENTER -> handleEnter()
             KeyKind.SHIFT -> handleShiftTap()
             KeyKind.SYMBOLS -> {
-                showingSymbols = !showingSymbols
-                symbolsAlt = false
+                if (key.output == "page") {
+                    symbolsAlt = !symbolsAlt
+                } else {
+                    showingSymbols = !showingSymbols
+                    symbolsAlt = false
+                }
                 publish(layout = layoutForCurrentState())
             }
 

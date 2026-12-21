@@ -1,51 +1,59 @@
 package np.com.nepalikeyboard.keyboard
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.material.icons.filled.GridView
-import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.ViewWeek
 import androidx.compose.material3.Icon
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -114,6 +122,7 @@ fun KeyboardHost(
         KeyboardMode.ENGLISH -> stringResource(R.string.language_english)
     }
     val actionLabel = state.customActionLabel ?: stringResource(state.actionLabelRes)
+    var moreExpanded by remember(state.panel, state.toolbarVisible) { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -129,6 +138,9 @@ fun KeyboardHost(
                 state = state,
                 sink = sink,
                 scriptLabel = scriptLabel,
+                moreExpanded = moreExpanded,
+                onToggleMore = { moreExpanded = !moreExpanded },
+                onDismissMore = { moreExpanded = false },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(tokens.stripHeight),
@@ -198,6 +210,31 @@ fun KeyboardHost(
                     }
                 }
             }
+
+            if (moreExpanded && state.toolbarVisible) {
+                MoreActionsOverlay(
+                    oneHanded = state.oneHanded,
+                    tokens = tokens,
+                    onAction = { action ->
+                        moreExpanded = false
+                        when (action) {
+                            MoreMenuAction.ENABLE_ONE_HANDED -> sink.onOneHandedChanged(OneHandedSide.LEFT)
+                            MoreMenuAction.EXPAND_KEYBOARD -> sink.onOneHandedChanged(OneHandedSide.OFF)
+                            MoreMenuAction.SWITCH_ONE_HANDED_SIDE -> sink.onOneHandedChanged(
+                                if (state.oneHanded == OneHandedSide.LEFT) {
+                                    OneHandedSide.RIGHT
+                                } else {
+                                    OneHandedSide.LEFT
+                                },
+                            )
+                            MoreMenuAction.OPEN_SETTINGS -> sink.onOpenSettings()
+                            MoreMenuAction.HIDE_KEYBOARD -> sink.onHideKeyboard()
+                        }
+                    },
+                    onDismiss = { moreExpanded = false },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
         }
     }
 }
@@ -215,6 +252,9 @@ private fun TopBar(
     state: ImeUiState,
     sink: KeyboardActionSink,
     scriptLabel: String,
+    moreExpanded: Boolean,
+    onToggleMore: () -> Unit,
+    onDismissMore: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val tokens = LocalKeyboardTokens.current
@@ -231,7 +271,10 @@ private fun TopBar(
             val toggleLabel = stringResource(if (toolsShown) R.string.show_candidates else R.string.show_tools)
             Box(
                 Modifier.size(tokens.toolbarHeight).clip(CircleShape)
-                    .clickable(role = Role.Button) { expanded = !expanded }
+                    .clickable(role = Role.Button) {
+                        onDismissMore()
+                        expanded = !expanded
+                    }
                     .padding(4.dp).background(tokens.accentKeyBackground, CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
@@ -240,8 +283,19 @@ private fun TopBar(
             }
         }
         Box(Modifier.weight(1f).fillMaxHeight()) {
-            if (toolsShown) KeyboardToolbar(state, sink, scriptLabel, Modifier.fillMaxSize())
-            else SuggestionStrip(state, sink, Modifier.fillMaxSize())
+            if (toolsShown) {
+                KeyboardToolbar(
+                    state = state,
+                    sink = sink,
+                    scriptLabel = scriptLabel,
+                    moreExpanded = moreExpanded,
+                    onToggleMore = onToggleMore,
+                    onDismissMore = onDismissMore,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                SuggestionStrip(state, sink, Modifier.fillMaxSize())
+            }
         }
     }
 }
@@ -251,10 +305,12 @@ private fun KeyboardToolbar(
     state: ImeUiState,
     sink: KeyboardActionSink,
     scriptLabel: String,
+    moreExpanded: Boolean,
+    onToggleMore: () -> Unit,
+    onDismissMore: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val tokens = LocalKeyboardTokens.current
-    var moreExpanded by remember(state.panel) { mutableStateOf(false) }
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
@@ -264,7 +320,7 @@ private fun KeyboardToolbar(
                 icon = Icons.Filled.Language,
                 description = stringResource(R.string.key_change_mode, scriptLabel),
                 tokens = tokens,
-                onClick = { sink.onCycleModeRequested() },
+                onClick = { onDismissMore(); sink.onCycleModeRequested() },
             )
         }
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
@@ -273,7 +329,7 @@ private fun KeyboardToolbar(
                 description = stringResource(R.string.key_emoji),
                 tokens = tokens,
                 selected = state.panel == ImePanel.EMOJI,
-                onClick = { sink.onPanelRequested(ImePanel.EMOJI) },
+                onClick = { onDismissMore(); sink.onPanelRequested(ImePanel.EMOJI) },
             )
         }
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
@@ -282,7 +338,7 @@ private fun KeyboardToolbar(
                 description = stringResource(R.string.key_clipboard),
                 tokens = tokens,
                 selected = state.panel == ImePanel.CLIPBOARD,
-                onClick = { sink.onPanelRequested(ImePanel.CLIPBOARD) },
+                onClick = { onDismissMore(); sink.onPanelRequested(ImePanel.CLIPBOARD) },
             )
         }
         if (!state.isSecure) {
@@ -292,7 +348,7 @@ private fun KeyboardToolbar(
                     description = stringResource(R.string.key_write_tools),
                     tokens = tokens,
                     selected = state.panel == ImePanel.WRITE,
-                    onClick = { sink.onPanelRequested(ImePanel.WRITE) },
+                    onClick = { onDismissMore(); sink.onPanelRequested(ImePanel.WRITE) },
                 )
             }
         }
@@ -302,7 +358,7 @@ private fun KeyboardToolbar(
                 description = stringResource(R.string.layout_sheet_title),
                 tokens = tokens,
                 selected = state.panel == ImePanel.LAYOUT,
-                onClick = { sink.onPanelRequested(ImePanel.LAYOUT) },
+                onClick = { onDismissMore(); sink.onPanelRequested(ImePanel.LAYOUT) },
             )
         }
         if (state.voiceInputAvailable && !state.isSecure) {
@@ -311,7 +367,7 @@ private fun KeyboardToolbar(
                     icon = Icons.Filled.Mic,
                     description = stringResource(R.string.key_voice),
                     tokens = tokens,
-                    onClick = { sink.onVoiceInputRequested() },
+                    onClick = { onDismissMore(); sink.onVoiceInputRequested() },
                 )
             }
         }
@@ -321,35 +377,102 @@ private fun KeyboardToolbar(
                 description = stringResource(R.string.key_more_actions),
                 tokens = tokens,
                 selected = moreExpanded,
-                onClick = { moreExpanded = true },
+                onClick = onToggleMore,
             )
-            DropdownMenu(expanded = moreExpanded, onDismissRequest = { moreExpanded = false }) {
-                if (state.oneHanded == OneHandedSide.OFF) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.key_one_handed)) },
-                        onClick = { moreExpanded = false; sink.onOneHandedChanged(OneHandedSide.LEFT) },
+        }
+    }
+}
+
+internal enum class MoreMenuAction {
+    ENABLE_ONE_HANDED,
+    EXPAND_KEYBOARD,
+    SWITCH_ONE_HANDED_SIDE,
+    OPEN_SETTINGS,
+    HIDE_KEYBOARD,
+}
+
+internal fun moreMenuActions(oneHanded: OneHandedSide): List<MoreMenuAction> = buildList {
+    if (oneHanded == OneHandedSide.OFF) {
+        add(MoreMenuAction.ENABLE_ONE_HANDED)
+    } else {
+        add(MoreMenuAction.EXPAND_KEYBOARD)
+        add(MoreMenuAction.SWITCH_ONE_HANDED_SIDE)
+    }
+    add(MoreMenuAction.OPEN_SETTINGS)
+    add(MoreMenuAction.HIDE_KEYBOARD)
+}
+
+/**
+ * In-window overflow menu for the toolbar's More (3-dot) button.
+ *
+ * Rendered inside [KeyboardHost]'s own IME window rather than using Compose's
+ * `DropdownMenu` / `Popup`, because creating a focusable popup window from an
+ * `InputMethodService` throws `BadTokenException` or steals focus and dismisses
+ * the keyboard.
+ */
+@Composable
+private fun MoreActionsOverlay(
+    oneHanded: OneHandedSide,
+    tokens: KeyboardTokens,
+    onAction: (MoreMenuAction) -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val actions = remember(oneHanded) { moreMenuActions(oneHanded) }
+    val scrimInteraction = remember { MutableInteractionSource() }
+    val cardShape = RoundedCornerShape(14.dp)
+
+    Box(
+        modifier = modifier
+            .background(Color.Black.copy(alpha = 0.24f))
+            .clickable(
+                interactionSource = scrimInteraction,
+                indication = null,
+                onClick = onDismiss,
+            )
+            .padding(top = 4.dp, end = 8.dp, start = 8.dp, bottom = 8.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .widthIn(min = 188.dp, max = 240.dp)
+                .shadow(6.dp, cardShape)
+                .clip(cardShape)
+                .background(tokens.panelSurface)
+                .border(1.dp, tokens.divider, cardShape)
+                .padding(vertical = 4.dp),
+        ) {
+            actions.forEach { action ->
+                val (icon, labelRes) = when (action) {
+                    MoreMenuAction.ENABLE_ONE_HANDED -> Icons.Filled.ViewWeek to R.string.key_one_handed
+                    MoreMenuAction.EXPAND_KEYBOARD -> Icons.Filled.Fullscreen to R.string.key_expand
+                    MoreMenuAction.SWITCH_ONE_HANDED_SIDE -> Icons.Filled.SwapHoriz to R.string.key_switch_side
+                    MoreMenuAction.OPEN_SETTINGS -> Icons.Filled.Settings to R.string.key_settings
+                    MoreMenuAction.HIDE_KEYBOARD -> Icons.Filled.KeyboardArrowDown to R.string.key_hide
+                }
+                val label = stringResource(labelRes)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp)
+                        .clickable(role = Role.Button) { onAction(action) }
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = tokens.iconTint,
+                        modifier = Modifier.size(19.dp),
                     )
-                } else {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.key_expand)) },
-                        onClick = { moreExpanded = false; sink.onOneHandedChanged(OneHandedSide.OFF) },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.key_switch_side)) },
-                        onClick = {
-                            moreExpanded = false
-                            sink.onOneHandedChanged(if (state.oneHanded == OneHandedSide.LEFT) OneHandedSide.RIGHT else OneHandedSide.LEFT)
-                        },
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        text = label,
+                        color = tokens.keyLabel,
+                        fontSize = 14.sp,
+                        maxLines = 1,
                     )
                 }
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.key_settings)) },
-                    onClick = { moreExpanded = false; sink.onOpenSettings() },
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.key_hide)) },
-                    onClick = { moreExpanded = false; sink.onHideKeyboard() },
-                )
             }
         }
     }

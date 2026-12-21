@@ -201,6 +201,115 @@ class CompositionControllerTest {
         assertTrue(ic.selectionCalls.isEmpty())
     }
 
+    @Test
+    fun deleteSelectedText_deletesSelectAllStartingAtIndexZero() {
+        val ic = FakeInputConnection(initialText = "नमस्ते नेपाल", selectionStart = 0, selectionEnd = "नमस्ते नेपाल".length)
+        val controller = CompositionController(FakeImeHost(ic))
+
+        assertTrue(controller.hasSelection(ic))
+        val deleted = controller.deleteSelectedText(ic)
+
+        assertEquals("नमस्ते नेपाल", deleted)
+        assertEquals("", ic.text)
+        assertEquals(0, ic.selectionStart)
+        assertEquals(0, ic.selectionEnd)
+        assertFalse(controller.hasSelection(ic))
+    }
+
+    @Test
+    fun deleteSelectedText_deletesMiddleSelectionWithoutTouchingSurroundingText() {
+        val ic = FakeInputConnection(initialText = "hello world again", selectionStart = 6, selectionEnd = 11)
+        val controller = CompositionController(FakeImeHost(ic))
+
+        val deleted = controller.deleteSelectedText(ic)
+
+        assertEquals("world", deleted)
+        assertEquals("hello  again", ic.text)
+        assertEquals(6, ic.selectionStart)
+        assertEquals(6, ic.selectionEnd)
+    }
+
+    @Test
+    fun deleteSelectedText_handlesReversedSelectionBounds() {
+        val ic = FakeInputConnection(initialText = "abcdef", selectionStart = 5, selectionEnd = 1)
+        val controller = CompositionController(FakeImeHost(ic))
+
+        val deleted = controller.deleteSelectedText(ic)
+
+        assertEquals("bcde", deleted)
+        assertEquals("af", ic.text)
+        assertEquals(1, ic.selectionStart)
+        assertEquals(1, ic.selectionEnd)
+    }
+
+    @Test
+    fun deleteSelectedText_fallsBackToTrackedSelectionWhenGetSelectedTextReturnsNull() {
+        val ic = FakeInputConnection(
+            initialText = "selected text",
+            selectionStart = 0,
+            selectionEnd = 8,
+            hideSelectedText = true,
+        )
+        val controller = CompositionController(FakeImeHost(ic))
+        controller.noteSelectionUpdate(selectionStart = 0, selectionEnd = 8)
+
+        assertTrue(controller.hasSelection(ic))
+        val deleted = controller.deleteSelectedText(ic)
+
+        assertEquals("", deleted)
+        assertEquals(" text", ic.text)
+        assertFalse(controller.hasSelection(ic))
+    }
+
+    @Test
+    fun deleteSelectedText_clearsActiveComposingBuffer() {
+        val ic = FakeInputConnection(initialText = "namaste", caret = 7)
+        val controller = CompositionController(FakeImeHost(ic))
+        controller.typeRoman(ic, "na")
+        assertTrue(controller.hasRomanInput)
+
+        ic.setSelection(0, ic.text.length)
+        val deleted = controller.deleteSelectedText(ic)
+
+        assertNotNull(deleted)
+        assertFalse(controller.hasRomanInput)
+        assertFalse(controller.hasComposition)
+        assertEquals("", ic.text)
+    }
+
+    @Test
+    fun deleteSelectedText_returnsNullWhenNothingIsSelected() {
+        val ic = FakeInputConnection(initialText = "hello", caret = 5)
+        val controller = CompositionController(FakeImeHost(ic))
+
+        assertFalse(controller.hasSelection(ic))
+        assertEquals(null, controller.deleteSelectedText(ic))
+        assertEquals("hello", ic.text)
+    }
+
+    @Test
+    fun deleteClusterForward_deletesActiveSelectionEvenAtEndOfText() {
+        val ic = FakeInputConnection(initialText = "hello world", selectionStart = 6, selectionEnd = 11)
+        val controller = CompositionController(FakeImeHost(ic))
+
+        assertTrue(controller.deleteClusterForward(ic))
+        assertEquals("hello ", ic.text)
+        assertEquals(6, ic.selectionStart)
+        assertEquals(6, ic.selectionEnd)
+    }
+
+    @Test
+    fun deleteWords_deletesActiveSelectionAndReturnsItForUndo() {
+        val ic = FakeInputConnection(initialText = "one two three", selectionStart = 0, selectionEnd = 7)
+        val controller = CompositionController(FakeImeHost(ic))
+
+        val result = controller.deleteWords(ic, 1)
+
+        assertEquals(1, result.count)
+        assertEquals("one two", result.deletedText)
+        assertEquals(" three", ic.text)
+    }
+
     private class FakeImeHost(
         override val inputConnection: InputConnection?,
         override val editorDescriptor: EditorDescriptor = EditorDescriptor.Text,
@@ -218,6 +327,7 @@ class CompositionControllerTest {
         selectionStart: Int = caret,
         selectionEnd: Int = caret,
         private val baseStartOffset: Int = 0,
+        private val hideSelectedText: Boolean = false,
     ) : InputConnection {
 
         private val buffer = StringBuilder(initialText)
@@ -252,7 +362,7 @@ class CompositionControllerTest {
         }
 
         override fun getSelectedText(flags: Int): CharSequence? {
-            if (selectionStart == selectionEnd) return null
+            if (hideSelectedText || selectionStart == selectionEnd) return null
             val a = minOf(selectionStart, selectionEnd).coerceIn(0, buffer.length)
             val b = maxOf(selectionStart, selectionEnd).coerceIn(0, buffer.length)
             return buffer.substring(a, b)
@@ -268,13 +378,22 @@ class CompositionControllerTest {
         }
 
         override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+            // Per Android InputConnection contract, deleteSurroundingText deletes
+            // beforeLength chars before selectionStart and afterLength chars after
+            // selectionEnd, EXCLUDING the selected text itself.
             val a = minOf(selectionStart, selectionEnd).coerceIn(0, buffer.length)
             val b = maxOf(selectionStart, selectionEnd).coerceIn(0, buffer.length)
-            val delStart = (a - beforeLength).coerceAtLeast(0)
-            val delEnd = (b + afterLength).coerceAtMost(buffer.length)
-            buffer.delete(delStart, delEnd)
-            selectionStart = delStart
-            selectionEnd = delStart
+            val afterEnd = (b + afterLength).coerceAtMost(buffer.length)
+            if (afterEnd > b) {
+                buffer.delete(b, afterEnd)
+            }
+            val beforeStart = (a - beforeLength).coerceAtLeast(0)
+            val deletedBefore = a - beforeStart
+            if (deletedBefore > 0) {
+                buffer.delete(beforeStart, a)
+            }
+            selectionStart = (selectionStart - deletedBefore).coerceAtLeast(0)
+            selectionEnd = (selectionEnd - deletedBefore).coerceAtLeast(0)
             return true
         }
 
