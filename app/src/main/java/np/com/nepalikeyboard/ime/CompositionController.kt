@@ -385,10 +385,6 @@ internal class CompositionController(
             invalidateMirror()
         }
     }
-
-    /** Deletes exactly one grapheme cluster. Returns true when something was deleted. */
-    fun deleteCluster(ic: InputConnection): Boolean = deleteClusterAndReturn(ic) != null
-
     /** Deletes one grapheme cluster and returns the deleted text, or null if nothing was deleted. */
     fun deleteClusterAndReturn(ic: InputConnection): String? {
         val before = readTextBefore(ic, DELETE_LOOKBACK) ?: return null
@@ -422,7 +418,7 @@ internal class CompositionController(
     /**
      * Deletes exactly one grapheme cluster to the right of the caret.
      *
-     * The mirror of [deleteCluster]; used by the hardware Delete key. A cluster
+     * The mirror of [deleteClusterAndReturn]; used by the hardware Delete key. A cluster
      * is measured with the same rules as deletion to the left, so a surrogate
      * pair or a Devanagari conjunct is never cut in half.
      */

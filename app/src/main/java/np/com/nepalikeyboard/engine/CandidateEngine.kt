@@ -9,7 +9,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import np.com.nepalikeyboard.data.LearningRepository
-import np.com.nepalikeyboard.engine.unicode.Devanagari
 import np.com.nepalikeyboard.engine.utility.UtilityEngine
 import np.com.nepalikeyboard.tlm.HybridEngine
 import np.com.nepalikeyboard.tlm.TlmStale
@@ -487,10 +486,6 @@ class CandidateEngine(
         private const val OVERRIDE_SCORE = 10_001
 
         private val BY_SCORE_DESCENDING = Comparator<Candidate> { a, b -> b.score.compareTo(a.score) }
-
-        /** Devanagari digits helper reused by the IME when committing numbers. */
-        fun localizeDigits(text: String, devanagari: Boolean): String =
-            if (devanagari) Devanagari.digitsToDevanagari(text) else text
 
         internal fun buildTlmCandidates(
             buffer: String,

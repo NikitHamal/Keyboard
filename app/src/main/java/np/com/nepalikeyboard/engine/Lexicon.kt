@@ -40,8 +40,6 @@ class Lexicon private constructor(
 
     val size: Int get() = entries.size
 
-    fun entryAt(index: Int): LexiconEntry = entries[index]
-
     // -----------------------------------------------------------------------
     // Lookups
     // -----------------------------------------------------------------------

@@ -168,19 +168,6 @@ class ClipboardRepository(
         requestFlush()
     }
 
-    /**
-     * Pushes [text] back to the system clipboard (used by the panel's copy
-     * action) and records it locally.
-     */
-    fun publishToSystemClipboard(text: String) {
-        val manager = clipboardManager ?: return
-        try {
-            manager.setPrimaryClip(ClipData.newPlainText(CLIP_LABEL, text))
-        } catch (_: SecurityException) {
-            KeyboardLog.w("Unable to write primary clip")
-        }
-    }
-
     // -----------------------------------------------------------------------
     // Persistence
     // -----------------------------------------------------------------------
@@ -229,7 +216,6 @@ class ClipboardRepository(
     companion object {
         private const val MAX_ENTRIES = 40
         private const val FLUSH_DEBOUNCE_MS = 1_200L
-        private const val CLIP_LABEL = "Nepali Keyboard"
         internal const val EXTRA_IS_SENSITIVE_COMPAT = "android.content.extra.IS_SENSITIVE"
         private val ITEMS_KEY = stringPreferencesKey("items_json")
 
