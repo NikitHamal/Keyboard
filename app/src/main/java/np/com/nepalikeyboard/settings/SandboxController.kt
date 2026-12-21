@@ -193,6 +193,7 @@ class SandboxController(
             KeyKind.CLIPBOARD -> togglePanel(ImePanel.CLIPBOARD)
             KeyKind.SETTINGS -> togglePanel(ImePanel.LAYOUT)
             KeyKind.HIDE -> { /* the sandbox has nothing to hide */ }
+            KeyKind.VOICE -> onVoiceInputRequested()
             KeyKind.ONE_HANDED -> onOneHandedChanged(
                 if (oneHanded == OneHandedSide.OFF) OneHandedSide.LEFT else OneHandedSide.OFF,
             )
@@ -593,6 +594,8 @@ class SandboxController(
 
     override fun onSwitchInputMethod() = Unit
 
+    override fun onVoiceInputRequested() = Unit
+
     override fun onCandidatesReady(generation: Long, candidates: List<Candidate>, predictionOnly: Boolean, isFinal: Boolean) {
         if (generation != this.generation) return
         this.candidates = candidates
@@ -689,6 +692,7 @@ class SandboxController(
             composingPreview = preview,
             suggestionsVisible = snapshot.showSuggestions,
             toolbarVisible = snapshot.showToolbar,
+            voiceInputAvailable = false,
             numberRow = snapshot.numberRow,
             devanagariNumerals = snapshot.devanagariNumerals,
             autoTransliterate = snapshot.autoTransliterate,
