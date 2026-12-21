@@ -18,8 +18,6 @@ android {
         versionCode = 1
         versionName = "1.0.0"
 
-        vectorDrawables.useSupportLibrary = true
-
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -110,6 +108,10 @@ android {
         generateLocaleConfig = false
         // Keep every asset deflated: the lexicon / weights shrink ~2x inside the APK.
     }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 kotlin {
@@ -118,7 +120,6 @@ kotlin {
         freeCompilerArgs.addAll(
             "-Xjvm-default=all",
             "-Xconsistent-data-class-copy-visibility",
-            "-opt-in=kotlin.RequiresOptIn",
         )
     }
 }

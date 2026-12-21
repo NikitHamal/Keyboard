@@ -28,6 +28,12 @@ interface ImeHost {
 
     /** Switches to the next input method (system picker when only one is enabled). */
     fun switchToNextInputMethod()
+
+    /** True when at least one enabled system IME exposes a voice subtype. */
+    fun hasVoiceInputMethod(): Boolean = false
+
+    /** Switches directly to an enabled system voice IME subtype, falling back to the picker. */
+    fun switchToVoiceInputMethod() = Unit
 }
 
 /**
@@ -86,9 +92,12 @@ internal class CompositionController(
         leftMirror.setLength(0)
     }
 
+    /** True when the current selection callback is outside our recent self-edit window (user/app moved the caret). */
+    fun isExternalSelectionUpdate(): Boolean = uptimeMillis() - lastSelfEditAt > SELF_EDIT_WINDOW_MS
+
     /** Called for every `onUpdateSelection`: an update long after our last edit is the user/app moving the caret. */
     fun noteSelectionUpdate() {
-        if (mirrorValid && uptimeMillis() - lastSelfEditAt > SELF_EDIT_WINDOW_MS) invalidateMirror()
+        if (mirrorValid && isExternalSelectionUpdate()) invalidateMirror()
     }
 
     private fun touched() {
@@ -411,6 +420,48 @@ internal class CompositionController(
         }
     }
 
+    /**
+     * Commits a utility chip replacement: clears any active composing region, deletes
+     * [replaceLeftChars] UTF-16 characters immediately left of it, and inserts [replacement]
+     * in one batch edit without recording it as a learned/reopenable roman commit.
+     */
+    fun commitUtility(
+        ic: InputConnection,
+        replaceLeftChars: Int,
+        replacement: String,
+        addSpaceAfter: Boolean = true,
+    ) {
+        val hadComposition = composingActive
+        buffer.setLength(0)
+        composingActive = false
+        resetField()
+        try {
+            ic.beginBatchEdit()
+            try {
+                if (hadComposition) {
+                    ic.setComposingText("", 1)
+                }
+                if (replaceLeftChars > 0) {
+                    ic.deleteSurroundingText(replaceLeftChars, 0)
+                    mirrorDeleteLast(replaceLeftChars)
+                }
+                if (replacement.isNotEmpty()) {
+                    ic.commitText(replacement, 1)
+                    mirrorAppend(replacement)
+                }
+                if (addSpaceAfter) {
+                    ic.commitText(" ", 1)
+                    mirrorAppend(" ")
+                }
+            } finally {
+                ic.endBatchEdit()
+            }
+            touched()
+        } catch (_: RuntimeException) {
+            invalidateMirror()
+        }
+    }
+
     /** Deletes exactly one grapheme cluster. Returns true when something was deleted. */
     fun deleteCluster(ic: InputConnection): Boolean = deleteClusterAndReturn(ic) != null
 
@@ -469,14 +520,17 @@ internal class CompositionController(
         }
     }
 
+    /** Result of [deleteWords]: how many words were consumed and the exact deleted substring. */
+    data class DeleteWordsResult(val count: Int, val deletedText: String)
+
     /**
      * Deletes [count] whole words to the left of the caret, cluster aligned.
-     * Returns how many words were actually consumed.
+     * Returns how many words were actually consumed along with the exact deleted substring.
      */
-    fun deleteWords(ic: InputConnection, count: Int): Int {
-        if (count <= 0) return 0
-        val before = readTextBefore(ic, DELETE_WORD_LOOKBACK) ?: return 0
-        if (before.isEmpty()) return 0
+    fun deleteWords(ic: InputConnection, count: Int): DeleteWordsResult {
+        if (count <= 0) return DeleteWordsResult(0, "")
+        val before = readTextBefore(ic, DELETE_WORD_LOOKBACK) ?: return DeleteWordsResult(0, "")
+        if (before.isEmpty()) return DeleteWordsResult(0, "")
         var cursor = before.length
         var consumed = 0
         while (consumed < count) {
@@ -485,16 +539,17 @@ internal class CompositionController(
             cursor = next
             consumed++
         }
-        if (consumed == 0) return 0
-        val deleteCount = before.length - cursor
+        if (consumed == 0) return DeleteWordsResult(0, "")
+        val deletedText = before.substring(cursor)
+        val deleteCount = deletedText.length
         return try {
             ic.deleteSurroundingText(deleteCount, 0)
             touched()
             mirrorDeleteLast(deleteCount)
-            consumed
+            DeleteWordsResult(consumed, deletedText)
         } catch (_: RuntimeException) {
             invalidateMirror()
-            0
+            DeleteWordsResult(0, "")
         }
     }
 
@@ -587,6 +642,49 @@ internal class CompositionController(
             ic.beginBatchEdit()
             ic.setSelection(target.start, target.end)
             ic.commitText(replacement, 1)
+            touched()
+            true
+        } catch (_: RuntimeException) {
+            false
+        } finally {
+            try {
+                ic.endBatchEdit()
+            } catch (_: RuntimeException) {
+            }
+            invalidateMirror()
+        }
+    }
+
+    /**
+     * Reverts a writing-tool replacement in one batch edit after verifying that the text at
+     * `[startOffset, startOffset + replacementLength)` still matches [expectedReplacement].
+     */
+    fun undoWriteReplacement(
+        ic: InputConnection,
+        startOffset: Int,
+        replacementLength: Int,
+        expectedReplacement: String,
+        originalText: String,
+    ): Boolean {
+        if (startOffset < 0 || replacementLength < 0) return false
+        invalidateMirror()
+        val extracted = try {
+            ic.getExtractedText(toolRequest, 0)
+        } catch (_: RuntimeException) {
+            null
+        } ?: return false
+        val text = extracted.text?.toString() ?: return false
+        val relStart = startOffset - extracted.startOffset
+        val relEnd = relStart + replacementLength
+        if (relStart < 0 || relEnd < relStart || relEnd > text.length) return false
+        if (text.substring(relStart, relEnd) != expectedReplacement) return false
+        resetField()
+        recentCommits.clear()
+        return try {
+            ic.beginBatchEdit()
+            ic.setSelection(startOffset, startOffset + replacementLength)
+            ic.commitText(originalText, 1)
+            touched()
             true
         } catch (_: RuntimeException) {
             false
@@ -608,8 +706,11 @@ internal class CompositionController(
             null
         } ?: return false
         val text = extracted.text ?: return false
-        return setSelectionSafely(ic, extracted.startOffset) &&
-            setSelectionSafely(ic, extracted.startOffset + text.length)
+        return try {
+            ic.setSelection(extracted.startOffset, extracted.startOffset + text.length)
+        } catch (_: RuntimeException) {
+            false
+        }
     }
 
     // -----------------------------------------------------------------------

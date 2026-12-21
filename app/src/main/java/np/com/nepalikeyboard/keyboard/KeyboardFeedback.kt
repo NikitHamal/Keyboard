@@ -52,7 +52,7 @@ class KeyboardFeedback(rootView: View) {
 
     fun onLongPress(config: FeedbackConfig) {
         if (config.hapticsEnabled) {
-            perform(HapticFeedbackConstants.LONG_PRESS or HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING)
+            perform(HapticFeedbackConstants.LONG_PRESS)
         }
         if (config.soundEnabled) playTone()
     }
@@ -60,14 +60,14 @@ class KeyboardFeedback(rootView: View) {
     /** Lighter tick while gliding the caret along the space bar. */
     fun onCursorStep(config: FeedbackConfig) {
         if (config.hapticsEnabled) {
-            perform(HapticFeedbackConstants.TEXT_HANDLE_MOVE or HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING)
+            perform(HapticFeedbackConstants.TEXT_HANDLE_MOVE)
         }
     }
 
     /** Heavier tick for each word consumed by swipe-to-delete. */
     fun onDeleteStep(config: FeedbackConfig) {
         if (config.hapticsEnabled) {
-            perform(HapticFeedbackConstants.CONTEXT_CLICK or HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING)
+            perform(HapticFeedbackConstants.CONTEXT_CLICK)
         }
     }
 
@@ -85,16 +85,16 @@ class KeyboardFeedback(rootView: View) {
         val view = viewRef.get() ?: return
         if (!view.isAttachedToWindow) return
         try {
-            view.performHapticFeedback(constant, HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING)
+            view.performHapticFeedback(constant)
         } catch (_: RuntimeException) {
             // Some OEMs throw when haptics are disabled system-wide.
         }
     }
 
     private fun mappedConstant(strength: FeedbackStrength): Int = when (strength) {
-        FeedbackStrength.LIGHT -> HapticFeedbackConstants.KEYBOARD_TAP or HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING
-        FeedbackStrength.MEDIUM -> HapticFeedbackConstants.VIRTUAL_KEY or HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING
-        FeedbackStrength.STRONG -> HapticFeedbackConstants.LONG_PRESS or HapticFeedbackConstants.FLAG_IGNORE_GLOBAL_SETTING
+        FeedbackStrength.LIGHT -> HapticFeedbackConstants.KEYBOARD_TAP
+        FeedbackStrength.MEDIUM -> HapticFeedbackConstants.VIRTUAL_KEY
+        FeedbackStrength.STRONG -> HapticFeedbackConstants.LONG_PRESS
     }
 
     private fun playTone() {

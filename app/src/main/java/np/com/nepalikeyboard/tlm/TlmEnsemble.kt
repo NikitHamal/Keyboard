@@ -27,6 +27,25 @@ class EnsembleNeural(private val members: List<KtNeural>) : Neural {
             for (m in members) m.stale = value
         }
 
+    override var cancelFlagPtr: Long = 0L
+        set(value) {
+            field = value
+            for (m in members) m.cancelFlagPtr = value
+        }
+
+    override var expectedGeneration: Long = 0L
+        set(value) {
+            field = value
+            for (m in members) m.expectedGeneration = value
+        }
+
+    override fun releaseEnc(enc: Any?) {
+        val pk = enc as? Pack ?: return
+        for (i in members.indices) {
+            if (i < pk.encs.size) members[i].releaseEnc(pk.encs[i])
+        }
+    }
+
     private fun checkStale() {
         if (stale?.invoke() == true) throw TlmStale()
     }
@@ -34,11 +53,19 @@ class EnsembleNeural(private val members: List<KtNeural>) : Neural {
     override fun encode(word: String, lang: String): Any = encodeCap(word, lang, null, false)
 
     override fun encodeCap(word: String, lang: String, cap: Double?, swc: Boolean): Any {
-        val encs = Array<Any>(members.size) { i ->
-            if (i > 0) checkStale()
-            members[i].encode(word, lang)
+        val encs = arrayOfNulls<Any>(members.size)
+        try {
+            for (i in members.indices) {
+                if (i > 0) checkStale()
+                encs[i] = members[i].encode(word, lang)
+            }
+        } catch (t: Throwable) {
+            for (i in members.indices) {
+                encs[i]?.let { members[i].releaseEnc(it) }
+            }
+            throw t
         }
-        return Pack(word, encs, cap, swc)
+        return Pack(word, Array(members.size) { encs[it]!! }, cap, swc)
     }
 
     override fun score(enc: Any, cands: List<String>): FloatArray {

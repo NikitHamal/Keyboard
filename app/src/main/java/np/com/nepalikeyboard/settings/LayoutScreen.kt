@@ -87,7 +87,7 @@ fun LayoutScreen(
                 onSelect = { side -> writer.write { it.setOneHanded(side) } },
             )
             if (snapshot.oneHanded != OneHandedSide.OFF) OneHandedWidthSlider(
-                title = stringResource(R.string.setting_one_handed),
+                title = stringResource(R.string.one_handed_width),
                 description = stringResource(R.string.setting_one_handed_desc),
                 fraction = snapshot.oneHandedWidthFraction,
                 onCommit = { value -> writer.write { it.setOneHandedWidthFraction(value) } },
@@ -134,6 +134,12 @@ internal fun TypingPreferences(snapshot: SettingsSnapshot, writer: SettingsWrite
                 onCheckedChange = { value -> writer.write { it.setShowSuggestions(value) } },
             )
             SettingSwitchRow(
+                title = stringResource(R.string.setting_smart_utilities),
+                description = stringResource(R.string.setting_smart_utilities_desc),
+                checked = snapshot.smartUtilitiesEnabled,
+                onCheckedChange = { value -> writer.write { it.setSmartUtilitiesEnabled(value) } },
+            )
+            SettingSwitchRow(
                 title = stringResource(R.string.setting_auto_capitalization),
                 description = stringResource(R.string.setting_auto_capitalization_desc),
                 checked = snapshot.autoCapitalize,
@@ -150,6 +156,12 @@ internal fun TypingPreferences(snapshot: SettingsSnapshot, writer: SettingsWrite
                 description = stringResource(R.string.setting_join_padayog_desc),
                 checked = snapshot.joinPadayog,
                 onCheckedChange = { value -> writer.write { it.setJoinPadayog(value) } },
+            )
+            SettingSwitchRow(
+                title = stringResource(R.string.setting_nepanglish_chat_keep),
+                description = stringResource(R.string.setting_nepanglish_chat_keep_desc),
+                checked = snapshot.nepanglishChatKeep,
+                onCheckedChange = { value -> writer.write { it.setNepanglishChatKeep(value) } },
             )
             SettingSwitchRow(
                 title = stringResource(R.string.clipboard_header),

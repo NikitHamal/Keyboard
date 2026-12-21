@@ -1,0 +1,95 @@
+import Foundation
+
+/// Lock-protected latest-generation counter so newer keystrokes can cancel in-flight neural scoring immediately.
+public final class TlmGenerationCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: UInt64 = 0
+
+    public init() {}
+
+    /// Advances and returns a new monotonically increasing generation token.
+    public func next() -> UInt64 {
+        lock.lock()
+        current &+= 1
+        let value = current
+        lock.unlock()
+        return value
+    }
+
+    /// Returns `true` when `generation` has been superseded by a newer keystroke.
+    public func isStale(_ generation: UInt64) -> Bool {
+        lock.lock()
+        let stale = generation != current
+        lock.unlock()
+        return stale
+    }
+}
+
+/// Dedicated Swift concurrency `actor` owning `HybridEngine` off the main thread.
+/// Supports immediate cooperative cancellation when newer keystrokes arrive.
+public actor TlmInferenceActor {
+    private var engine: HybridEngine?
+    private var loadError: Error?
+    private let generationCounter = TlmGenerationCounter()
+
+    public init() {}
+
+    public init(engine: HybridEngine) {
+        self.engine = engine
+    }
+
+    /// Loads model assets from `directoryURL` off the main thread.
+    @discardableResult
+    public func load(from directoryURL: URL, usePrefixes: Bool = true) throws -> [String] {
+        do {
+            let result = try TlmLoader.load(from: directoryURL, usePrefixes: usePrefixes)
+            self.engine = result.engine
+            self.loadError = nil
+            return result.notes
+        } catch {
+            self.loadError = error
+            throw error
+        }
+    }
+
+    public var isLoaded: Bool {
+        engine != nil
+    }
+
+    /// Reserves a new generation token synchronously on any thread; immediately marks older in-flight work stale.
+    public nonisolated func beginKeystrokeGeneration() -> UInt64 {
+        generationCounter.next()
+    }
+
+    /// Runs context-aware suggestions for `(left, roman)` on the actor's executor.
+    /// Aborts with `TlmStaleError` or `CancellationError` if superseded by a newer keystroke.
+    public func suggest(
+        left: String,
+        roman: String,
+        generation: UInt64,
+        limit: Int = 6,
+        byakaran: Bool = true
+    ) throws -> TlmSuggestion? {
+        if generationCounter.isStale(generation) || Task.isCancelled {
+            throw TlmStaleError()
+        }
+        guard let engine = engine else { return nil }
+        let counter = generationCounter
+        return try engine.suggest(
+            left: left,
+            roman: roman,
+            n: limit,
+            byakaran: byakaran,
+            deep: true,
+            stale: { counter.isStale(generation) || Task.isCancelled }
+        )
+    }
+
+    public func keepsLatin(_ word: String) -> Bool {
+        engine?.keepsLatin(word) ?? false
+    }
+
+    public func transliterate(_ text: String, byakaran: Bool = true) throws -> String? {
+        try engine?.transliterate(text, byakaran: byakaran)
+    }
+}
