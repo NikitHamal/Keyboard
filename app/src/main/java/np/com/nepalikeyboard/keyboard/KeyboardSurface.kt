@@ -879,7 +879,8 @@ private fun LongPressOverlay(
         densityScale = density.density,
         popupHeightPx = popupHeightPx,
     )
-    val shape = RoundedCornerShape(tokens.functionCornerRadius)
+    val shape = remember(tokens.functionCornerRadius) { RoundedCornerShape(tokens.functionCornerRadius) }
+    val optionShape = remember(tokens.keyCornerRadius) { RoundedCornerShape(tokens.keyCornerRadius) }
     val headerIsDevanagari = isDevanagariPopupHeader(key)
 
     Row(
@@ -912,7 +913,7 @@ private fun LongPressOverlay(
                     .weight(1f)
                     .fillMaxHeight()
                     .padding(horizontal = 1.dp)
-                    .clip(RoundedCornerShape(tokens.keyCornerRadius))
+                    .clip(optionShape)
                     .background(if (selected) tokens.suggestionChipSelected else Color.Transparent),
                 contentAlignment = Alignment.Center,
             ) {

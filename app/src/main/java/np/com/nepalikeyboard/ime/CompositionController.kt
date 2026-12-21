@@ -788,6 +788,7 @@ internal class CompositionController(
         val roman = buffer.toString()
         buffer.setLength(0)
         composingActive = false
+        hasActiveSelection = false
         resetField()
         try {
             ic.beginBatchEdit()

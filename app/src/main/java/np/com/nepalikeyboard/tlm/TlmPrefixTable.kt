@@ -34,13 +34,54 @@ internal class TlmPrefixTable(private val bytes: ByteArray, fingerprint: Long) {
     }
 
     fun lookup(key: String, sent: Boolean): TlmRanked? {
-        val pos = offsets[key] ?: return null
-        val input = DataInputStream(ByteArrayInputStream(bytes, pos, bytes.size - pos))
-        fun readRank(): TlmRanked = List(input.readUnsignedByte()) {
-            Triple(input.readUTF(), input.readDouble(), input.readUTF())
+        var p = offsets[key] ?: return null
+        val data = bytes
+
+        fun readU16(): Int {
+            val hi = data[p].toInt() and 0xFF
+            val lo = data[p + 1].toInt() and 0xFF
+            p += 2
+            return (hi shl 8) or lo
         }
-        val separate = input.readBoolean()
-        val single = readRank()
-        return if (sent && separate) readRank() else single
+
+        fun readUtf(): String {
+            val len = readU16()
+            val start = p
+            p += len
+            return String(data, start, len, Charsets.UTF_8)
+        }
+
+        fun readDouble(): Double {
+            var bits = 0L
+            for (i in 0 until 8) {
+                bits = (bits shl 8) or (data[p + i].toLong() and 0xFFL)
+            }
+            p += 8
+            return Double.fromBits(bits)
+        }
+
+        fun skipRank() {
+            val n = data[p++].toInt() and 0xFF
+            repeat(n) {
+                val wordLen = readU16()
+                p += wordLen + 8
+                val kindLen = readU16()
+                p += kindLen
+            }
+        }
+
+        fun readRank(): TlmRanked {
+            val n = data[p++].toInt() and 0xFF
+            return List(n) {
+                Triple(readUtf(), readDouble(), readUtf())
+            }
+        }
+
+        val separate = data[p++].toInt() != 0
+        if (sent && separate) {
+            skipRank()
+            return readRank()
+        }
+        return readRank()
     }
 }

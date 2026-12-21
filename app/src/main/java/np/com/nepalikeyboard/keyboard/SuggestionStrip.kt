@@ -190,10 +190,10 @@ private fun CandidateChip(
         modifier = Modifier
             .fillMaxHeight()
             .widthIn(min = 48.dp)
-            .clip(RoundedCornerShape(50))
+            .clip(PillShape)
             .clickable(onClick = onClick)
             .padding(vertical = 4.dp)
-            .clip(RoundedCornerShape(50))
+            .clip(PillShape)
             .background(chipBackground)
             .padding(horizontal = if (primary) 14.dp else if (utility) 12.dp else 10.dp),
         contentAlignment = Alignment.Center,
@@ -228,10 +228,10 @@ private fun UndoChip(
         modifier = Modifier
             .fillMaxHeight()
             .widthIn(min = 48.dp)
-            .clip(RoundedCornerShape(50))
+            .clip(PillShape)
             .clickable(role = Role.Button, onClick = onClick)
             .padding(vertical = 4.dp)
-            .clip(RoundedCornerShape(50))
+            .clip(PillShape)
             .background(tokens.suggestionChipSelected)
             .padding(horizontal = 12.dp),
         contentAlignment = Alignment.Center,
@@ -272,3 +272,5 @@ private fun StripNotice(text: String, tokens: KeyboardTokens, modifier: Modifier
         )
     }
 }
+
+private val PillShape = RoundedCornerShape(50)

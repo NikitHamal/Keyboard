@@ -52,9 +52,6 @@ object Keys {
         'ा' to "a", 'ि' to "i", 'ी' to "i", 'ु' to "u", 'ू' to "u", 'ृ' to "ri", 'े' to "e", 'ै' to "ai", 'ो' to "o", 'ौ' to "au", 'ॉ' to "o")
     private const val LAB = "पफबभम"
     private val NUK = listOf("क़" to "क", "ख़" to "ख", "ग़" to "ग", "ज़" to "ज", "ड़" to "ड", "ढ़" to "ढ", "फ़" to "फ")
-    private val RCL = listOf("kshy" to "C", "ksh" to "C", "chh" to "C", "ch" to "C", "gny" to "J", "gy" to "J", "jny" to "J", "jn" to "J", "sh" to "s", "kh" to "K",
-        "gh" to "G", "th" to "T", "dh" to "D", "ph" to "P", "bh" to "B", "jh" to "Z", "ee" to "i", "ii" to "i", "oo" to "u", "uu" to "u", "ks" to "C")
-    private val RSG = mapOf('x' to 'C', 'f' to 'P', 'w' to 'b', 'v' to 'b', 'z' to 'j', 'q' to 'k', 'c' to 'C', '6' to 'C')
     private fun nfc(s: String): String =
         if (java.text.Normalizer.isNormalized(s, java.text.Normalizer.Form.NFC)) s else java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFC)
 
@@ -97,12 +94,83 @@ object Keys {
     }
 
     fun rkey(r: String): String {
-        val rl = r.lowercase()
-        val hasLetter = rl.any { it in 'a'..'z' }
-        var s = rl.filter { it in 'a'..'z' || (hasLetter && it == '6') }
-        for ((a, b) in RCL) s = s.replace(a, b)
-        s = s.map { RSG[it] ?: it }.joinToString("")
-        return finish(s)
+        val len = r.length
+        if (len == 0) return ""
+        var hasLetter = false
+        for (i in 0 until len) {
+            val c = r[i]
+            if (c in 'a'..'z' || c in 'A'..'Z') {
+                hasLetter = true
+                break
+            }
+        }
+        if (!hasLetter) return ""
+
+        // Filter to lowercase ASCII letters (plus '6' since hasLetter is true).
+        val clean = CharArray(len)
+        var n = 0
+        for (i in 0 until len) {
+            val c = r[i]
+            when {
+                c in 'a'..'z' -> clean[n++] = c
+                c in 'A'..'Z' -> clean[n++] = (c.code + 32).toChar()
+                c == '6' -> clean[n++] = '6'
+            }
+        }
+        if (n == 0) return ""
+
+        val sb = StringBuilder(n)
+        fun emit(ch: Char) {
+            if (sb.isEmpty()) {
+                sb.append(ch)
+            } else if (ch != 'a' && sb[sb.length - 1] != ch) {
+                sb.append(ch)
+            }
+        }
+
+        var i = 0
+        while (i < n) {
+            val c0 = clean[i]
+            val c1 = if (i + 1 < n) clean[i + 1] else '\u0000'
+            val c2 = if (i + 2 < n) clean[i + 2] else '\u0000'
+            val c3 = if (i + 3 < n) clean[i + 3] else '\u0000'
+            when {
+                c0 == 'k' && c1 == 's' && c2 == 'h' && c3 == 'y' -> { emit('C'); i += 4 }
+                c0 == 'k' && c1 == 's' && c2 == 'h' -> { emit('C'); i += 3 }
+                c0 == 'c' && c1 == 'h' && c2 == 'h' -> { emit('C'); i += 3 }
+                c0 == 'c' && c1 == 'h' -> { emit('C'); i += 2 }
+                c0 == 'g' && c1 == 'n' && c2 == 'y' -> { emit('J'); i += 3 }
+                c0 == 'g' && c1 == 'y' -> { emit('J'); i += 2 }
+                c0 == 'j' && c1 == 'n' && c2 == 'y' -> { emit('J'); i += 3 }
+                c0 == 'j' && c1 == 'n' -> { emit('J'); i += 2 }
+                c0 == 's' && c1 == 'h' -> { emit('s'); i += 2 }
+                c0 == 'k' && c1 == 'h' -> { emit('K'); i += 2 }
+                c0 == 'g' && c1 == 'h' -> { emit('G'); i += 2 }
+                c0 == 't' && c1 == 'h' -> { emit('T'); i += 2 }
+                c0 == 'd' && c1 == 'h' -> { emit('D'); i += 2 }
+                c0 == 'p' && c1 == 'h' -> { emit('P'); i += 2 }
+                c0 == 'b' && c1 == 'h' -> { emit('B'); i += 2 }
+                c0 == 'j' && c1 == 'h' -> { emit('Z'); i += 2 }
+                c0 == 'e' && c1 == 'e' -> { emit('i'); i += 2 }
+                c0 == 'i' && c1 == 'i' -> { emit('i'); i += 2 }
+                c0 == 'o' && c1 == 'o' -> { emit('u'); i += 2 }
+                c0 == 'u' && c1 == 'u' -> { emit('u'); i += 2 }
+                c0 == 'k' && c1 == 's' -> { emit('C'); i += 2 }
+                else -> {
+                    val mapped = when (c0) {
+                        'x', 'c', '6' -> 'C'
+                        'f' -> 'P'
+                        'w', 'v' -> 'b'
+                        'z' -> 'j'
+                        'q' -> 'k'
+                        else -> c0
+                    }
+                    emit(mapped)
+                    i++
+                }
+            }
+        }
+        return sb.toString()
     }
 
     fun nokey(k: String) = k.replace("n", "")

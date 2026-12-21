@@ -420,7 +420,6 @@ private fun MoreActionsOverlay(
 ) {
     val actions = remember(oneHanded) { moreMenuActions(oneHanded) }
     val scrimInteraction = remember { MutableInteractionSource() }
-    val cardShape = RoundedCornerShape(14.dp)
 
     Box(
         modifier = modifier
@@ -436,10 +435,10 @@ private fun MoreActionsOverlay(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .widthIn(min = 188.dp, max = 240.dp)
-                .shadow(6.dp, cardShape)
-                .clip(cardShape)
+                .shadow(6.dp, MoreMenuCardShape)
+                .clip(MoreMenuCardShape)
                 .background(tokens.panelSurface)
-                .border(1.dp, tokens.divider, cardShape)
+                .border(1.dp, tokens.divider, MoreMenuCardShape)
                 .padding(vertical = 4.dp),
         ) {
             actions.forEach { action ->
@@ -570,3 +569,5 @@ private fun HandleButton(
         )
     }
 }
+
+private val MoreMenuCardShape = RoundedCornerShape(14.dp)
