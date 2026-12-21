@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.Fullscreen
@@ -218,7 +219,7 @@ private fun TopBar(
     val tokens = LocalKeyboardTokens.current
     val hasSuggestions = state.suggestionsVisible && (state.candidates.isNotEmpty() || state.romanBuffer.isNotEmpty())
     val showStrip = hasSuggestions || state.isSecure
-    var expanded by remember(state.romanBuffer, state.panel) { mutableStateOf(false) }
+    var expanded by remember(state.panel) { mutableStateOf(false) }
     val toolsShown = state.toolbarVisible && (expanded || !showStrip)
     Row(
         modifier = modifier.background(tokens.suggestionBackground).padding(horizontal = tokens.sidePadding),
@@ -277,6 +278,15 @@ private fun KeyboardToolbar(
             selected = state.panel == ImePanel.CLIPBOARD,
             onClick = { sink.onPanelRequested(ImePanel.CLIPBOARD) },
         )
+        if (!state.isSecure) {
+            ToolbarIconButton(
+                icon = Icons.Filled.AutoFixHigh,
+                description = stringResource(R.string.key_write_tools),
+                tokens = tokens,
+                selected = state.panel == ImePanel.WRITE,
+                onClick = { sink.onPanelRequested(ImePanel.WRITE) },
+            )
+        }
         ToolbarIconButton(
             icon = Icons.Filled.Tune,
             description = stringResource(R.string.layout_sheet_title),
@@ -293,12 +303,6 @@ private fun KeyboardToolbar(
                 onClick = { moreExpanded = true },
             )
             DropdownMenu(expanded = moreExpanded, onDismissRequest = { moreExpanded = false }) {
-                if (!state.isSecure) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.key_write_tools)) },
-                        onClick = { moreExpanded = false; sink.onPanelRequested(ImePanel.WRITE) },
-                    )
-                }
                 if (state.oneHanded == OneHandedSide.OFF) {
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.key_one_handed)) },

@@ -41,7 +41,7 @@ fun FeedbackScreen(
     )
 
     SettingsList(modifier) {
-        SettingsSection(stringResource(R.string.setting_haptic_strength)) {
+        SettingsSection(stringResource(R.string.feedback_section_vibration)) {
             SettingSwitchRow(
                 title = stringResource(R.string.setting_haptics),
                 description = stringResource(R.string.setting_haptics_desc),
@@ -65,7 +65,7 @@ fun FeedbackScreen(
 
         }
 
-        SettingsSection(stringResource(R.string.nav_feedback)) {
+        SettingsSection(stringResource(R.string.feedback_section_sound)) {
             SettingSwitchRow(
                 title = stringResource(R.string.setting_sound),
                 description = stringResource(R.string.setting_sound_desc),
