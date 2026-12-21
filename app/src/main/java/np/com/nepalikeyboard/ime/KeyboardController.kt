@@ -642,12 +642,15 @@ internal class KeyboardController(
 
     /** `KEYCODE_DEL`: identical to pressing the on-screen Backspace. */
     fun hardwareBackspace() {
+        flushPendingSpace()
         handleBackspace()
     }
 
     /** `KEYCODE_FORWARD_DEL`: deletes active selection, or one grapheme cluster to the right of the caret. */
     fun hardwareForwardDelete() {
+        flushPendingSpace()
         clearUndo()
+        justInsertedDanda = false
         if (!target.isConnected) return
         if (target.deleteClusterForward()) {
             composingPreview = ""
@@ -660,11 +663,13 @@ internal class KeyboardController(
 
     /** `KEYCODE_ENTER` / `KEYCODE_NUMPAD_ENTER`. */
     fun hardwareEnter() {
+        flushPendingSpace()
         handleEnter()
     }
 
     /** `KEYCODE_SPACE`. */
     fun hardwareSpace() {
+        flushPendingSpace()
         handleSpace()
     }
 
@@ -696,9 +701,9 @@ internal class KeyboardController(
             return
         }
 
-        if (!target.hasRomanInput && !target.hasSelection() && !target.hasWordCharAfterCaret()) {
+        if (!target.hasRomanInput) {
             val preceding = target.trailingAsciiWordAtCaret()
-            if (preceding != null) {
+            if (preceding != null && !target.hasSelection() && !target.hasWordCharAfterCaret()) {
                 target.reopenComposition(preceding, preceding)
             }
         }
@@ -776,10 +781,12 @@ internal class KeyboardController(
             return
         }
         // Double space after a Devanagari word turns into danda + space (Gboard's "double-space period").
-        if (mode != KeyboardMode.ENGLISH && !target.hasSelection()) {
+        if (mode != KeyboardMode.ENGLISH) {
             val before = target.readTextBefore(2)
             if (before != null && before.length == 2 && before[1] == ' ' &&
-                before[0] in '\u0900'..'\u097F' && before[0] != '\u0964'
+                before[0] in '\u0900'..'\u097F' &&
+                before[0] != '\u0964' && before[0] != '\u0965' &&
+                !target.hasSelection()
             ) {
                 target.deleteBefore(1)
                 target.commitText("\u0964 ", addSpaceAfter = false, devanagariDigits = false)
@@ -868,9 +875,12 @@ internal class KeyboardController(
                     }
                 }
             }
-            if (deleted != null && !target.hasWordCharAfterCaret()) {
+            if (deleted != null) {
                 val trailingAscii = target.trailingAsciiWordAtCaret()
-                if (trailingAscii != null && target.reopenComposition(trailingAscii, trailingAscii)) {
+                if (trailingAscii != null &&
+                    !target.hasWordCharAfterCaret() &&
+                    target.reopenComposition(trailingAscii, trailingAscii)
+                ) {
                     composingPreview = if (snapshot.autoTransliterate) {
                         target.previewTransliteration(usesDevanagariNumerals())
                     } else {
@@ -1137,6 +1147,8 @@ internal class KeyboardController(
 
     /** Switching scripts mid-sentence finishes the word in progress first. */
     private fun setMode(next: KeyboardMode) {
+        flushPendingSpace()
+        justInsertedDanda = false
         if (next == KeyboardMode.ROMAN || next == KeyboardMode.NATIVE) {
             activeNepaliMode = next
         }
@@ -1405,7 +1417,7 @@ internal class KeyboardController(
     }
 
     // -----------------------------------------------------------------------
-    // Writing tools (Fix, Formal, Summary) - all on device, see tlm/TextTools.kt
+    // Writing tools (Fix) - all on device, see tlm/TextTools.kt
     // -----------------------------------------------------------------------
 
     private fun clearUndo() {
@@ -1494,8 +1506,6 @@ internal class KeyboardController(
                 tools?.let {
                     when (tool) {
                         WriteTool.FIX -> it.fix(toolTarget.text)
-                        WriteTool.FORMAL -> it.formal(toolTarget.text)
-                        WriteTool.SUMMARY -> it.summary(toolTarget.text)
                     }
                 }
             }

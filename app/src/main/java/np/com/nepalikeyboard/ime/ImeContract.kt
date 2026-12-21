@@ -40,12 +40,12 @@ enum class ImePanel {
     CLIPBOARD,
     LAYOUT,
 
-    /** Writing tools: Fix, Formal, Summary on the selected text or the whole field. */
+    /** Writing tools: Fix on the selected text or the whole field. */
     WRITE,
 }
 
 /** The on-device writing tools (see `tlm/TextTools.kt`). */
-enum class WriteTool { FIX, FORMAL, SUMMARY }
+enum class WriteTool { FIX }
 
 enum class WriteStatus {
     /** No tool chosen yet. */
@@ -80,7 +80,7 @@ enum class UndoKind {
     /** Words removed by swiping left on Backspace. */
     SWIPE_DELETE,
 
-    /** Text replaced by a writing tool (Fix, Formal, or Summary). */
+    /** Text replaced by a writing tool (Fix). */
     WRITE_REPLACE,
 }
 
