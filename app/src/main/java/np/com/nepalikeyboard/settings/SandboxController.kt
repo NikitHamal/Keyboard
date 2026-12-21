@@ -698,7 +698,7 @@ class SandboxController(
             id = id,
             shifted = shift.isShifted && id.isLetterLayout,
             numberRow = snapshot.numberRow && id.isLetterLayout,
-            devanagariNumerals = snapshot.devanagariNumerals,
+            devanagariNumerals = snapshot.devanagariNumerals && mode != KeyboardMode.ENGLISH,
         )
     }
 
