@@ -30,10 +30,10 @@ interface ImeHost {
     fun switchToNextInputMethod()
 
     /** True when at least one enabled system IME exposes a voice subtype. */
-    fun hasVoiceInputMethod(): Boolean
+    fun hasVoiceInputMethod(): Boolean = false
 
     /** Switches directly to an enabled system voice IME subtype, falling back to the picker. */
-    fun switchToVoiceInputMethod()
+    fun switchToVoiceInputMethod() = Unit
 }
 
 /**
