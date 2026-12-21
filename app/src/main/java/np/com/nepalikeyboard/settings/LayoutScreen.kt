@@ -87,7 +87,7 @@ fun LayoutScreen(
                 onSelect = { side -> writer.write { it.setOneHanded(side) } },
             )
             if (snapshot.oneHanded != OneHandedSide.OFF) OneHandedWidthSlider(
-                title = stringResource(R.string.setting_one_handed),
+                title = stringResource(R.string.one_handed_width),
                 description = stringResource(R.string.setting_one_handed_desc),
                 fraction = snapshot.oneHandedWidthFraction,
                 onCommit = { value -> writer.write { it.setOneHandedWidthFraction(value) } },
