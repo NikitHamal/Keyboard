@@ -11,6 +11,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import np.com.nepalikeyboard.data.ClipboardEntry
 import np.com.nepalikeyboard.data.LayoutPreference
+import np.com.nepalikeyboard.data.LearningRepository
 import np.com.nepalikeyboard.data.OneHandedSide
 import np.com.nepalikeyboard.data.SettingsSnapshot
 import np.com.nepalikeyboard.engine.Candidate
@@ -31,8 +32,22 @@ import np.com.nepalikeyboard.util.EmojiCategory
 import np.com.nepalikeyboard.util.KeyboardLog
 
 internal interface CandidateSource {
-    fun submitRoman(generation: Long, buffer: String, previousWord: String?, devanagariDigits: Boolean, leftContext: String)
-    fun submitPrediction(generation: Long, previousWord: String?, devanagariPrefix: String?)
+    fun submitRoman(
+        generation: Long,
+        buffer: String,
+        previousWord: String?,
+        devanagariDigits: Boolean,
+        leftContext: String,
+        smartUtilitiesEnabled: Boolean = true,
+    )
+    fun submitPrediction(
+        generation: Long,
+        previousWord: String?,
+        devanagariPrefix: String?,
+        devanagariDigits: Boolean = false,
+        leftContext: String = "",
+        smartUtilitiesEnabled: Boolean = true,
+    )
     fun isFinal(generation: Long): Boolean
     fun awaitPublished(generation: Long, timeoutMs: Long): List<Candidate>?
 }
@@ -51,12 +66,13 @@ internal interface ControllerRuntime {
     fun createCandidateSource(scope: CoroutineScope, callback: CandidateEngine.Callback): CandidateSource
     suspend fun setOneHanded(side: OneHandedSide)
     suspend fun setKeyboardHeightScale(scale: Float)
-    fun recordWord(word: String): Int
+    fun recordWord(word: String, roman: String = "")
     fun addPersonalWord(word: String, roman: String)
     fun recordBigram(first: String, second: String)
     fun keepsLatin(roman: String): Boolean = false
-    fun recordLatinSelection(roman: String): Boolean = false
+    fun recordLatinSelection(roman: String) = Unit
     fun demoteLatinSelection(roman: String) = Unit
+    fun recordRomanPick(roman: String, word: String): Boolean = false
     suspend fun flushLearning()
     fun recordEmoji(emoji: String)
     fun clearEmojiRecents()
@@ -87,10 +103,36 @@ private class ImeRuntimeAdapter(private val runtime: ImeRuntime) : ControllerRun
             callback = callback,
         )
         return object : CandidateSource {
-            override fun submitRoman(generation: Long, buffer: String, previousWord: String?, devanagariDigits: Boolean, leftContext: String) =
-                engine.submitRoman(generation, buffer, previousWord, devanagariDigits, leftContext)
-            override fun submitPrediction(generation: Long, previousWord: String?, devanagariPrefix: String?) =
-                engine.submitPrediction(generation, previousWord, devanagariPrefix)
+            override fun submitRoman(
+                generation: Long,
+                buffer: String,
+                previousWord: String?,
+                devanagariDigits: Boolean,
+                leftContext: String,
+                smartUtilitiesEnabled: Boolean,
+            ) = engine.submitRoman(
+                generation = generation,
+                buffer = buffer,
+                previousWord = previousWord,
+                devanagariDigits = devanagariDigits,
+                leftContext = leftContext,
+                smartUtilitiesEnabled = smartUtilitiesEnabled,
+            )
+            override fun submitPrediction(
+                generation: Long,
+                previousWord: String?,
+                devanagariPrefix: String?,
+                devanagariDigits: Boolean,
+                leftContext: String,
+                smartUtilitiesEnabled: Boolean,
+            ) = engine.submitPrediction(
+                generation = generation,
+                previousWord = previousWord,
+                devanagariPrefix = devanagariPrefix,
+                devanagariDigits = devanagariDigits,
+                leftContext = leftContext,
+                smartUtilitiesEnabled = smartUtilitiesEnabled,
+            )
             override fun isFinal(generation: Long): Boolean = engine.isFinal(generation)
             override fun awaitPublished(generation: Long, timeoutMs: Long): List<Candidate>? =
                 engine.awaitPublished(generation, timeoutMs)
@@ -98,12 +140,13 @@ private class ImeRuntimeAdapter(private val runtime: ImeRuntime) : ControllerRun
     }
     override suspend fun setOneHanded(side: OneHandedSide) = runtime.settings.setOneHanded(side)
     override suspend fun setKeyboardHeightScale(scale: Float) = runtime.settings.setKeyboardHeightScale(scale)
-    override fun recordWord(word: String): Int = runtime.learning.recordWord(word)
+    override fun recordWord(word: String, roman: String) = runtime.learning.recordWord(word, roman)
     override fun addPersonalWord(word: String, roman: String) = runtime.learning.addPersonalWord(word, roman)
     override fun recordBigram(first: String, second: String) = runtime.learning.recordBigram(first, second)
     override fun keepsLatin(roman: String): Boolean = runtime.learning.keepsLatin(roman)
-    override fun recordLatinSelection(roman: String): Boolean = runtime.learning.recordLatinSelection(roman)
+    override fun recordLatinSelection(roman: String) = runtime.learning.recordLatinSelection(roman)
     override fun demoteLatinSelection(roman: String) = runtime.learning.demoteLatinSelection(roman)
+    override fun recordRomanPick(roman: String, word: String): Boolean = runtime.learning.recordRomanPick(roman, word)
     override suspend fun flushLearning() {
         runtime.learning.flush()
     }
@@ -191,6 +234,7 @@ internal class KeyboardController(
     private var symbolsAlt = false
     private var devanagariAlt = false
     private var oneHanded: OneHandedSide = OneHandedSide.OFF
+    private var voiceInputAvailable = false
 
     private var candidates: List<Candidate> = emptyList()
     private var candidatesLoading = false
@@ -200,6 +244,7 @@ internal class KeyboardController(
     private var justInsertedDanda = false
 
     private var clipboardEntries: List<ClipboardEntry> = emptyList()
+    private var inputViewVisible = false
     private var clipboardObserving = false
     private var emojiRecents: List<String> = emptyList()
     private var emojiQuery = ""
@@ -208,6 +253,9 @@ internal class KeyboardController(
     private var write = WriteToolsState()
     private var writeTarget: ToolTarget? = null
     private var writeJob: Job? = null
+
+    private var undo: UndoSnapshot? = null
+    private var swipeDeleteGestureActive = false
 
     private var learningFlushJob: Job? = null
     private var heightPersistJob: Job? = null
@@ -263,30 +311,37 @@ internal class KeyboardController(
     /**
      * Applies a settings snapshot.
      *
-     * The default-layout preference is only honoured for the first emission of a
-     * session: after that the user's in-keyboard script choice owns [mode], so
-     * toggling an unrelated setting in the settings app can never yank the script
-     * out from under a sentence in progress.
+     * The default-layout preference is applied on initial startup and whenever
+     * the user explicitly changes [SettingsSnapshot.defaultLayout] in Settings;
+     * toggling unrelated settings leaves the active session [mode] intact.
      */
     private fun applySettings(settings: SettingsSnapshot) {
         val previous = snapshot
         snapshot = settings
         ready = true
-        if (!defaultLayoutApplied) {
+        if (!defaultLayoutApplied || settings.defaultLayout != previous.defaultLayout) {
             defaultLayoutApplied = true
             mode = modeForPreference(settings.defaultLayout)
             activeNepaliMode = resolveNepaliMode(mode)
             shift = initialShift()
         }
         oneHanded = settings.oneHanded
-        if (settings.autoTransliterate != previous.autoTransliterate && target.hasRomanInput) {
+        runtime.tlm?.chatKeepEnabled = settings.nepanglishChatKeep
+        if ((settings.autoTransliterate != previous.autoTransliterate ||
+                settings.nepanglishChatKeep != previous.nepanglishChatKeep) && target.hasRomanInput
+        ) {
             val roman = target.romanText()
-            composingPreview = if (settings.autoTransliterate) {
-                target.previewTransliteration(settings.devanagariNumerals)
+            composingPreview = if (settings.autoTransliterate && !keepsLatin(roman)) {
+                target.previewTransliteration(usesDevanagariNumerals())
             } else {
                 roman
             }
             seedRomanCandidates(roman, composingPreview)
+            refreshCandidates()
+        } else if (
+            settings.smartUtilitiesEnabled != previous.smartUtilitiesEnabled ||
+            settings.devanagariNumerals != previous.devanagariNumerals
+        ) {
             refreshCandidates()
         }
         if (settings.keyboardHeightScale != previous.keyboardHeightScale) {
@@ -308,12 +363,13 @@ internal class KeyboardController(
     // Session lifecycle (called by the service)
     // -----------------------------------------------------------------------
 
-    /** Input view became visible: a fresh session starts here. */
+    /** Input view became visible: a fresh session starts here while preserving the active script mode. */
     fun onInputViewShown() {
         cancelPendingSpace()
-        defaultLayoutApplied = false
+        inputViewVisible = true
         panel = ImePanel.NONE
         clearWrite()
+        clearUndo()
         showingSymbols = false
         symbolsAlt = false
         devanagariAlt = false
@@ -323,8 +379,7 @@ internal class KeyboardController(
         composingPreview = ""
         justInsertedDanda = false
         target.reset()
-        mode = modeForPreference(snapshot.defaultLayout)
-        activeNepaliMode = resolveNepaliMode(mode)
+        voiceInputAvailable = target.hasVoiceInputMethod()
         shift = initialShift()
         syncClipboardObservation()
         publish(layout = layoutForCurrentState())
@@ -334,9 +389,11 @@ internal class KeyboardController(
     /** Input view hidden: nothing may keep writing into the editor. */
     fun onInputViewHidden() {
         cancelPendingSpace()
+        inputViewVisible = false
         target.reset()
         panel = ImePanel.NONE
         clearWrite()
+        clearUndo()
         showingSymbols = false
         symbolsAlt = false
         composingPreview = ""
@@ -357,6 +414,7 @@ internal class KeyboardController(
     fun editorChanged() {
         cancelPendingSpace()
         target.reset()
+        clearUndo()
         candidates = emptyList()
         composingPreview = ""
         justInsertedDanda = false
@@ -366,6 +424,7 @@ internal class KeyboardController(
         symbolsAlt = false
         devanagariAlt = false
         shift = initialShift()
+        syncClipboardObservation()
         publish(layout = layoutForCurrentState())
         refreshCandidates()
     }
@@ -373,12 +432,15 @@ internal class KeyboardController(
     /** The editor went away with no successor. */
     fun editorFinished() {
         cancelPendingSpace()
+        inputViewVisible = false
         target.reset()
         target.clearBuffer()
+        clearUndo()
         candidates = emptyList()
         composingPreview = ""
         justInsertedDanda = false
         generation++
+        syncClipboardObservation()
         publish()
         flushLearning()
     }
@@ -387,6 +449,7 @@ internal class KeyboardController(
     fun clearSession() {
         cancelPendingSpace()
         clearWrite()
+        clearUndo()
         candidates = emptyList()
         candidatesLoading = false
         composingPreview = ""
@@ -395,6 +458,14 @@ internal class KeyboardController(
         generation++
         shift = initialShift()
         publish(layout = layoutForCurrentState())
+    }
+
+    /** Service is being torn down: release any external listeners immediately. */
+    fun onDestroy() {
+        cancelPendingSpace()
+        inputViewVisible = false
+        clipboardObserving = false
+        runtime.stopClipboardObservation()
     }
 
     /**
@@ -411,6 +482,7 @@ internal class KeyboardController(
         composingStart: Int,
         composingEnd: Int,
     ) {
+        val externalMove = target.isExternalSelectionUpdate()
         target.noteSelectionUpdate()
         val dropped = target.reconcileSelection(
             composingStart = composingStart,
@@ -419,20 +491,35 @@ internal class KeyboardController(
             selectionEnd = selectionEnd,
         )
         if (dropped) {
+            clearUndo()
             candidates = emptyList()
             composingPreview = ""
             publish()
             return
         }
+        val undoCleared = if (externalMove && undo != null) {
+            clearUndo()
+            true
+        } else {
+            false
+        }
         // Caret moved by the user or by the app: refresh the transient capital
         // state, but never override an explicit shift or caps lock.
-        if (selectionStart != selectionEnd) return
-        if (shift == ShiftState.ON || shift == ShiftState.LOCKED) return
+        if (selectionStart != selectionEnd) {
+            if (undoCleared) publish()
+            return
+        }
+        if (shift == ShiftState.ON || shift == ShiftState.LOCKED) {
+            if (undoCleared) publish()
+            return
+        }
         val shouldAuto = shouldAutoShift()
         val wasAuto = shift == ShiftState.AUTO
         if (shouldAuto != wasAuto) {
             shift = if (shouldAuto) ShiftState.AUTO else ShiftState.OFF
             publish(layout = layoutForCurrentState())
+        } else if (undoCleared) {
+            publish()
         }
     }
 
@@ -464,6 +551,7 @@ internal class KeyboardController(
             KeyKind.CLIPBOARD -> togglePanel(ImePanel.CLIPBOARD)
             KeyKind.SETTINGS -> onOpenSettings()
             KeyKind.HIDE -> target.hideInputView()
+            KeyKind.VOICE -> onVoiceInputRequested()
             KeyKind.ONE_HANDED -> toggleOneHanded()
             else -> Unit
         }
@@ -502,7 +590,10 @@ internal class KeyboardController(
     override fun onCursorDrag(characters: Int) {
         flushPendingSpace()
         if (characters == 0 || !target.isConnected) return
+        val hadUndo = undo != null
+        clearUndo()
         target.moveCursor(characters)
+        if (hadUndo) publish()
     }
 
     override fun onSwipeDelete(words: Int) {
@@ -516,12 +607,28 @@ internal class KeyboardController(
             candidates = emptyList()
             publish()
         }
-        if (target.deleteWords(words) > 0) {
+        val result = target.deleteWords(words)
+        if (result.count > 0) {
+            if (!target.editorDescriptor.sensitive && result.deletedText.isNotEmpty()) {
+                val existing = undo
+                undo = if (swipeDeleteGestureActive && existing != null && existing.kind == UndoKind.SWIPE_DELETE) {
+                    existing.copy(originalText = result.deletedText + existing.originalText)
+                } else {
+                    UndoSnapshot(
+                        kind = UndoKind.SWIPE_DELETE,
+                        originalText = result.deletedText,
+                    )
+                }
+                swipeDeleteGestureActive = true
+            } else if (target.editorDescriptor.sensitive) {
+                clearUndo()
+            }
             refreshCandidates()
         }
     }
 
     override fun onGestureFinished() {
+        swipeDeleteGestureActive = false
         publish()
     }
 
@@ -540,6 +647,7 @@ internal class KeyboardController(
 
     /** `KEYCODE_FORWARD_DEL`: one grapheme cluster to the right of the caret. */
     fun hardwareForwardDelete() {
+        clearUndo()
         if (!target.isConnected) return
         target.deleteClusterForward()
         refreshCandidates()
@@ -561,6 +669,7 @@ internal class KeyboardController(
 
     private fun typeCharacter(text: String) {
         if (text.isEmpty()) return
+        clearUndo()
         justInsertedDanda = false
         val editor = target.editorDescriptor
         if (!target.isConnected) {
@@ -576,7 +685,7 @@ internal class KeyboardController(
             target.commitText(
                 text = text,
                 addSpaceAfter = false,
-                devanagariDigits = snapshot.devanagariNumerals,
+                devanagariDigits = false,
             )
             afterLiteralCommit(text)
             return
@@ -589,10 +698,11 @@ internal class KeyboardController(
             }
         }
 
+        val devanagariDigits = usesDevanagariNumerals(editor)
         target.typeRoman(text)
         val roman = target.romanText()
         composingPreview = if (snapshot.autoTransliterate) {
-            target.previewTransliteration(snapshot.devanagariNumerals)
+            target.previewTransliteration(devanagariDigits)
         } else {
             roman
         }
@@ -603,6 +713,7 @@ internal class KeyboardController(
     }
 
     private fun typePunctuation(key: KeyDef) {
+        clearUndo()
         val text = key.output
         if (!target.isConnected) return
         val currentLayout = layoutId()
@@ -631,6 +742,7 @@ internal class KeyboardController(
     }
 
     private fun typePunctuationLiteral(text: String) {
+        clearUndo()
         if (!target.isConnected) return
         if (target.hasRomanInput) {
             commitRoman(correctedWord = null, transliterate = isTransliterationPunctuation(text))
@@ -642,6 +754,7 @@ internal class KeyboardController(
 
     /** Space: accept the current word, then insert a space. */
     private fun handleSpace() {
+        clearUndo()
         justInsertedDanda = false
         if (!target.isConnected) return
         if (target.hasRomanInput) {
@@ -679,6 +792,7 @@ internal class KeyboardController(
 
     /** Enter: the editor's own action when it asked for one, a newline otherwise. */
     private fun handleEnter() {
+        clearUndo()
         justInsertedDanda = false
         if (!target.isConnected) return
         val editor = target.editorDescriptor
@@ -696,6 +810,7 @@ internal class KeyboardController(
     }
 
     private fun handleBackspace() {
+        clearUndo()
         justInsertedDanda = false
         if (!target.isConnected) return
         // 1. Uncommitted romanized text: delete inside the buffer and keep literal
@@ -705,7 +820,7 @@ internal class KeyboardController(
             if (target.hasRomanInput) {
                 val roman = target.romanText()
                 composingPreview = if (snapshot.autoTransliterate) {
-                    target.previewTransliteration(snapshot.devanagariNumerals)
+                    target.previewTransliteration(usesDevanagariNumerals())
                 } else {
                     roman
                 }
@@ -741,7 +856,7 @@ internal class KeyboardController(
                 val trailingAscii = target.trailingAsciiWordAtCaret()
                 if (trailingAscii != null && target.reopenComposition(trailingAscii, trailingAscii)) {
                     composingPreview = if (snapshot.autoTransliterate) {
-                        target.previewTransliteration(snapshot.devanagariNumerals)
+                        target.previewTransliteration(usesDevanagariNumerals())
                     } else {
                         trailingAscii
                     }
@@ -790,7 +905,7 @@ internal class KeyboardController(
             tlmBestText = best?.text,
             bestCommitForm = if (shouldTransliterate && best == null) bestCommitForm() else null,
             phoneticFallback = if (shouldTransliterate && best == null) {
-                target.previewTransliteration(snapshot.devanagariNumerals)
+                target.previewTransliteration(usesDevanagariNumerals())
             } else {
                 ""
             },
@@ -839,7 +954,7 @@ internal class KeyboardController(
         if (editor.sensitive || !editor.autoCorrectAllowed) return null
         val roman = target.romanText()
         if (keepsLatin(roman)) return roman
-        val transliteration = target.previewTransliteration(snapshot.devanagariNumerals)
+        val transliteration = target.previewTransliteration(usesDevanagariNumerals(editor))
         if (transliteration.isEmpty()) return null
         val lexicon = runtime.lexicon ?: return null
 
@@ -910,18 +1025,40 @@ internal class KeyboardController(
     private fun tlmBest(roman: String): Candidate? {
         val tlm = runtime.tlm ?: return null
         if (target.editorDescriptor.sensitive) return null
-        for (c in roman) if (!(c in 'a'..'z' || c in 'A'..'Z' || c == '\'')) return null
-        if (tlm.keepsLatin(roman) || runtime.keepsLatin(roman)) {
+        if (!isTlmRomanBuffer(roman)) return null
+        val keepLatin = tlm.keepsLatin(roman) || runtime.keepsLatin(roman)
+        if (keepLatin) {
             return Candidate(text = roman, kind = CandidateKind.LITERAL)
         }
         if (submittedRoman != roman || submittedGeneration != generation) return null
-        val list = engine.awaitPublished(submittedGeneration, spaceWaitMs) ?: return null
-        return list.firstOrNull { it.kind == CandidateKind.TRANSLITERATION }
+        val list = engine.awaitPublished(submittedGeneration, spaceWaitMs)
+        return selectTlmBestCandidate(
+            roman = roman,
+            sensitive = false,
+            keepLatin = false,
+            publishedCandidates = list,
+        )
     }
 
     override fun onCandidateSelected(candidate: Candidate) {
         flushPendingSpace()
+        clearUndo()
         if (!target.isConnected) return
+        if (candidate.kind == CandidateKind.UTILITY) {
+            // Replace the matched trigger span atomically and never learn utility outputs.
+            target.commitUtility(
+                replaceLeftChars = candidate.replaceLeftChars,
+                replacement = candidate.text,
+                addSpaceAfter = true,
+            )
+            lastCommittedWord = null
+            composingPreview = ""
+            justInsertedDanda = false
+            candidates = emptyList()
+            updateShiftAfterEdit()
+            refreshCandidates()
+            return
+        }
         if (target.hasRomanInput) {
             val roman = target.romanText()
             if (candidate.joinPrev && snapshot.joinPadayog) {
@@ -932,16 +1069,10 @@ internal class KeyboardController(
             val previous = lastCommittedWord
             learnWord(candidate.text, roman)
             if (policy.recordLearning && !target.editorDescriptor.sensitive) {
-                if (candidate.kind == CandidateKind.LITERAL && isAsciiLatinMatch(candidate.text, roman)) {
-                    runtime.recordLatinSelection(roman)
-                    scheduleLearningFlush()
-                } else if (candidate.usesDevanagari) {
-                    runtime.demoteLatinSelection(roman)
-                    scheduleLearningFlush()
+                recordExplicitRomanSelection(runtime, roman, candidate, sensitive = false)
+                if (previous != null && previous != candidate.text) {
+                    runtime.recordBigram(previous, candidate.text)
                 }
-            }
-            if (policy.recordLearning && previous != null && previous != candidate.text) {
-                runtime.recordBigram(previous, candidate.text)
             }
             lastCommittedWord = candidate.text
             target.clearBuffer()
@@ -1072,36 +1203,27 @@ internal class KeyboardController(
     // Layout resolution
     // -----------------------------------------------------------------------
 
-    private fun layoutId(): LayoutId {
-        val editor = target.editorDescriptor
-        when (editor.kind) {
-            EditorKind.NUMBER, EditorKind.DECIMAL, EditorKind.DATE, EditorKind.TIME -> return LayoutId.NUMERIC
-            EditorKind.PHONE -> return LayoutId.PHONE
-            else -> Unit
-        }
-        if (editor.sensitive) return LayoutId.ENGLISH
-        if (showingSymbols) return if (symbolsAlt) LayoutId.SYMBOLS_ALT else LayoutId.SYMBOLS
-        return when (mode) {
-            KeyboardMode.ROMAN -> when (editor.kind) {
-                EditorKind.EMAIL -> LayoutId.EMAIL
-                EditorKind.URI -> LayoutId.URI
-                else -> LayoutId.ROMAN
-            }
+    private fun usesDevanagariNumerals(editor: EditorDescriptor = target.editorDescriptor): Boolean =
+        snapshot.devanagariNumerals && allowsDevanagariNumerals(editor, mode)
 
-            KeyboardMode.NATIVE -> if (devanagariAlt) LayoutId.DEVANAGARI_ALT else LayoutId.DEVANAGARI
-            KeyboardMode.ENGLISH -> LayoutId.ENGLISH
-        }
-    }
+    private fun layoutId(): LayoutId = resolveLayoutId(
+        editor = target.editorDescriptor,
+        mode = mode,
+        showingSymbols = showingSymbols,
+        symbolsAlt = symbolsAlt,
+        devanagariAlt = devanagariAlt,
+    )
 
-    private fun layoutForCurrentState(): KeyboardLayout {
-        val id = layoutId()
-        return LayoutCatalog.resolve(
-            id = id,
-            shifted = shift.isShifted && id.isLetterLayout,
-            numberRow = snapshot.numberRow && id.isLetterLayout,
-            devanagariNumerals = snapshot.devanagariNumerals,
-        )
-    }
+    private fun layoutForCurrentState(): KeyboardLayout = resolveLayout(
+        editor = target.editorDescriptor,
+        mode = mode,
+        showingSymbols = showingSymbols,
+        symbolsAlt = symbolsAlt,
+        devanagariAlt = devanagariAlt,
+        shifted = shift.isShifted,
+        numberRow = snapshot.numberRow,
+        devanagariNumerals = snapshot.devanagariNumerals,
+    )
 
     // -----------------------------------------------------------------------
     // Candidates
@@ -1148,6 +1270,7 @@ internal class KeyboardController(
         generation++
         val request = generation
 
+        val utilitiesEnabled = snapshot.smartUtilitiesEnabled && snapshot.showSuggestions && !editor.sensitive
         if (romanComposing) {
             candidatesLoading = true
             val roman = target.romanText()
@@ -1160,8 +1283,9 @@ internal class KeyboardController(
                 generation = request,
                 buffer = roman,
                 previousWord = contextWordBeforeCaret(),
-                devanagariDigits = snapshot.devanagariNumerals,
+                devanagariDigits = usesDevanagariNumerals(editor),
                 leftContext = leftContext(),
+                smartUtilitiesEnabled = utilitiesEnabled,
             )
             publish()
             return
@@ -1187,6 +1311,9 @@ internal class KeyboardController(
             generation = request,
             previousWord = previous,
             devanagariPrefix = prefix,
+            devanagariDigits = usesDevanagariNumerals(editor),
+            leftContext = leftContext(),
+            smartUtilitiesEnabled = utilitiesEnabled,
         )
         publish()
     }
@@ -1203,11 +1330,12 @@ internal class KeyboardController(
         if (!predictionOnly && target.hasRomanInput && snapshot.autoTransliterate) {
             val roman = target.romanText()
             val top = if (!keepsLatin(roman)) {
-                resolved.firstOrNull { it.kind != CandidateKind.LITERAL } ?: resolved.firstOrNull()
+                resolved.firstOrNull { it.kind != CandidateKind.LITERAL && it.kind != CandidateKind.UTILITY }
+                    ?: resolved.firstOrNull { it.kind != CandidateKind.UTILITY }
             } else {
-                resolved.firstOrNull()
+                resolved.firstOrNull { it.kind != CandidateKind.UTILITY }
             }
-            if (top != null && top.kind != CandidateKind.PREDICTION) {
+            if (top != null && top.kind != CandidateKind.PREDICTION && top.kind != CandidateKind.UTILITY) {
                 composingPreview = top.text
             }
         }
@@ -1264,6 +1392,53 @@ internal class KeyboardController(
     // Writing tools (Fix, Formal, Summary) - all on device, see tlm/TextTools.kt
     // -----------------------------------------------------------------------
 
+    private fun clearUndo() {
+        undo = null
+        swipeDeleteGestureActive = false
+    }
+
+    override fun onUndoRequested() {
+        flushPendingSpace()
+        val active = undo ?: return
+        clearUndo()
+        if (target.editorDescriptor.sensitive) {
+            publish()
+            return
+        }
+        if (!target.isConnected) {
+            publish()
+            return
+        }
+        if (target.hasRomanInput) {
+            target.reset()
+            composingPreview = ""
+        }
+        when (active.kind) {
+            UndoKind.SWIPE_DELETE -> {
+                target.commitText(
+                    text = active.originalText,
+                    addSpaceAfter = false,
+                    devanagariDigits = false,
+                )
+            }
+
+            UndoKind.WRITE_REPLACE -> {
+                target.undoWriteReplacement(
+                    startOffset = active.startOffset,
+                    replacementLength = active.replacementLength,
+                    expectedReplacement = active.replacementText,
+                    originalText = active.originalText,
+                )
+            }
+        }
+        lastCommittedWord = null
+        composingPreview = ""
+        justInsertedDanda = false
+        candidates = emptyList()
+        updateShiftAfterEdit()
+        refreshCandidates()
+    }
+
     private fun clearWrite() {
         writeJob?.cancel()
         writeJob = null
@@ -1273,6 +1448,7 @@ internal class KeyboardController(
 
     override fun onWriteToolRequested(tool: WriteTool) {
         flushPendingSpace()
+        clearUndo()
         if (!target.isConnected) return
         if (target.editorDescriptor.sensitive) return
         if (target.hasRomanInput) {
@@ -1322,15 +1498,30 @@ internal class KeyboardController(
         val toolTarget = writeTarget ?: return
         val tool = write.tool ?: return
         if (write.status != WriteStatus.READY) return
-        if (!target.replaceToolTarget(toolTarget, write.result)) {
+        val replacement = write.result
+        if (!target.replaceToolTarget(toolTarget, replacement)) {
             // The text changed under the panel (another app edit, or the user moved the caret): read it again.
             onWriteToolRequested(tool)
             return
+        }
+        val nextUndo = if (!target.editorDescriptor.sensitive) {
+            UndoSnapshot(
+                kind = UndoKind.WRITE_REPLACE,
+                originalText = toolTarget.text,
+                startOffset = toolTarget.start,
+                replacementText = replacement,
+                replacementLength = replacement.length,
+                selection = toolTarget.selection,
+            )
+        } else {
+            null
         }
         lastCommittedWord = null
         composingPreview = ""
         candidates = emptyList()
         clearWrite()
+        undo = nextUndo
+        swipeDeleteGestureActive = false
         panel = ImePanel.NONE
         publish()
     }
@@ -1348,6 +1539,7 @@ internal class KeyboardController(
 
     override fun onEmojiSelected(emoji: String) {
         flushPendingSpace()
+        clearUndo()
         if (!target.isConnected) return
         if (target.hasRomanInput) commitRoman(correctedWord = null)
         target.commitText(emoji, addSpaceAfter = false, devanagariDigits = false)
@@ -1361,6 +1553,7 @@ internal class KeyboardController(
 
     override fun onClipboardEntrySelected(entry: ClipboardEntry) {
         flushPendingSpace()
+        clearUndo()
         if (!target.isConnected) return
         if (target.hasRomanInput) commitRoman(correctedWord = null)
         target.commitText(entry.text, addSpaceAfter = false, devanagariDigits = false)
@@ -1393,6 +1586,19 @@ internal class KeyboardController(
 
     override fun onSwitchInputMethod() {
         target.switchToNextInputMethod()
+    }
+
+    override fun onVoiceInputRequested() {
+        flushPendingSpace()
+        if (target.editorDescriptor.sensitive) return
+        if (target.isConnected && target.hasRomanInput) {
+            commitRoman(correctedWord = bestCommitForm())
+            candidates = emptyList()
+        }
+        panel = ImePanel.NONE
+        clearWrite()
+        publish()
+        target.switchToVoiceInputMethod()
     }
 
     override fun onOneHandedChanged(side: OneHandedSide) {
@@ -1437,9 +1643,7 @@ internal class KeyboardController(
         if (word.length < 2) return
         if (target.editorDescriptor.sensitive) return
         if (!hasLetter(word)) return
-        val hits = runtime.recordWord(word)
-        if (hits == PROMOTION_HITS) runtime.addPersonalWord(word, roman)
-        scheduleLearningFlush()
+        runtime.recordWord(word, roman)
     }
 
     private fun hasLetter(text: String): Boolean {
@@ -1448,17 +1652,6 @@ internal class KeyboardController(
             if (c in 'a'..'z' || c in 'A'..'Z' || Devanagari.isDevanagariBlock(c)) return true
         }
         return false
-    }
-
-    /** Coalesces writes: bursts of typing collapse into one DataStore commit. */
-    private fun scheduleLearningFlush() {
-        if (!policy.recordLearning) return
-        learningFlushJob?.cancel()
-        learningFlushJob = scope.launch {
-            delay(LEARNING_FLUSH_DELAY_MS)
-            runCatching { runtime.flushLearning() }
-                .onFailure { error -> KeyboardLog.w("Learning flush failed: ${error.message}") }
-        }
     }
 
     private fun flushLearning() {
@@ -1475,7 +1668,11 @@ internal class KeyboardController(
     // -----------------------------------------------------------------------
 
     private fun syncClipboardObservation() {
-        val shouldObserve = policy.observeClipboard && snapshot.clipboardEnabled
+        val shouldObserve = policy.observeClipboard && shouldObserveClipboard(
+            inputViewVisible = inputViewVisible,
+            clipboardEnabled = snapshot.clipboardEnabled,
+            editorSensitive = target.editorDescriptor.sensitive,
+        )
         if (shouldObserve == clipboardObserving) return
         clipboardObserving = shouldObserve
         if (shouldObserve) {
@@ -1528,6 +1725,7 @@ internal class KeyboardController(
     private fun publish(layout: KeyboardLayout? = null) {
         val current = _state.value
         val resolvedLayout = layout ?: current.layout ?: layoutForCurrentState()
+        val editor = target.editorDescriptor
         val next = ImeUiState(
             ready = ready,
             mode = mode,
@@ -1538,13 +1736,14 @@ internal class KeyboardController(
             showingSymbols = showingSymbols,
             symbolsAlt = symbolsAlt,
             devanagariAlt = devanagariAlt,
-            editor = target.editorDescriptor,
+            editor = editor,
             candidates = candidates,
             candidatesLoading = candidatesLoading,
             romanBuffer = target.romanText(),
             composingPreview = composingPreview,
             suggestionsVisible = snapshot.showSuggestions,
             toolbarVisible = snapshot.showToolbar,
+            voiceInputAvailable = voiceInputAvailable,
             numberRow = snapshot.numberRow,
             devanagariNumerals = snapshot.devanagariNumerals,
             autoTransliterate = snapshot.autoTransliterate,
@@ -1562,12 +1761,13 @@ internal class KeyboardController(
             oneHandedWidthFraction = snapshot.oneHandedWidthFraction,
             keyboardHeightScale = snapshot.keyboardHeightScale,
             keyRoundnessScale = snapshot.keyRoundnessScale,
-            clipboardEntries = clipboardEntries,
-            clipboardEnabled = snapshot.clipboardEnabled,
+            clipboardEntries = if (editor.sensitive) emptyList() else clipboardEntries,
+            clipboardEnabled = snapshot.clipboardEnabled && !editor.sensitive,
             emojiRecents = emojiRecents,
             emojiQuery = emojiQuery,
             emojiCategory = emojiCategory,
             write = write,
+            undo = if (editor.sensitive) null else undo,
             theme = snapshot,
         )
         if (next != current) _state.value = next
@@ -1579,12 +1779,71 @@ internal class KeyboardController(
         const val SPACE_WAIT_MS = 12L
         const val SPACE_DEFER_MS = 35L
         const val PREFIX_LOOKBACK = 24
-        const val PROMOTION_HITS = 2
         const val MIN_HEIGHT_SCALE = 0.7f
         const val MAX_HEIGHT_SCALE = 1.6f
-        const val LEARNING_FLUSH_DELAY_MS = 4_000L
         const val HEIGHT_PERSIST_DELAY_MS = 220L
         const val WRITE_WAIT_MS = 15_000L
+
+        internal fun shouldObserveClipboard(
+            inputViewVisible: Boolean,
+            clipboardEnabled: Boolean,
+            editorSensitive: Boolean,
+        ): Boolean = inputViewVisible && clipboardEnabled && !editorSensitive
+
+        /**
+         * Devanagari numerals apply only in Nepali letter modes (`ROMAN` and `NATIVE`)
+         * and their symbols layers on plain text fields, never in English mode or
+         * structured/sensitive fields.
+         */
+        fun allowsDevanagariNumerals(editor: EditorDescriptor, mode: KeyboardMode): Boolean =
+            !editor.sensitive &&
+                (editor.kind == EditorKind.TEXT || editor.kind == EditorKind.MULTILINE) &&
+                mode != KeyboardMode.ENGLISH
+
+        fun resolveLayoutId(
+            editor: EditorDescriptor,
+            mode: KeyboardMode,
+            showingSymbols: Boolean,
+            symbolsAlt: Boolean,
+            devanagariAlt: Boolean,
+        ): LayoutId {
+            when (editor.kind) {
+                EditorKind.NUMBER, EditorKind.DECIMAL, EditorKind.DATE, EditorKind.TIME -> return LayoutId.NUMERIC
+                EditorKind.PHONE -> return LayoutId.PHONE
+                else -> Unit
+            }
+            if (editor.sensitive) return LayoutId.ENGLISH
+            if (showingSymbols) return if (symbolsAlt) LayoutId.SYMBOLS_ALT else LayoutId.SYMBOLS
+            return when (mode) {
+                KeyboardMode.ROMAN -> when (editor.kind) {
+                    EditorKind.EMAIL -> LayoutId.EMAIL
+                    EditorKind.URI -> LayoutId.URI
+                    else -> LayoutId.ROMAN
+                }
+
+                KeyboardMode.NATIVE -> if (devanagariAlt) LayoutId.DEVANAGARI_ALT else LayoutId.DEVANAGARI
+                KeyboardMode.ENGLISH -> LayoutId.ENGLISH
+            }
+        }
+
+        fun resolveLayout(
+            editor: EditorDescriptor,
+            mode: KeyboardMode,
+            showingSymbols: Boolean,
+            symbolsAlt: Boolean,
+            devanagariAlt: Boolean,
+            shifted: Boolean,
+            numberRow: Boolean,
+            devanagariNumerals: Boolean,
+        ): KeyboardLayout {
+            val id = resolveLayoutId(editor, mode, showingSymbols, symbolsAlt, devanagariAlt)
+            return LayoutCatalog.resolve(
+                id = id,
+                shifted = shifted && id.isLetterLayout,
+                numberRow = numberRow && id.isLetterLayout,
+                devanagariNumerals = devanagariNumerals && allowsDevanagariNumerals(editor, mode),
+            )
+        }
 
         internal fun resolveNepaliMode(mode: KeyboardMode): KeyboardMode = when (mode) {
             KeyboardMode.ROMAN, KeyboardMode.NATIVE -> mode
@@ -1593,6 +1852,66 @@ internal class KeyboardController(
 
         internal fun nextToggledMode(current: KeyboardMode, activeNepaliMode: KeyboardMode): KeyboardMode =
             if (current == KeyboardMode.ENGLISH) resolveNepaliMode(activeNepaliMode) else KeyboardMode.ENGLISH
+
+        internal fun isTlmRomanBuffer(roman: String): Boolean {
+            if (roman.isEmpty()) return false
+            for (c in roman) if (!(c in 'a'..'z' || c in 'A'..'Z' || c == '\'')) return false
+            return true
+        }
+
+        internal fun selectTlmBestCandidate(
+            roman: String,
+            sensitive: Boolean,
+            keepLatin: Boolean,
+            publishedCandidates: List<Candidate>?,
+        ): Candidate? {
+            if (sensitive) return null
+            if (!isTlmRomanBuffer(roman)) return null
+            if (keepLatin) return Candidate(text = roman, kind = CandidateKind.LITERAL)
+            return publishedCandidates?.firstOrNull { it.kind == CandidateKind.TRANSLITERATION }
+        }
+
+        internal fun recordExplicitRomanSelection(
+            learning: LearningRepository,
+            roman: String,
+            candidate: Candidate,
+            sensitive: Boolean,
+        ): Boolean {
+            if (sensitive) return false
+            if (candidate.kind == CandidateKind.LITERAL && isAsciiLatinMatch(candidate.text, roman)) {
+                learning.recordLatinSelection(roman)
+                return true
+            }
+            if (candidate.kind != CandidateKind.LITERAL) {
+                if (candidate.usesDevanagari) {
+                    learning.demoteLatinSelection(roman)
+                }
+                learning.recordRomanPick(roman, candidate.text)
+                return true
+            }
+            return false
+        }
+
+        internal fun recordExplicitRomanSelection(
+            runtime: ControllerRuntime,
+            roman: String,
+            candidate: Candidate,
+            sensitive: Boolean,
+        ): Boolean {
+            if (sensitive) return false
+            if (candidate.kind == CandidateKind.LITERAL && isAsciiLatinMatch(candidate.text, roman)) {
+                runtime.recordLatinSelection(roman)
+                return true
+            }
+            if (candidate.kind != CandidateKind.LITERAL) {
+                if (candidate.usesDevanagari) {
+                    runtime.demoteLatinSelection(roman)
+                }
+                runtime.recordRomanPick(roman, candidate.text)
+                return true
+            }
+            return false
+        }
 
         internal fun isAsciiLatinMatch(candidateText: String, roman: String): Boolean {
             if (roman.length < 2) return false

@@ -22,11 +22,14 @@ data class SettingsSnapshot(
     val oneHanded: OneHandedSide = OneHandedSide.OFF,
     val oneHandedWidthFraction: Float = 0.78f,
     val showSuggestions: Boolean = true,
+    val smartUtilitiesEnabled: Boolean = true,
     val showToolbar: Boolean = true,
     val autoCapitalize: Boolean = true,
     val autoCorrect: Boolean = false,
     /** Padayog: glue को/मा/ले/बाट ... to the previous word automatically. */
     val joinPadayog: Boolean = true,
+    /** Keep English Gen-Z chat slang and abbreviations (lmao, idk, ngl, bro, lol, msg...) in Latin script. */
+    val nepanglishChatKeep: Boolean = false,
     val devanagariNumerals: Boolean = false,
     val hapticsEnabled: Boolean = true,
     val hapticStrength: FeedbackStrength = FeedbackStrength.MEDIUM,

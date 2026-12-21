@@ -34,9 +34,17 @@ class KeyboardControllerPolicyAndParityTest {
             previousWord: String?,
             devanagariDigits: Boolean,
             leftContext: String,
+            smartUtilitiesEnabled: Boolean,
         ) = Unit
 
-        override fun submitPrediction(generation: Long, previousWord: String?, devanagariPrefix: String?) = Unit
+        override fun submitPrediction(
+            generation: Long,
+            previousWord: String?,
+            devanagariPrefix: String?,
+            devanagariDigits: Boolean,
+            leftContext: String,
+            smartUtilitiesEnabled: Boolean,
+        ) = Unit
         override fun isFinal(generation: Long): Boolean = true
         override fun awaitPublished(generation: Long, timeoutMs: Long): List<Candidate>? = null
     }
@@ -58,6 +66,7 @@ class KeyboardControllerPolicyAndParityTest {
         var recordBigramCalls = 0
         var recordLatinSelectionCalls = 0
         var demoteLatinSelectionCalls = 0
+        var recordRomanPickCalls = 0
         var flushLearningCalls = 0
         var recordEmojiCalls = 0
         var startClipboardObservationCalls = 0
@@ -78,9 +87,8 @@ class KeyboardControllerPolicyAndParityTest {
             persistedHeights += scale
         }
 
-        override fun recordWord(word: String): Int {
+        override fun recordWord(word: String, roman: String) {
             recordWordCalls++
-            return recordWordCalls
         }
 
         override fun addPersonalWord(word: String, roman: String) {
@@ -91,13 +99,17 @@ class KeyboardControllerPolicyAndParityTest {
             recordBigramCalls++
         }
 
-        override fun recordLatinSelection(roman: String): Boolean {
+        override fun recordLatinSelection(roman: String) {
             recordLatinSelectionCalls++
-            return false
         }
 
         override fun demoteLatinSelection(roman: String) {
             demoteLatinSelectionCalls++
+        }
+
+        override fun recordRomanPick(roman: String, word: String): Boolean {
+            recordRomanPickCalls++
+            return true
         }
 
         override suspend fun flushLearning() {
@@ -162,6 +174,7 @@ class KeyboardControllerPolicyAndParityTest {
                 policy = ControllerPolicy.Sandbox,
             )
 
+            controller.onInputViewShown()
             typeWordAndSpace(controller, "namaste")
             typeWordAndSpace(controller, "nepal")
             for (c in "docker") controller.onKeyReleased(charKey(c.toString()))
@@ -177,6 +190,7 @@ class KeyboardControllerPolicyAndParityTest {
             assertEquals(0, runtime.recordBigramCalls)
             assertEquals(0, runtime.recordLatinSelectionCalls)
             assertEquals(0, runtime.demoteLatinSelectionCalls)
+            assertEquals(0, runtime.recordRomanPickCalls)
             assertEquals(0, runtime.flushLearningCalls)
             assertEquals(0, runtime.recordEmojiCalls)
             assertEquals(0, runtime.startClipboardObservationCalls)
@@ -203,6 +217,7 @@ class KeyboardControllerPolicyAndParityTest {
                 policy = ControllerPolicy.Live,
             )
 
+            controller.onInputViewShown()
             typeWordAndSpace(controller, "namaste")
             typeWordAndSpace(controller, "nepal")
             controller.onEmojiSelected("🙏")

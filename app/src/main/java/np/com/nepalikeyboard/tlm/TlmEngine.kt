@@ -19,9 +19,22 @@ interface Neural {
     fun score(enc: Any, cands: List<String>): FloatArray
     fun beam(enc: Any, k: Int): List<Pair<String, Float>>
 
+    /** Releases any native resources owned by an [encode]/[encodeCap] handle. */
+    fun releaseEnc(enc: Any?) {}
+
     /** When set and it returns true, long computations abort with [TlmStale] (a newer keystroke superseded the request). */
     var stale: (() -> Boolean)?
         get() = null
+        set(_) {}
+
+    /** Native pointer to an atomic generation counter polled lock-free by C++ loops (0L disables native polling). */
+    var cancelFlagPtr: Long
+        get() = 0L
+        set(_) {}
+
+    /** Expected generation value for [cancelFlagPtr]; mismatch triggers [TlmStale]. */
+    var expectedGeneration: Long
+        get() = 0L
         set(_) {}
 }
 
@@ -41,7 +54,7 @@ object Keys {
     private val NUK = listOf("क़" to "क", "ख़" to "ख", "ग़" to "ग", "ज़" to "ज", "ड़" to "ड", "ढ़" to "ढ", "फ़" to "फ")
     private val RCL = listOf("kshy" to "C", "ksh" to "C", "chh" to "C", "ch" to "C", "gny" to "J", "gy" to "J", "jny" to "J", "jn" to "J", "sh" to "s", "kh" to "K",
         "gh" to "G", "th" to "T", "dh" to "D", "ph" to "P", "bh" to "B", "jh" to "Z", "ee" to "i", "ii" to "i", "oo" to "u", "uu" to "u", "ks" to "C")
-    private val RSG = mapOf('x' to 'C', 'f' to 'P', 'w' to 'b', 'v' to 'b', 'z' to 'j', 'q' to 'k', 'c' to 'C')
+    private val RSG = mapOf('x' to 'C', 'f' to 'P', 'w' to 'b', 'v' to 'b', 'z' to 'j', 'q' to 'k', 'c' to 'C', '6' to 'C')
     private fun nfc(s: String): String =
         if (java.text.Normalizer.isNormalized(s, java.text.Normalizer.Form.NFC)) s else java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFC)
 
@@ -84,7 +97,9 @@ object Keys {
     }
 
     fun rkey(r: String): String {
-        var s = r.lowercase().filter { it in 'a'..'z' }
+        val rl = r.lowercase()
+        val hasLetter = rl.any { it in 'a'..'z' }
+        var s = rl.filter { it in 'a'..'z' || (hasLetter && it == '6') }
         for ((a, b) in RCL) s = s.replace(a, b)
         s = s.map { RSG[it] ?: it }.joinToString("")
         return finish(s)
@@ -110,20 +125,186 @@ object Keys {
     }
 }
 
-class TlmLexicon(text: String) {
-    val freq = HashMap<String, Int>(); val full = HashMap<String, MutableList<String>>(); val nn = HashMap<String, MutableList<String>>(); val snap = HashMap<String, String>()
-    init {
+class TlmLexicon {
+    val freq: HashMap<String, Int>
+    val full: HashMap<String, MutableList<String>>
+    val nn: HashMap<String, MutableList<String>>
+    val snap: HashMap<String, String>
+
+    /** sorted phonetic skeleton keys for prefix completion */
+    val sortedKeys: Array<String>
+
+    constructor(text: String) {
         val rows = ArrayList<Pair<String, Int>>()
-        for (l in text.lineSequence()) { val p = l.split('\t'); if (p.size < 2) continue; val c = p[1].toIntOrNull() ?: continue; freq[p[0]] = c; rows.add(p[0] to c) }
+        val freqMap = HashMap<String, Int>()
+        for (l in text.lineSequence()) {
+            val p = l.split('\t')
+            if (p.size < 2) continue
+            val c = p[1].toIntOrNull() ?: continue
+            freqMap[p[0]] = c
+            rows.add(p[0] to c)
+        }
         rows.sortWith(compareBy<Pair<String, Int>>({ -it.second }, { it.first }))
+        val fullMap = HashMap<String, MutableList<String>>()
+        val nnMap = HashMap<String, MutableList<String>>()
+        val snapMap = HashMap<String, String>()
         for ((w, _) in rows) {
-            val k = Keys.dkey(w); full.getOrPut(k) { ArrayList() }.add(w); nn.getOrPut(Keys.nokey(k)) { ArrayList() }.add(w)
-            snap.putIfAbsent(Keys.hdkey(w), w)
+            val k = Keys.dkey(w)
+            fullMap.getOrPut(k) { ArrayList() }.add(w)
+            nnMap.getOrPut(Keys.nokey(k)) { ArrayList() }.add(w)
+            snapMap.putIfAbsent(Keys.hdkey(w), w)
+        }
+        freq = freqMap
+        full = fullMap
+        nn = nnMap
+        snap = snapMap
+        sortedKeys = fullMap.keys.toTypedArray().also { it.sort() }
+    }
+
+    /**
+     * Loads a pre-compiled `TLX1` binary lexicon index directly into pre-sized collections
+     * without TSV splitting, sorting, or phonetic key computation.
+     */
+    constructor(bytes: ByteArray, expectedSourceSize: Int = -1, expectedSourceCrc32: Int = 0) {
+        require(bytes.size >= 16) { "Truncated binary lexicon (${bytes.size} bytes)" }
+        require(
+            bytes[0] == 'T'.code.toByte() &&
+                bytes[1] == 'L'.code.toByte() &&
+                bytes[2] == 'X'.code.toByte() &&
+                bytes[3] == '1'.code.toByte(),
+        ) { "Unsupported binary lexicon header" }
+
+        val limit = bytes.size - 4
+        val storedCrc = readIntLe(bytes, limit)
+        val computedCrc = java.util.zip.CRC32().apply { update(bytes, 0, limit) }.value.toInt()
+        require(storedCrc == computedCrc) { "Invalid binary lexicon checksum" }
+
+        val sourceSize = readIntLe(bytes, 4)
+        val sourceCrc = readIntLe(bytes, 8)
+        if (expectedSourceSize >= 0) {
+            require(sourceSize == expectedSourceSize && sourceCrc == expectedSourceCrc32) {
+                "Binary lexicon fingerprint mismatch with source TSV"
+            }
+        }
+
+        val cursor = TlxCursor(bytes, limit)
+
+        val wordCount = cursor.varInt()
+        require(wordCount in 0..MAX_ENTRIES) { "Invalid word count: $wordCount" }
+        val words = arrayOfNulls<String>(wordCount)
+        val freqMap = HashMap<String, Int>(hashCapacity(wordCount))
+        if (wordCount > 0) {
+            var curFreq = cursor.varInt()
+            for (i in 0 until wordCount) {
+                val w = cursor.utf8(cursor.varInt())
+                if (i > 0) curFreq -= cursor.varInt()
+                words[i] = w
+                freqMap[w] = curFreq
+            }
+        }
+
+        val fullCount = cursor.varInt()
+        val nnCount = cursor.varInt()
+        require(fullCount in 0..MAX_ENTRIES && nnCount in 0..MAX_ENTRIES) {
+            "Invalid index counts: full=$fullCount nn=$nnCount"
+        }
+        val fullMap = HashMap<String, MutableList<String>>(hashCapacity(fullCount))
+        val nnMap = HashMap<String, MutableList<String>>(hashCapacity(nnCount))
+        val keys = Array(fullCount) { "" }
+
+        for (i in 0 until fullCount) {
+            val key = cursor.utf8(cursor.varInt())
+            keys[i] = key
+            val sizeAndFlag = cursor.varInt()
+            val sameAsNn = (sizeAndFlag and 1) != 0
+            val bucketSize = sizeAndFlag ushr 1
+            val list = ArrayList<String>(bucketSize)
+            var prev = 0
+            for (j in 0 until bucketSize) {
+                val wid = prev + cursor.varInt()
+                require(wid in 0 until wordCount) { "Word id out of bounds: $wid" }
+                list.add(words[wid]!!)
+                prev = wid
+            }
+            fullMap[key] = list
+            if (sameAsNn) nnMap[key] = list
+        }
+
+        val extraNnCount = cursor.varInt()
+        require(extraNnCount in 0..nnCount) { "Invalid extra nn count: $extraNnCount" }
+        for (i in 0 until extraNnCount) {
+            val key = cursor.utf8(cursor.varInt())
+            val bucketSize = cursor.varInt()
+            val list = ArrayList<String>(bucketSize)
+            var prev = 0
+            for (j in 0 until bucketSize) {
+                val wid = prev + cursor.varInt()
+                require(wid in 0 until wordCount) { "Word id out of bounds: $wid" }
+                list.add(words[wid]!!)
+                prev = wid
+            }
+            nnMap[key] = list
+        }
+
+        val snapCount = cursor.varInt()
+        require(snapCount in 0..wordCount) { "Invalid snap count: $snapCount" }
+        val snapMap = HashMap<String, String>(hashCapacity(snapCount))
+        var prevWid = -1
+        for (i in 0 until snapCount) {
+            val wid = prevWid + 1 + cursor.varInt()
+            require(wid in 0 until wordCount) { "Snap word id out of bounds: $wid" }
+            prevWid = wid
+            val word = words[wid]!!
+            val keyLen = cursor.varInt()
+            val key = if (keyLen == 0) word else cursor.utf8(keyLen)
+            snapMap[key] = word
+        }
+
+        require(cursor.pos == limit) { "Unexpected trailing bytes in binary lexicon (${cursor.pos} != $limit)" }
+        freq = freqMap
+        full = fullMap
+        nn = nnMap
+        snap = snapMap
+        sortedKeys = keys
+    }
+
+    private class TlxCursor(private val bytes: ByteArray, private val limit: Int) {
+        var pos = 12
+
+        fun varInt(): Int {
+            if (pos >= limit) throw IllegalArgumentException("Malformed varint in binary lexicon")
+            val b0 = bytes[pos++].toInt()
+            if (b0 >= 0) return b0
+            var result = b0 and 0x7F
+            var shift = 7
+            while (true) {
+                if (pos >= limit || shift > 28) throw IllegalArgumentException("Malformed varint in binary lexicon")
+                val b = bytes[pos++].toInt()
+                result = result or ((b and 0x7F) shl shift)
+                if (b >= 0) return result
+                shift += 7
+            }
+        }
+
+        fun utf8(len: Int): String {
+            if (len < 0 || pos + len > limit) throw IllegalArgumentException("Malformed string length in binary lexicon")
+            val s = String(bytes, pos, len, Charsets.UTF_8)
+            pos += len
+            return s
         }
     }
 
-    /** sorted phonetic skeleton keys for prefix completion */
-    val sortedKeys: Array<String> = full.keys.toTypedArray().also { it.sort() }
+    companion object {
+        private const val MAX_ENTRIES = 2_000_000
+
+        private fun hashCapacity(count: Int): Int = ((count.toLong() * 4L) / 3L + 2L).toInt().coerceAtLeast(16)
+
+        private fun readIntLe(bytes: ByteArray, offset: Int): Int =
+            (bytes[offset].toInt() and 0xFF) or
+                ((bytes[offset + 1].toInt() and 0xFF) shl 8) or
+                ((bytes[offset + 2].toInt() and 0xFF) shl 16) or
+                ((bytes[offset + 3].toInt() and 0xFF) shl 24)
+    }
 
     /** Most frequent words whose skeleton key starts with [key] (excluding exact-key words), best first. */
     fun completions(key: String, n: Int): List<String> {
@@ -203,10 +384,13 @@ private val NORM_CONS_RE = Regex("([^aeiou])\\1{3,}")
 private val ALT_YE_RE = Regex("^ye(?=[a-z]{2})")
 private val ALT_TE_RE = Regex("^te(?=[sht])")
 private val ALT_IRAKHE_RE = Regex("irakhe")
-private val WORD_RE = Regex("^[A-Za-z][A-Za-z0-9_']*$")
+private val ALT_EY_RE = Regex("([bcdfghjklmnpqrstvwxz])ey(?=$|[bcdfghjklmnpqrstvwxz])")
+private val ALT_SIX_RE = Regex("6(?=[aeiou])")
+private val NEPALI_6_RE = Regex("^[A-Za-z]*6[aeiouAEIOU][A-Za-z']*$")
+private val WORD_RE = Regex("^(?:6(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_']*$")
 private val NUM_RE = Regex("^\\d+(?:[.,]\\d+)*$")
 private val TOKEN_RE = Regex(
-    """[Hh][Tt][Tt][Pp][Ss]?://\S+|[Ww][Ww][Ww]\.\S+|[\p{L}\p{M}\p{N}_.+-]+@[\p{L}\p{M}\p{N}_-]+\.[\p{L}\p{M}\p{N}_.-]+|[#@][\p{L}\p{M}\p{N}_]+|[A-Za-z][A-Za-z0-9_]*(?:'+[A-Za-z0-9_]+)*|\d+(?:[.,]\d+)*|\s+|[\s\S]""",
+    """[Hh][Tt][Tt][Pp][Ss]?://\S+|[Ww][Ww][Ww]\.\S+|[\p{L}\p{M}\p{N}_.+-]+@[\p{L}\p{M}\p{N}_-]+\.[\p{L}\p{M}\p{N}_.-]+|[#@][\p{L}\p{M}\p{N}_]+|(?:6(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_]*(?:'+[A-Za-z0-9_]+)*|\d+(?:[.,]\d+)*|\s+|[\s\S]""",
 )
 private val LEFT_TOKEN_RE = Regex("\\s+|[।?!,;:]|[^\\s।?!,;:]+")
 
@@ -222,10 +406,15 @@ private fun isDevl(c: Char) = c in '\u0900'..'\u0963' || c in '\u0971'..'\u097F'
 /** s14 informal typing: collapse elongation (paraaaa -> paraa). */
 fun normRoman(w: String): String = NORM_CONS_RE.replace(NORM_VOWEL_RE.replace(w, "$1$1"), "$1")
 
-/** s14 chat conventions (ye->ya, te->tya, v->bh) so the model can score words typed the way people text. */
+/** s14 chat conventions (ye->ya, te->tya, v->bh, -ey->-e, eo->yo, 6->chh) so the model can score words typed the way people text. */
 fun altRoman(w: String): String {
-    if (w.length < 4) return w
-    return ALT_IRAKHE_RE.replace(ALT_TE_RE.replace(ALT_YE_RE.replace(w, "ya"), "tya").replace("v", "bh"), "irahe")
+    var a = w
+    if ('6' in a && a.any { it in 'a'..'z' }) a = ALT_SIX_RE.replace(a, "chh")
+    if (a.length >= 4) {
+        a = ALT_IRAKHE_RE.replace(ALT_TE_RE.replace(ALT_YE_RE.replace(a, "ya"), "tya").replace("v", "bh"), "irahe").replace("eo", "yo")
+    }
+    if (a.length >= 3) a = ALT_EY_RE.replace(a, "$1e")
+    return a
 }
 
 private const val FSM_CONS = "कखगघङचछजझञटठडढणतथदधनपफबभमयरलवशषसहळ"
@@ -258,11 +447,26 @@ class HybridEngine(
     private val neural: Neural, private val lex: TlmLexicon, private val direct: Map<String, List<String>>, keep: Set<String>,
     private val suffixes: List<Pair<String, String>>, private val join: Set<String>, private val p: Params = Params(),
     private val ctx: CtxScorer? = null,
+    keepTiers: Map<String, Set<String>> = emptyMap(),
 ) {
     /** The word-frequency lexicon, shared read-only with [TextTools]. */
     val lexicon: TlmLexicon get() = lex
 
-    private val keep = keep
+    private val baseKeep: Set<String> = keep
+    private val chatKeepWords: Set<String> = keepTiers["chat"].orEmpty()
+    private val combinedKeep: Set<String> = if (chatKeepWords.isEmpty()) baseKeep else baseKeep + chatKeepWords
+
+    @Volatile
+    private var activeKeep: Set<String> = baseKeep
+
+    /** When enabled, Nepanglish chat slang tokens (keep_tiers.chat) stay in Latin by default on the next keystroke. */
+    @Volatile
+    var chatKeepEnabled: Boolean = false
+        set(value) {
+            if (field == value) return
+            field = value
+            activeKeep = if (value) combinedKeep else baseKeep
+        }
 
     /** Full 3-model ensemble; until it is attached (background load) the engine runs on [neural] alone. */
     @Volatile var ensemble: Neural? = null
@@ -433,60 +637,67 @@ class HybridEngine(
         val cap = if (capOn) Ens.CAP else null
         val swc = !sent && isCom
         val e = nn.encodeCap(w, lang, cap, swc)
-        val pool = LinkedHashMap<String, E>()
-        if (lang == "ne") {
-            for ((n, kf) in lexCands(w)) pool[n] = E(kf.first, kf.second, null)
-            (direct[w] ?: emptyList()).forEachIndexed { pos, n -> val x = pool[n]; if (x != null) { x.kind = "direct"; x.f = pos } else pool[n] = E("direct", pos, null) }
-            val names = pool.keys.toList()
-            if (names.isNotEmpty()) nn.score(e, names).forEachIndexed { i, s -> pool[names[i]]!!.lp = s.toDouble() }
-        }
-        // s14 informal-typing view (v->bh, ye->ya, te->tya): candidates from both views, lp = max(lp(w), lp(alt) - alt_pen)
-        var alt: String? = null
         var ea: Any? = null
-        if (lang == "ne") {
-            val a = altRoman(w)
-            if (a != w) { alt = a; ea = nn.encodeCap(a, lang, cap, swc) }
-        }
-        if (alt != null && ea != null) {
-            for ((n, kf) in lexCands(alt)) if (n !in pool) pool[n] = E(kf.first, kf.second, null)
-            val nul = pool.keys.filter { pool[it]!!.lp == null }
-            if (nul.isNotEmpty()) nn.score(e, nul).forEachIndexed { i, s -> pool[nul[i]]!!.lp = s.toDouble() }
-            val all = pool.keys.toList()
-            nn.score(ea, all).forEachIndexed { i, s -> val v = pool[all[i]]!!; v.lp = max(v.lp ?: -1e9, s.toDouble() - p.altPen) }
-        }
+        val pool = LinkedHashMap<String, E>()
         var mx = -1e9
-        for (v in pool.values) mx = max(mx, v.lp ?: -1e9)
-        val thr = if (sent && !p.shBeam.isNaN()) max(p.beamThr, p.shBeam) else p.beamThr
-        val forceBeam = lang != "ne" || pool.isEmpty()
-        val needsBeam = forceBeam || mx < thr
-        if (needsBeam) {
+        var forceBeam = false
+        var needsBeam = false
+        try {
             if (lang == "ne") {
-                val c2 = comp2Cands(w).filter { it.key !in pool }
-                for ((n, kf) in c2) pool[n] = E(kf.first, kf.second, null)
-                if (c2.isNotEmpty()) { val names = c2.keys.toList(); nn.score(e, names).forEachIndexed { i, s -> pool[names[i]]!!.lp = s.toDouble() } }
+                for ((n, kf) in lexCands(w)) pool[n] = E(kf.first, kf.second, null)
+                (direct[w] ?: emptyList()).forEachIndexed { pos, n -> val x = pool[n]; if (x != null) { x.kind = "direct"; x.f = pos } else pool[n] = E("direct", pos, null) }
+                val names = pool.keys.toList()
+                if (names.isNotEmpty()) nn.score(e, names).forEachIndexed { i, s -> pool[names[i]]!!.lp = s.toDouble() }
             }
-            val addW = ArrayList<String>()
-            for ((n, lp) in nn.beam(e, p.k)) {
-                val x = pool[n]
-                if (x != null) {
-                    x.lp = if (alt != null) max(x.lp ?: -1e9, lp.toDouble()) else lp.toDouble()
-                } else if (fsmOk(n)) {
-                    pool[n] = E("beam", 0, lp.toDouble()); addW.add(n)
-                }
+            // s14 informal-typing view (v->bh, ye->ya, te->tya): candidates from both views, lp = max(lp(w), lp(alt) - alt_pen)
+            var alt: String? = null
+            if (lang == "ne") {
+                val a = altRoman(w)
+                if (a != w) { alt = a; ea = nn.encodeCap(a, lang, cap, swc) }
             }
             if (alt != null && ea != null) {
-                val addA = ArrayList<String>()
-                for ((n, lp) in nn.beam(ea, p.k)) {
+                for ((n, kf) in lexCands(alt)) if (n !in pool) pool[n] = E(kf.first, kf.second, null)
+                val nul = pool.keys.filter { pool[it]!!.lp == null }
+                if (nul.isNotEmpty()) nn.score(e, nul).forEachIndexed { i, s -> pool[nul[i]]!!.lp = s.toDouble() }
+                val all = pool.keys.toList()
+                nn.score(ea!!, all).forEachIndexed { i, s -> val v = pool[all[i]]!!; v.lp = max(v.lp ?: -1e9, s.toDouble() - p.altPen) }
+            }
+            for (v in pool.values) mx = max(mx, v.lp ?: -1e9)
+            val thr = if (sent && !p.shBeam.isNaN()) max(p.beamThr, p.shBeam) else p.beamThr
+            forceBeam = lang != "ne" || pool.isEmpty()
+            needsBeam = forceBeam || mx < thr
+            if (needsBeam) {
+                if (lang == "ne") {
+                    val c2 = comp2Cands(w).filter { it.key !in pool }
+                    for ((n, kf) in c2) pool[n] = E(kf.first, kf.second, null)
+                    if (c2.isNotEmpty()) { val names = c2.keys.toList(); nn.score(e, names).forEachIndexed { i, s -> pool[names[i]]!!.lp = s.toDouble() } }
+                }
+                val addW = ArrayList<String>()
+                for ((n, lp) in nn.beam(e, p.k)) {
                     val x = pool[n]
                     if (x != null) {
-                        x.lp = max(x.lp ?: -1e9, lp.toDouble() - p.altPen)
+                        x.lp = if (alt != null) max(x.lp ?: -1e9, lp.toDouble()) else lp.toDouble()
                     } else if (fsmOk(n)) {
-                        pool[n] = E("beam", 0, lp.toDouble() - p.altPen); addA.add(n)
+                        pool[n] = E("beam", 0, lp.toDouble()); addW.add(n)
                     }
                 }
-                if (addA.isNotEmpty()) nn.score(e, addA).forEachIndexed { i, s -> val v = pool[addA[i]]!!; v.lp = max(v.lp ?: -1e9, s.toDouble()) }
-                if (addW.isNotEmpty()) nn.score(ea, addW).forEachIndexed { i, s -> val v = pool[addW[i]]!!; v.lp = max(v.lp ?: -1e9, s.toDouble() - p.altPen) }
+                if (alt != null && ea != null) {
+                    val addA = ArrayList<String>()
+                    for ((n, lp) in nn.beam(ea!!, p.k)) {
+                        val x = pool[n]
+                        if (x != null) {
+                            x.lp = max(x.lp ?: -1e9, lp.toDouble() - p.altPen)
+                        } else if (fsmOk(n)) {
+                            pool[n] = E("beam", 0, lp.toDouble() - p.altPen); addA.add(n)
+                        }
+                    }
+                    if (addA.isNotEmpty()) nn.score(e, addA).forEachIndexed { i, s -> val v = pool[addA[i]]!!; v.lp = max(v.lp ?: -1e9, s.toDouble()) }
+                    if (addW.isNotEmpty()) nn.score(ea!!, addW).forEachIndexed { i, s -> val v = pool[addW[i]]!!; v.lp = max(v.lp ?: -1e9, s.toDouble() - p.altPen) }
+                }
             }
+        } finally {
+            nn.releaseEnc(ea)
+            nn.releaseEnc(e)
         }
         // The single model ignores ensemble caps. Both sentence modes can use this exact pool
         // only when they agree on whether to run beam search. Apply the shield separately.
@@ -532,7 +743,8 @@ class HybridEngine(
 
     private fun isWord(t: String): Boolean {
         if (!WORD_RE.matches(t)) return false
-        if (t.any { it.isDigit() } || t.lowercase().trimEnd('\'') in keep || (t.length >= 2 && t == t.uppercase())) return false
+        if (t.any { it.isDigit() } && (!NEPALI_6_RE.matches(t) || t.equals("6am", ignoreCase = true))) return false
+        if (keepsLatin(t)) return false
         return true
     }
 
@@ -846,14 +1058,35 @@ class HybridEngine(
 
     /** Context-aware suggestions for [roman] given the text [left] of the caret (mirrors analyze() on the last word). */
     @Synchronized
-    fun suggest(left: String, roman: String, n: Int = 6, byakaran: Boolean = true, deep: Boolean = true, stale: (() -> Boolean)? = null): Suggestion {
+    fun suggest(
+        left: String,
+        roman: String,
+        n: Int = 6,
+        byakaran: Boolean = true,
+        deep: Boolean = true,
+        stale: (() -> Boolean)? = null,
+        cancelFlagPtr: Long = 0L,
+        expectedGen: Long = 0L,
+    ): Suggestion {
         neural.stale = stale
-        ensemble?.stale = stale
+        neural.cancelFlagPtr = cancelFlagPtr
+        neural.expectedGeneration = expectedGen
+        ensemble?.let {
+            it.stale = stale
+            it.cancelFlagPtr = cancelFlagPtr
+            it.expectedGeneration = expectedGen
+        }
         try {
             return suggestInner(left, roman, n, byakaran, deep)
         } finally {
             neural.stale = null
-            ensemble?.stale = null
+            neural.cancelFlagPtr = 0L
+            neural.expectedGeneration = 0L
+            ensemble?.let {
+                it.stale = null
+                it.cancelFlagPtr = 0L
+                it.expectedGeneration = 0L
+            }
         }
     }
 
@@ -890,7 +1123,7 @@ class HybridEngine(
     }
 
     /** English/technical tokens (email, app, NEB ...) stay Latin: the literal chip leads for these. */
-    fun keepsLatin(t: String) = t.lowercase().trimEnd('\'') in keep || (t.length >= 2 && t == t.uppercase())
+    fun keepsLatin(t: String) = t.lowercase().trimEnd('\'') in activeKeep || (t.length >= 2 && t == t.uppercase())
 
     fun transliterate(text: String, byakaran: Boolean = true): String = analyze(text, byakaran).joinToString("") { it.out }
 }

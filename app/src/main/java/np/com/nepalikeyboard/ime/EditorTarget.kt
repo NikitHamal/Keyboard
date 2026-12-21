@@ -41,6 +41,7 @@ internal interface EditorTarget {
     fun composingFieldText(fallbackPreview: String): String
     fun reset()
     fun clearBuffer()
+    fun isExternalSelectionUpdate(): Boolean = false
     fun noteSelectionUpdate() = Unit
     fun reconcileSelection(composingStart: Int, composingEnd: Int, selectionStart: Int, selectionEnd: Int): Boolean = false
     fun invalidateMirror() = Unit
@@ -52,10 +53,11 @@ internal interface EditorTarget {
     fun reopenComposition(word: String, roman: String): Boolean
     fun commitText(text: String, addSpaceAfter: Boolean = false, devanagariDigits: Boolean = false)
     fun replaceBeforeCaret(deleteChars: Int, replacement: String, addSpaceAfter: Boolean = false)
+    fun commitUtility(replaceLeftChars: Int, replacement: String, addSpaceAfter: Boolean = true)
     fun deleteClusterAndReturn(): String?
     fun deleteBefore(count: Int)
     fun deleteClusterForward(): Boolean
-    fun deleteWords(count: Int): Int
+    fun deleteWords(count: Int): CompositionController.DeleteWordsResult
     fun moveCursor(characters: Int): Boolean
     fun leftContextText(max: Int): String
     fun readTextBefore(count: Int): String?
@@ -65,11 +67,19 @@ internal interface EditorTarget {
     fun hasWordCharAfterCaret(): Boolean
     fun readToolTarget(): ToolTarget?
     fun replaceToolTarget(target: ToolTarget, replacement: String): Boolean
+    fun undoWriteReplacement(
+        startOffset: Int,
+        replacementLength: Int,
+        expectedReplacement: String,
+        originalText: String,
+    ): Boolean = false
     fun performEditorAction() = Unit
     fun hideInputView() = Unit
     fun openSettings() = Unit
     fun applyKeyboardHeightScale(scale: Float) = Unit
     fun switchToNextInputMethod() = Unit
+    fun hasVoiceInputMethod(): Boolean = false
+    fun switchToVoiceInputMethod() = Unit
 }
 
 /** Shared romanized composition state used by [CompositionController] and `SandboxEditorTarget`. */
@@ -152,6 +162,7 @@ internal class LiveEditorTarget(
     override fun composingFieldText(fallbackPreview: String): String = composer.composingFieldText(fallbackPreview)
     override fun reset() = composer.reset(host.inputConnection)
     override fun clearBuffer() = composer.clearBuffer()
+    override fun isExternalSelectionUpdate(): Boolean = composer.isExternalSelectionUpdate()
     override fun noteSelectionUpdate() = composer.noteSelectionUpdate()
     override fun reconcileSelection(composingStart: Int, composingEnd: Int, selectionStart: Int, selectionEnd: Int): Boolean =
         composer.reconcileSelection(composingStart, composingEnd, selectionStart, selectionEnd)
@@ -173,10 +184,14 @@ internal class LiveEditorTarget(
     override fun replaceBeforeCaret(deleteChars: Int, replacement: String, addSpaceAfter: Boolean) {
         host.inputConnection?.let { composer.replaceBeforeCaret(it, deleteChars, replacement, addSpaceAfter) }
     }
+    override fun commitUtility(replaceLeftChars: Int, replacement: String, addSpaceAfter: Boolean) {
+        host.inputConnection?.let { composer.commitUtility(it, replaceLeftChars, replacement, addSpaceAfter) }
+    }
     override fun deleteClusterAndReturn(): String? = host.inputConnection?.let { composer.deleteClusterAndReturn(it) }
     override fun deleteBefore(count: Int) { host.inputConnection?.let { composer.deleteBefore(it, count) } }
     override fun deleteClusterForward(): Boolean = host.inputConnection?.let { composer.deleteClusterForward(it) } ?: false
-    override fun deleteWords(count: Int): Int = host.inputConnection?.let { composer.deleteWords(it, count) } ?: 0
+    override fun deleteWords(count: Int): CompositionController.DeleteWordsResult =
+        host.inputConnection?.let { composer.deleteWords(it, count) } ?: CompositionController.DeleteWordsResult(0, "")
     override fun moveCursor(characters: Int): Boolean = host.inputConnection?.let { composer.moveCursor(it, characters) } ?: false
     override fun leftContextText(max: Int): String = host.inputConnection?.let { composer.leftContextText(it, max) } ?: ""
     override fun readTextBefore(count: Int): String? = host.inputConnection?.let { composer.readTextBefore(it, count) }
@@ -188,11 +203,21 @@ internal class LiveEditorTarget(
     override fun readToolTarget(): ToolTarget? = host.inputConnection?.let { composer.readToolTarget(it) }
     override fun replaceToolTarget(target: ToolTarget, replacement: String): Boolean =
         host.inputConnection?.let { composer.replaceToolTarget(it, target, replacement) } ?: false
+    override fun undoWriteReplacement(
+        startOffset: Int,
+        replacementLength: Int,
+        expectedReplacement: String,
+        originalText: String,
+    ): Boolean = host.inputConnection?.let {
+        composer.undoWriteReplacement(it, startOffset, replacementLength, expectedReplacement, originalText)
+    } ?: false
     override fun performEditorAction() = host.performEditorAction()
     override fun hideInputView() = host.hideInputView()
     override fun openSettings() = host.openSettings()
     override fun applyKeyboardHeightScale(scale: Float) = host.applyKeyboardHeightScale(scale)
     override fun switchToNextInputMethod() = host.switchToNextInputMethod()
+    override fun hasVoiceInputMethod(): Boolean = host.hasVoiceInputMethod()
+    override fun switchToVoiceInputMethod() = host.switchToVoiceInputMethod()
 }
 
 internal fun trailingWordOf(text: String): String? {

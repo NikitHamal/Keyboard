@@ -119,7 +119,9 @@ class SandboxEditorTargetTest {
         assertEquals(11, target.sandbox.value.caret)
 
         // Delete one word left of caret ("world").
-        assertEquals(1, target.deleteWords(1))
+        val deleted = target.deleteWords(1)
+        assertEquals(1, deleted.count)
+        assertEquals("world", deleted.deletedText)
         assertEquals("hello test", target.sandbox.value.text)
         assertEquals(6, target.sandbox.value.caret)
     }

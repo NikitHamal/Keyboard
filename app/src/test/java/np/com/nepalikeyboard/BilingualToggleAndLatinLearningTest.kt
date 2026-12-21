@@ -1,5 +1,6 @@
 package np.com.nepalikeyboard
 
+import kotlinx.coroutines.runBlocking
 import np.com.nepalikeyboard.data.LearningRepository
 import np.com.nepalikeyboard.data.PersonalWord
 import np.com.nepalikeyboard.engine.CandidateEngine
@@ -51,65 +52,77 @@ class BilingualToggleAndLatinLearningTest {
     }
 
     @Test
-    fun learningRepositoryPromotesLatinAfterTwoSelectionsAndDemotesOnDevanagari() {
+    fun learningRepositoryPromotesLatinAfterTwoSelectionsAndDemotesOnDevanagari() = runBlocking {
         val repo = LearningRepository(context = null)
 
         assertFalse(repo.keepsLatin("docker"))
         // 1st selection: not yet promoted
-        assertFalse(repo.recordLatinSelection("docker"))
+        repo.recordLatinSelection("docker")
+        repo.flush()
         assertFalse(repo.keepsLatin("docker"))
 
         // 2nd selection: promoted
-        assertTrue(repo.recordLatinSelection("docker"))
+        repo.recordLatinSelection("docker")
+        repo.flush()
         assertTrue(repo.keepsLatin("docker"))
         assertTrue(repo.keepsLatin("Docker"))
 
         // Demoting restores Devanagari Space commits
         repo.addPersonalWord("docker", "docker")
         repo.demoteLatinSelection("docker")
+        repo.flush()
         assertFalse(repo.keepsLatin("docker"))
         assertFalse(repo.isPersonal("docker"))
 
         // Requires 2 fresh selections to re-promote
-        assertFalse(repo.recordLatinSelection("docker"))
+        repo.recordLatinSelection("docker")
+        repo.flush()
         assertFalse(repo.keepsLatin("docker"))
-        assertTrue(repo.recordLatinSelection("docker"))
+        repo.recordLatinSelection("docker")
+        repo.flush()
         assertTrue(repo.keepsLatin("docker"))
     }
 
     @Test
-    fun learningRepositoryClearsAndRemovesLatinOverrides() {
+    fun learningRepositoryClearsAndRemovesLatinOverrides() = runBlocking {
         val repo = LearningRepository(context = null)
 
         repo.recordLatinSelection("kubernetes")
         repo.recordLatinSelection("kubernetes")
+        repo.flush()
         assertTrue(repo.keepsLatin("kubernetes"))
 
         repo.removePersonalWord("kubernetes")
+        repo.flush()
         assertFalse(repo.keepsLatin("kubernetes"))
 
         repo.recordLatinSelection("graphql")
         repo.recordLatinSelection("graphql")
+        repo.flush()
         assertTrue(repo.keepsLatin("graphql"))
 
         repo.clearLearning()
+        repo.flush()
         assertFalse(repo.keepsLatin("graphql"))
     }
 
     @Test
-    fun learningRepositoryRejectsSingleCharAndNonAsciiKeys() {
+    fun learningRepositoryRejectsSingleCharAndNonAsciiKeys() = runBlocking {
         val repo = LearningRepository(context = null)
 
-        assertFalse(repo.recordLatinSelection("a"))
-        assertFalse(repo.recordLatinSelection("a"))
+        repo.recordLatinSelection("a")
+        repo.recordLatinSelection("a")
+        repo.flush()
         assertFalse(repo.keepsLatin("a"))
 
-        assertFalse(repo.recordLatinSelection("123"))
-        assertFalse(repo.recordLatinSelection("123"))
+        repo.recordLatinSelection("123")
+        repo.recordLatinSelection("123")
+        repo.flush()
         assertFalse(repo.keepsLatin("123"))
 
-        assertFalse(repo.recordLatinSelection("नेपाल"))
-        assertFalse(repo.recordLatinSelection("नेपाल"))
+        repo.recordLatinSelection("नेपाल")
+        repo.recordLatinSelection("नेपाल")
+        repo.flush()
         assertFalse(repo.keepsLatin("नेपाल"))
 
         assertTrue(KeyboardController.isAsciiLatinMatch("docker", "docker"))

@@ -105,6 +105,15 @@ internal class SandboxEditorTarget(
         emitSandbox()
     }
 
+    override fun commitUtility(replaceLeftChars: Int, replacement: String, addSpaceAfter: Boolean) {
+        comp.clear()
+        val n = replaceLeftChars.coerceIn(0, caret)
+        if (n > 0) { text.delete(caret - n, caret); caret -= n }
+        if (replacement.isNotEmpty()) insert(replacement)
+        if (addSpaceAfter) insert(" ")
+        emitSandbox()
+    }
+
     override fun deleteClusterAndReturn(): String? {
         if (caret <= 0 || text.isEmpty()) return null
         val before = text.substring(0, caret)
@@ -130,16 +139,23 @@ internal class SandboxEditorTarget(
         return true
     }
 
-    override fun deleteWords(count: Int): Int {
-        if (count <= 0 || caret <= 0) return 0
+    override fun deleteWords(count: Int): CompositionController.DeleteWordsResult {
+        if (count <= 0 || caret <= 0) return CompositionController.DeleteWordsResult(0, "")
+        val originalCaret = caret
+        var cursor = caret
         var consumed = 0
-        while (consumed < count && caret > 0) {
-            val next = Graphemes.prevWordBoundary(text.substring(0, caret), caret)
-            if (next >= caret) break
-            text.delete(next, caret); caret = next; consumed++
+        while (consumed < count && cursor > 0) {
+            val next = Graphemes.prevWordBoundary(text.substring(0, cursor), cursor)
+            if (next >= cursor) break
+            cursor = next
+            consumed++
         }
-        if (consumed > 0) emitSandbox()
-        return consumed
+        if (consumed == 0) return CompositionController.DeleteWordsResult(0, "")
+        val deletedText = text.substring(cursor, originalCaret)
+        text.delete(cursor, originalCaret)
+        caret = cursor
+        emitSandbox()
+        return CompositionController.DeleteWordsResult(consumed, deletedText)
     }
 
     override fun moveCursor(characters: Int): Boolean {
@@ -184,6 +200,23 @@ internal class SandboxEditorTarget(
     override fun replaceToolTarget(target: ToolTarget, replacement: String): Boolean {
         if (text.length != target.end || text.toString() != target.text) return false
         reset(); text.setLength(0); text.append(replacement); caret = text.length; emitSandbox()
+        return true
+    }
+
+    override fun undoWriteReplacement(
+        startOffset: Int,
+        replacementLength: Int,
+        expectedReplacement: String,
+        originalText: String,
+    ): Boolean {
+        if (startOffset < 0 || replacementLength < 0) return false
+        val endOffset = startOffset + replacementLength
+        if (endOffset > text.length) return false
+        if (text.substring(startOffset, endOffset) != expectedReplacement) return false
+        reset()
+        text.replace(startOffset, endOffset, originalText)
+        caret = startOffset + originalText.length
+        emitSandbox()
         return true
     }
 
