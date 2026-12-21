@@ -61,22 +61,26 @@ class KeyboardSurfaceLogicTest {
         assertFalse(isDevanagariHint(englishKeys.getValue("q"), "1"))
         assertEquals("0", keyHint(englishKeys.getValue("p")))
 
-        // Home/bottom row suppresses Latin accent letter hints
-        assertNull(keyHint(englishKeys.getValue("a")))
-        assertNull(keyHint(englishKeys.getValue("e"))?.takeIf { englishNoNumberRow.id == LayoutId.EMAIL })
-        assertNull(keyHint(englishKeys.getValue("c")))
-        assertNull(keyHint(englishKeys.getValue("n")))
+        // Home/bottom row letters with secondary symbols keep symbol hints
+        assertEquals("@", keyHint(englishKeys.getValue("a")))
+        assertFalse(isDevanagariHint(englishKeys.getValue("a"), "@"))
+        assertEquals("'", keyHint(englishKeys.getValue("c")))
+        assertEquals("!", keyHint(englishKeys.getValue("n")))
 
         // Comma and period retain punctuation hints
         assertEquals(";", keyHint(englishKeys.getValue(",")))
         assertEquals("।", keyHint(englishKeys.getValue(".")))
         assertTrue(isDevanagariHint(englishKeys.getValue("."), "।"))
 
-        // When numberRow is enabled, top-row Latin letters suppress accent hints
+        // When numberRow is enabled, accent-only Latin letters suppress letter hints
         val englishWithNumberRow = LayoutCatalog.resolve(LayoutId.ENGLISH, numberRow = true)
         val withNumKeys = englishWithNumberRow.keys.associateBy { it.label }
         assertNull(keyHint(withNumKeys.getValue("e")))
+        assertNull(keyHint(withNumKeys.getValue("t")))
+        assertNull(keyHint(withNumKeys.getValue("y")))
         assertNull(keyHint(withNumKeys.getValue("u")))
+        assertNull(keyHint(withNumKeys.getValue("i")))
+        assertNull(keyHint(withNumKeys.getValue("o")))
         assertEquals("!", keyHint(withNumKeys.getValue("1")))
     }
 
