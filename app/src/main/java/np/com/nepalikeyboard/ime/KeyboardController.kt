@@ -204,7 +204,7 @@ internal class KeyboardController(
         if (settings.autoTransliterate != previous.autoTransliterate && composer.hasRomanInput) {
             val roman = composer.romanText()
             val shown = if (settings.autoTransliterate) {
-                composer.previewTransliteration(settings.devanagariNumerals)
+                composer.previewTransliteration(usesDevanagariNumerals())
             } else {
                 roman
             }
@@ -486,14 +486,15 @@ internal class KeyboardController(
                 ic = ic,
                 text = text,
                 addSpaceAfter = false,
-                devanagariDigits = snapshot.devanagariNumerals,
+                devanagariDigits = false,
             )
             afterLiteralCommit(text)
             return
         }
 
+        val devanagariDigits = usesDevanagariNumerals(editor)
         if (!snapshot.autoTransliterate) {
-            composer.typeRoman(ic, text, snapshot.devanagariNumerals)
+            composer.typeRoman(ic, text, devanagariDigits)
             val roman = composer.romanText()
             composer.applyBest(ic, roman, roman)
             composingPreview = roman
@@ -503,8 +504,8 @@ internal class KeyboardController(
             return
         }
 
-        val preview = composer.typeRoman(ic, text, snapshot.devanagariNumerals)
-        composingPreview = preview ?: composer.previewTransliteration(snapshot.devanagariNumerals)
+        val preview = composer.typeRoman(ic, text, devanagariDigits)
+        composingPreview = preview ?: composer.previewTransliteration(devanagariDigits)
         seedRomanCandidates(composer.romanText(), composingPreview)
         if (shift == ShiftState.AUTO || shift == ShiftState.ON) shift = ShiftState.OFF
         // refreshCandidates() submits the model request first and publishes the UI state once.
@@ -607,7 +608,7 @@ internal class KeyboardController(
         //    the whole word. The editor only ever sees a complete replacement, so
         //    a word can never end up half-deleted or half-transliterated.
         if (composer.hasRomanInput) {
-            val preview = composer.backspaceRoman(ic, snapshot.devanagariNumerals)
+            val preview = composer.backspaceRoman(ic, usesDevanagariNumerals())
             composingPreview = preview.orEmpty()
             if (composer.hasRomanInput) {
                 seedRomanCandidates(composer.romanText(), composingPreview)
@@ -663,7 +664,7 @@ internal class KeyboardController(
     ): String {
         if (!composer.hasRomanInput) return ""
         val roman = composer.romanText()
-        val transliteration = composer.previewTransliteration(snapshot.devanagariNumerals)
+        val transliteration = composer.previewTransliteration(usesDevanagariNumerals())
         val best = if (correctedWord == null && snapshot.autoTransliterate) tlmBest(roman) else null
         // Fallback is exactly what is on screen (WYSIWYG), never a silently different spelling.
         val payload = correctedWord ?: best?.text ?: composer.composingFieldText(transliteration)
@@ -707,7 +708,7 @@ internal class KeyboardController(
         if (!snapshot.autoTransliterate) return null
         if (runtime.tlm != null && !editor.sensitive) return null
         if (editor.sensitive || !editor.autoCorrectAllowed) return null
-        val transliteration = composer.previewTransliteration(snapshot.devanagariNumerals)
+        val transliteration = composer.previewTransliteration(usesDevanagariNumerals(editor))
         if (transliteration.isEmpty()) return null
         val lexicon = runtime.lexicon ?: return null
 
@@ -930,36 +931,27 @@ internal class KeyboardController(
     // Layout resolution
     // -----------------------------------------------------------------------
 
-    private fun layoutId(): LayoutId {
-        val editor = host.editorDescriptor
-        when (editor.kind) {
-            EditorKind.NUMBER, EditorKind.DECIMAL, EditorKind.DATE, EditorKind.TIME -> return LayoutId.NUMERIC
-            EditorKind.PHONE -> return LayoutId.PHONE
-            else -> Unit
-        }
-        if (editor.sensitive) return LayoutId.ENGLISH
-        if (showingSymbols) return if (symbolsAlt) LayoutId.SYMBOLS_ALT else LayoutId.SYMBOLS
-        return when (mode) {
-            KeyboardMode.ROMAN -> when (editor.kind) {
-                EditorKind.EMAIL -> LayoutId.EMAIL
-                EditorKind.URI -> LayoutId.URI
-                else -> LayoutId.ROMAN
-            }
+    private fun usesDevanagariNumerals(editor: EditorDescriptor = host.editorDescriptor): Boolean =
+        snapshot.devanagariNumerals && allowsDevanagariNumerals(editor, mode)
 
-            KeyboardMode.NATIVE -> if (devanagariAlt) LayoutId.DEVANAGARI_ALT else LayoutId.DEVANAGARI
-            KeyboardMode.ENGLISH -> LayoutId.ENGLISH
-        }
-    }
+    private fun layoutId(): LayoutId = resolveLayoutId(
+        editor = host.editorDescriptor,
+        mode = mode,
+        showingSymbols = showingSymbols,
+        symbolsAlt = symbolsAlt,
+        devanagariAlt = devanagariAlt,
+    )
 
-    private fun layoutForCurrentState(): KeyboardLayout {
-        val id = layoutId()
-        return LayoutCatalog.resolve(
-            id = id,
-            shifted = shift.isShifted && id.isLetterLayout,
-            numberRow = snapshot.numberRow && id.isLetterLayout,
-            devanagariNumerals = snapshot.devanagariNumerals,
-        )
-    }
+    private fun layoutForCurrentState(): KeyboardLayout = resolveLayout(
+        editor = host.editorDescriptor,
+        mode = mode,
+        showingSymbols = showingSymbols,
+        symbolsAlt = symbolsAlt,
+        devanagariAlt = devanagariAlt,
+        shifted = shift.isShifted,
+        numberRow = snapshot.numberRow,
+        devanagariNumerals = snapshot.devanagariNumerals,
+    )
 
     // -----------------------------------------------------------------------
     // Candidates
@@ -1019,7 +1011,7 @@ internal class KeyboardController(
                 generation = request,
                 buffer = roman,
                 previousWord = contextWordBeforeCaret(),
-                devanagariDigits = snapshot.devanagariNumerals,
+                devanagariDigits = usesDevanagariNumerals(editor),
                 leftContext = leftContext(),
             )
             publish()
@@ -1426,7 +1418,7 @@ internal class KeyboardController(
         if (next != current) _state.value = next
     }
 
-    private companion object {
+    internal companion object {
         const val CONTEXT_LOOKBACK = 64
         const val LEFT_CONTEXT_CHARS = 120
         const val SPACE_WAIT_MS = 12L
@@ -1438,5 +1430,60 @@ internal class KeyboardController(
         const val LEARNING_FLUSH_DELAY_MS = 4_000L
         const val HEIGHT_PERSIST_DELAY_MS = 220L
         const val WRITE_WAIT_MS = 15_000L
+
+        /**
+         * Devanagari numerals apply only in Nepali letter modes (`ROMAN` and `NATIVE`)
+         * and their symbols layers on plain text fields, never in English mode or
+         * structured/sensitive fields.
+         */
+        fun allowsDevanagariNumerals(editor: EditorDescriptor, mode: KeyboardMode): Boolean =
+            !editor.sensitive &&
+                (editor.kind == EditorKind.TEXT || editor.kind == EditorKind.MULTILINE) &&
+                mode != KeyboardMode.ENGLISH
+
+        fun resolveLayoutId(
+            editor: EditorDescriptor,
+            mode: KeyboardMode,
+            showingSymbols: Boolean,
+            symbolsAlt: Boolean,
+            devanagariAlt: Boolean,
+        ): LayoutId {
+            when (editor.kind) {
+                EditorKind.NUMBER, EditorKind.DECIMAL, EditorKind.DATE, EditorKind.TIME -> return LayoutId.NUMERIC
+                EditorKind.PHONE -> return LayoutId.PHONE
+                else -> Unit
+            }
+            if (editor.sensitive) return LayoutId.ENGLISH
+            if (showingSymbols) return if (symbolsAlt) LayoutId.SYMBOLS_ALT else LayoutId.SYMBOLS
+            return when (mode) {
+                KeyboardMode.ROMAN -> when (editor.kind) {
+                    EditorKind.EMAIL -> LayoutId.EMAIL
+                    EditorKind.URI -> LayoutId.URI
+                    else -> LayoutId.ROMAN
+                }
+
+                KeyboardMode.NATIVE -> if (devanagariAlt) LayoutId.DEVANAGARI_ALT else LayoutId.DEVANAGARI
+                KeyboardMode.ENGLISH -> LayoutId.ENGLISH
+            }
+        }
+
+        fun resolveLayout(
+            editor: EditorDescriptor,
+            mode: KeyboardMode,
+            showingSymbols: Boolean,
+            symbolsAlt: Boolean,
+            devanagariAlt: Boolean,
+            shifted: Boolean,
+            numberRow: Boolean,
+            devanagariNumerals: Boolean,
+        ): KeyboardLayout {
+            val id = resolveLayoutId(editor, mode, showingSymbols, symbolsAlt, devanagariAlt)
+            return LayoutCatalog.resolve(
+                id = id,
+                shifted = shifted && id.isLetterLayout,
+                numberRow = numberRow && id.isLetterLayout,
+                devanagariNumerals = devanagariNumerals && allowsDevanagariNumerals(editor, mode),
+            )
+        }
     }
 }
