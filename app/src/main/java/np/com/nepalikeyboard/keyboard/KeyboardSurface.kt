@@ -365,13 +365,9 @@ internal fun KeyCap(
         else -> tokens.keyLabel
     }
 
-    val hint = if (key.kind == KeyKind.PERIOD || key.kind == KeyKind.COMMA ||
-        (key.kind == KeyKind.CHARACTER && key.labelStyle != KeyLabelStyle.DEVANAGARI)
-    ) {
-        key.longPress.firstOrNull()?.takeIf { it.length in 1..2 && !it[0].isLetter() }
-    } else {
-        null
-    }
+    val hint = keyHint(key)
+    val resolvedLabelRes = if (key.labelRes != 0) stringResource(key.labelRes) else ""
+    val accessibilityLabel = keyAccessibilityLabel(key, actionLabel, scriptLabel, resolvedLabelRes)
 
     val gap = tokens.keyGap / 2
 
@@ -386,7 +382,7 @@ internal fun KeyCap(
             .clip(RoundedCornerShape(radius))
             .background(if (gliding) tokens.accentKeyBackground else background)
             .semantics(mergeDescendants = true) {
-                contentDescription = keyAccessibilityLabel(key, actionLabel, scriptLabel)
+                contentDescription = accessibilityLabel
                 if (sinkState != null) {
                     role = Role.Button
                     onClick {
@@ -408,15 +404,24 @@ internal fun KeyCap(
             color = labelColor,
         )
         if (hint != null) {
+            val devanagariHint = isDevanagariHint(key, hint)
             Text(
                 text = hint,
-                style = latinStyle((labelSize.value * 0.46f).coerceAtLeast(8f).sp, FontWeight.Normal),
+                style = if (devanagariHint) {
+                    devanagariStyle((labelSize.value * 0.42f).coerceIn(8f, 11f).sp, FontWeight.Normal)
+                } else {
+                    latinStyle((labelSize.value * 0.46f).coerceAtLeast(8f).sp, FontWeight.Normal)
+                },
                 color = tokens.iconTint,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = 2.dp, end = 5.dp),
+                    .padding(
+                        top = if (devanagariHint) 1.dp else 2.dp,
+                        end = if (devanagariHint) 3.dp else 5.dp,
+                    ),
                 softWrap = false,
                 maxLines = 1,
+                overflow = TextOverflow.Visible,
             )
         }
     }
@@ -625,13 +630,40 @@ private fun KeyIcon(icon: ImageVector, color: Color, labelSize: TextUnit) {
     )
 }
 
-private fun keyAccessibilityLabel(key: KeyDef, actionLabel: String, scriptLabel: String): String = when (key.kind) {
+internal fun keyHint(key: KeyDef): String? {
+    val first = key.longPress.firstOrNull()?.takeIf { it.isNotEmpty() } ?: return null
+    return when {
+        key.labelStyle == KeyLabelStyle.DEVANAGARI &&
+            (key.kind == KeyKind.CHARACTER || key.kind == KeyKind.COMMA || key.kind == KeyKind.PERIOD) -> first
+
+        key.kind == KeyKind.PERIOD || key.kind == KeyKind.COMMA || key.kind == KeyKind.CHARACTER ->
+            first.takeIf { it.length in 1..2 && !it[0].isLetter() }
+
+        else -> null
+    }
+}
+
+internal fun isDevanagariHint(key: KeyDef, hint: String): Boolean =
+    key.labelStyle == KeyLabelStyle.DEVANAGARI || containsDevanagari(hint)
+
+internal fun isDevanagariPopupHeader(key: KeyDef): Boolean =
+    key.labelStyle == KeyLabelStyle.DEVANAGARI || containsDevanagari(key.label)
+
+internal fun isDevanagariPopupOption(option: String): Boolean =
+    containsDevanagari(option)
+
+internal fun keyAccessibilityLabel(
+    key: KeyDef,
+    actionLabel: String,
+    scriptLabel: String,
+    resolvedLabelRes: String = "",
+): String = when (key.kind) {
     KeyKind.CHARACTER -> key.label
-    KeyKind.COMMA -> ","
-    KeyKind.PERIOD -> "."
-    KeyKind.SPACE -> scriptLabel
-    KeyKind.ENTER -> actionLabel
-    else -> key.label.ifEmpty { key.kind.name.lowercase() }
+    KeyKind.COMMA -> key.label.ifEmpty { "," }
+    KeyKind.PERIOD -> key.label.ifEmpty { "." }
+    KeyKind.SPACE -> scriptLabel.ifEmpty { resolvedLabelRes.ifEmpty { key.kind.name.lowercase() } }
+    KeyKind.ENTER -> actionLabel.ifEmpty { resolvedLabelRes.ifEmpty { key.kind.name.lowercase() } }
+    else -> resolvedLabelRes.ifEmpty { key.label }.ifEmpty { key.kind.name.lowercase() }
 }
 
 private fun iconSizeFor(labelSize: TextUnit): Dp =
@@ -772,7 +804,7 @@ private fun LongPressOverlay(
         popupHeightPx = popupHeightPx,
     )
     val shape = RoundedCornerShape(tokens.functionCornerRadius)
-    val devanagari = key.labelStyle == KeyLabelStyle.DEVANAGARI
+    val headerIsDevanagari = isDevanagariPopupHeader(key)
 
     Row(
         modifier = Modifier
@@ -794,7 +826,7 @@ private fun LongPressOverlay(
                 options.size >= 7 -> 18.sp
                 else -> 20.sp
             }
-            val optionStyle = if (devanagari || containsDevanagari(option)) {
+            val optionStyle = if (headerIsDevanagari || isDevanagariPopupOption(option)) {
                 devanagariStyle(fontSize, FontWeight.Normal)
             } else {
                 latinStyle(fontSize, FontWeight.Normal)
