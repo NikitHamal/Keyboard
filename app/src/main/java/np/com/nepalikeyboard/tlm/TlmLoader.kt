@@ -2,13 +2,20 @@ package np.com.nepalikeyboard.tlm
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.zip.CRC32
 
 /**
  * Builds the on-device TinyLM [HybridEngine] from `assets/tlm/`:
  *
  *  * `s2s.tlmw` - v6 Pro character transducer for `TlmNet.kt`
  *  * `ctx.tlmw` + `ctx_vocab.txt` - stage 2 sentence-context scorer (homophones, म/मा, पनि/पानी ...)
- *  * `lex_ne.tsv` - word frequency lexicon, `direct_ne.tsv` - slang / direct table
+ *  * `lex_ne.tlx` - pre-compiled binary lexicon index (falls back to `lex_ne.tsv` if missing or invalid)
+ *  * `direct_ne.tsv` - slang / direct table
  *  * `prefixes.bin` - optional precomputed first-word and sentence rankings for common prefixes
  *
  * Call [load] once per process from a background thread.
@@ -19,36 +26,129 @@ object TlmLoader {
 
     private fun JSONArray.strings(): List<String> = List(length()) { getString(it) }
 
+    private fun <T> Future<T>.await(): T = try {
+        get()
+    } catch (e: ExecutionException) {
+        throw e.cause ?: e
+    }
+
+    private fun loadLexicon(read: (String) -> ByteArray): Pair<ByteArray, TlmLexicon> {
+        val tsvBytes = read("lex_ne.tsv")
+        val sourceCrc = CRC32().apply { update(tsvBytes) }.value.toInt()
+        val lex = try {
+            TlmLexicon(read("lex_ne.tlx"), tsvBytes.size, sourceCrc)
+        } catch (error: Exception) {
+            notes.add("Binary lexicon unavailable, using TSV fallback: $error")
+            TlmLexicon(tsvBytes.decodeToString())
+        }
+        return tsvBytes to lex
+    }
+
+    private fun parseDirect(bytes: ByteArray): Pair<HashMap<String, List<String>>, HashSet<String>> {
+        val direct = HashMap<String, List<String>>()
+        val definitive = HashSet<String>()
+        for (line in bytes.decodeToString().lineSequence()) {
+            val p = line.split('\t')
+            if (p.size >= 2) {
+                val v = p.drop(1).toMutableList()
+                // '!' = definitive entry (Stage 2 never overrides it)
+                if (v[0].startsWith("!")) {
+                    v[0] = v[0].substring(1)
+                    definitive.add(p[0])
+                }
+                direct[p[0]] = v
+            }
+        }
+        return direct to definitive
+    }
+
     /**
      * [read] returns the bytes of a file under `assets/tlm/` (Android assets in the app, plain files in the JVM harness).
      * [full] also loads any optional ensemble or stem LM from older model configurations.
      * Disable [usePrefixes] when regenerating the table so every score comes from the current model.
      */
     fun load(read: (String) -> ByteArray, full: Boolean = true, usePrefixes: Boolean = true): HybridEngine {
-        val fingerprint = TlmPrefixTable.Fingerprint()
-        fun modelFile(name: String) = read(name).also { fingerprint.add(it) }
-        val cfg = JSONObject(modelFile("config.json").decodeToString())
-        val vocab = JSONObject(modelFile("vocab.json").decodeToString())
-        val m = cfg.getJSONObject("cfg")
-        val neural = KtNeural(
-            modelFile("s2s.tlmw"),
-            vocab.getJSONArray("src").strings(), vocab.getJSONArray("tgt").strings(),
-            cfg.getInt("max_src"), m.getInt("d"), m.getInt("h"), m.getInt("enc"), m.getInt("dec"),
-            lower = vocab.getJSONArray("src").length() < 50,
-        )
-
-        val lex = TlmLexicon(modelFile("lex_ne.tsv").decodeToString())
-        val direct = HashMap<String, List<String>>()
-        val definitive = HashSet<String>()
-        for (line in modelFile("direct_ne.tsv").decodeToString().lineSequence()) {
-            val p = line.split('\t')
-            if (p.size >= 2) {
-                val v = p.drop(1).toMutableList()
-                // '!' = definitive entry (Stage 2 never overrides it)
-                if (v[0].startsWith("!")) { v[0] = v[0].substring(1); definitive.add(p[0]) }
-                direct[p[0]] = v
-            }
+        val threadCounter = AtomicInteger(1)
+        val pool = Executors.newFixedThreadPool(3) { r ->
+            Thread(r, "tlm-load-${threadCounter.getAndIncrement()}").apply { isDaemon = true }
         }
+        val cfgBytes: ByteArray
+        val vocabBytes: ByteArray
+        val cfg: JSONObject
+        val s2sBytes: ByteArray
+        val neural: KtNeural
+        val lexTsvBytes: ByteArray
+        val lex: TlmLexicon
+        val directBytes: ByteArray
+        val direct: HashMap<String, List<String>>
+        val definitive: HashSet<String>
+        val ctx: CtxScorer?
+        var prefixesBytes: ByteArray? = null
+        var prefixesReadError: Exception? = null
+        try {
+            // Start the lexicon immediately so its I/O and map population overlap with JSON/neural/ctx setup.
+            val lexFuture = pool.submit(Callable { loadLexicon(read) })
+
+            cfgBytes = read("config.json")
+            vocabBytes = read("vocab.json")
+            cfg = JSONObject(cfgBytes.decodeToString())
+            val vocab = JSONObject(vocabBytes.decodeToString())
+            val m = cfg.getJSONObject("cfg")
+            val srcVocab = vocab.getJSONArray("src").strings()
+            val tgtVocab = vocab.getJSONArray("tgt").strings()
+            val maxSrc = cfg.getInt("max_src")
+            val d = m.getInt("d")
+            val h = m.getInt("h")
+            val enc = m.getInt("enc")
+            val dec = m.getInt("dec")
+            val lower = srcVocab.size < 50
+            val hasCtx = cfg.optBoolean("ctx", false)
+            val ctxHeads = cfg.optInt("ctx_heads", 4)
+
+            val neuralFuture = pool.submit(Callable {
+                val bytes = read("s2s.tlmw")
+                bytes to KtNeural(bytes, srcVocab, tgtVocab, maxSrc, d, h, enc, dec, lower = lower)
+            })
+            val ctxFuture = if (hasCtx) {
+                pool.submit(Callable<CtxScorer> {
+                    val words = read.text("ctx_vocab.txt").lines().dropLastWhile { it.isEmpty() }
+                    KtCtx(read("ctx.tlmw"), words, ctxHeads)
+                })
+            } else {
+                null
+            }
+
+            // Load direct table and optional prefix bytes on the calling thread while workers run.
+            directBytes = read("direct_ne.tsv")
+            val parsedDirect = parseDirect(directBytes)
+            direct = parsedDirect.first
+            definitive = parsedDirect.second
+            if (usePrefixes) {
+                try {
+                    prefixesBytes = read("prefixes.bin")
+                } catch (error: Exception) {
+                    prefixesReadError = error
+                }
+            }
+
+            val neuralResult = neuralFuture.await()
+            s2sBytes = neuralResult.first
+            neural = neuralResult.second
+            val lexResult = lexFuture.await()
+            lexTsvBytes = lexResult.first
+            lex = lexResult.second
+            ctx = ctxFuture?.await()
+        } finally {
+            pool.shutdown()
+        }
+
+        // Preserve exact deterministic asset hashing order for prefixes.bin validation.
+        val fingerprint = TlmPrefixTable.Fingerprint()
+        fingerprint.add(cfgBytes)
+        fingerprint.add(vocabBytes)
+        fingerprint.add(s2sBytes)
+        fingerprint.add(lexTsvBytes)
+        fingerprint.add(directBytes)
 
         val sufObj = cfg.optJSONObject("suffixes")
         val suffixes = ArrayList<Pair<String, String>>()
@@ -63,16 +163,12 @@ object TlmLoader {
         val keep = cfg.getJSONArray("keep").strings().toSet()
         val params = paramsFromConfig(cfg.optJSONObject("hybrid") ?: JSONObject())
 
-        var ctx: CtxScorer? = null
-        if (cfg.optBoolean("ctx", false)) {
-            val words = read.text("ctx_vocab.txt").lines().dropLastWhile { it.isEmpty() }
-            ctx = KtCtx(read("ctx.tlmw"), words, cfg.optInt("ctx_heads", 4))
-        }
         val engine = HybridEngine(neural, lex, direct, keep, suffixes, join, params, ctx)
         engine.modelFingerprint = fingerprint.value
         if (usePrefixes) {
             try {
-                engine.prefixes = TlmPrefixTable(read("prefixes.bin"), fingerprint.value)
+                prefixesReadError?.let { throw it }
+                engine.prefixes = TlmPrefixTable(prefixesBytes!!, fingerprint.value)
             } catch (error: Exception) {
                 notes.add("Prefix table unavailable, using live inference: $error")
             }
