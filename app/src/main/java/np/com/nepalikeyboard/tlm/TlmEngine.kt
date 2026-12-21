@@ -19,9 +19,22 @@ interface Neural {
     fun score(enc: Any, cands: List<String>): FloatArray
     fun beam(enc: Any, k: Int): List<Pair<String, Float>>
 
+    /** Releases any native resources owned by an [encode]/[encodeCap] handle. */
+    fun releaseEnc(enc: Any?) {}
+
     /** When set and it returns true, long computations abort with [TlmStale] (a newer keystroke superseded the request). */
     var stale: (() -> Boolean)?
         get() = null
+        set(_) {}
+
+    /** Native pointer to an atomic generation counter polled lock-free by C++ loops (0L disables native polling). */
+    var cancelFlagPtr: Long
+        get() = 0L
+        set(_) {}
+
+    /** Expected generation value for [cancelFlagPtr]; mismatch triggers [TlmStale]. */
+    var expectedGeneration: Long
+        get() = 0L
         set(_) {}
 }
 
@@ -624,60 +637,67 @@ class HybridEngine(
         val cap = if (capOn) Ens.CAP else null
         val swc = !sent && isCom
         val e = nn.encodeCap(w, lang, cap, swc)
-        val pool = LinkedHashMap<String, E>()
-        if (lang == "ne") {
-            for ((n, kf) in lexCands(w)) pool[n] = E(kf.first, kf.second, null)
-            (direct[w] ?: emptyList()).forEachIndexed { pos, n -> val x = pool[n]; if (x != null) { x.kind = "direct"; x.f = pos } else pool[n] = E("direct", pos, null) }
-            val names = pool.keys.toList()
-            if (names.isNotEmpty()) nn.score(e, names).forEachIndexed { i, s -> pool[names[i]]!!.lp = s.toDouble() }
-        }
-        // s14 informal-typing view (v->bh, ye->ya, te->tya): candidates from both views, lp = max(lp(w), lp(alt) - alt_pen)
-        var alt: String? = null
         var ea: Any? = null
-        if (lang == "ne") {
-            val a = altRoman(w)
-            if (a != w) { alt = a; ea = nn.encodeCap(a, lang, cap, swc) }
-        }
-        if (alt != null && ea != null) {
-            for ((n, kf) in lexCands(alt)) if (n !in pool) pool[n] = E(kf.first, kf.second, null)
-            val nul = pool.keys.filter { pool[it]!!.lp == null }
-            if (nul.isNotEmpty()) nn.score(e, nul).forEachIndexed { i, s -> pool[nul[i]]!!.lp = s.toDouble() }
-            val all = pool.keys.toList()
-            nn.score(ea, all).forEachIndexed { i, s -> val v = pool[all[i]]!!; v.lp = max(v.lp ?: -1e9, s.toDouble() - p.altPen) }
-        }
+        val pool = LinkedHashMap<String, E>()
         var mx = -1e9
-        for (v in pool.values) mx = max(mx, v.lp ?: -1e9)
-        val thr = if (sent && !p.shBeam.isNaN()) max(p.beamThr, p.shBeam) else p.beamThr
-        val forceBeam = lang != "ne" || pool.isEmpty()
-        val needsBeam = forceBeam || mx < thr
-        if (needsBeam) {
+        var forceBeam = false
+        var needsBeam = false
+        try {
             if (lang == "ne") {
-                val c2 = comp2Cands(w).filter { it.key !in pool }
-                for ((n, kf) in c2) pool[n] = E(kf.first, kf.second, null)
-                if (c2.isNotEmpty()) { val names = c2.keys.toList(); nn.score(e, names).forEachIndexed { i, s -> pool[names[i]]!!.lp = s.toDouble() } }
+                for ((n, kf) in lexCands(w)) pool[n] = E(kf.first, kf.second, null)
+                (direct[w] ?: emptyList()).forEachIndexed { pos, n -> val x = pool[n]; if (x != null) { x.kind = "direct"; x.f = pos } else pool[n] = E("direct", pos, null) }
+                val names = pool.keys.toList()
+                if (names.isNotEmpty()) nn.score(e, names).forEachIndexed { i, s -> pool[names[i]]!!.lp = s.toDouble() }
             }
-            val addW = ArrayList<String>()
-            for ((n, lp) in nn.beam(e, p.k)) {
-                val x = pool[n]
-                if (x != null) {
-                    x.lp = if (alt != null) max(x.lp ?: -1e9, lp.toDouble()) else lp.toDouble()
-                } else if (fsmOk(n)) {
-                    pool[n] = E("beam", 0, lp.toDouble()); addW.add(n)
-                }
+            // s14 informal-typing view (v->bh, ye->ya, te->tya): candidates from both views, lp = max(lp(w), lp(alt) - alt_pen)
+            var alt: String? = null
+            if (lang == "ne") {
+                val a = altRoman(w)
+                if (a != w) { alt = a; ea = nn.encodeCap(a, lang, cap, swc) }
             }
             if (alt != null && ea != null) {
-                val addA = ArrayList<String>()
-                for ((n, lp) in nn.beam(ea, p.k)) {
+                for ((n, kf) in lexCands(alt)) if (n !in pool) pool[n] = E(kf.first, kf.second, null)
+                val nul = pool.keys.filter { pool[it]!!.lp == null }
+                if (nul.isNotEmpty()) nn.score(e, nul).forEachIndexed { i, s -> pool[nul[i]]!!.lp = s.toDouble() }
+                val all = pool.keys.toList()
+                nn.score(ea!!, all).forEachIndexed { i, s -> val v = pool[all[i]]!!; v.lp = max(v.lp ?: -1e9, s.toDouble() - p.altPen) }
+            }
+            for (v in pool.values) mx = max(mx, v.lp ?: -1e9)
+            val thr = if (sent && !p.shBeam.isNaN()) max(p.beamThr, p.shBeam) else p.beamThr
+            forceBeam = lang != "ne" || pool.isEmpty()
+            needsBeam = forceBeam || mx < thr
+            if (needsBeam) {
+                if (lang == "ne") {
+                    val c2 = comp2Cands(w).filter { it.key !in pool }
+                    for ((n, kf) in c2) pool[n] = E(kf.first, kf.second, null)
+                    if (c2.isNotEmpty()) { val names = c2.keys.toList(); nn.score(e, names).forEachIndexed { i, s -> pool[names[i]]!!.lp = s.toDouble() } }
+                }
+                val addW = ArrayList<String>()
+                for ((n, lp) in nn.beam(e, p.k)) {
                     val x = pool[n]
                     if (x != null) {
-                        x.lp = max(x.lp ?: -1e9, lp.toDouble() - p.altPen)
+                        x.lp = if (alt != null) max(x.lp ?: -1e9, lp.toDouble()) else lp.toDouble()
                     } else if (fsmOk(n)) {
-                        pool[n] = E("beam", 0, lp.toDouble() - p.altPen); addA.add(n)
+                        pool[n] = E("beam", 0, lp.toDouble()); addW.add(n)
                     }
                 }
-                if (addA.isNotEmpty()) nn.score(e, addA).forEachIndexed { i, s -> val v = pool[addA[i]]!!; v.lp = max(v.lp ?: -1e9, s.toDouble()) }
-                if (addW.isNotEmpty()) nn.score(ea, addW).forEachIndexed { i, s -> val v = pool[addW[i]]!!; v.lp = max(v.lp ?: -1e9, s.toDouble() - p.altPen) }
+                if (alt != null && ea != null) {
+                    val addA = ArrayList<String>()
+                    for ((n, lp) in nn.beam(ea!!, p.k)) {
+                        val x = pool[n]
+                        if (x != null) {
+                            x.lp = max(x.lp ?: -1e9, lp.toDouble() - p.altPen)
+                        } else if (fsmOk(n)) {
+                            pool[n] = E("beam", 0, lp.toDouble() - p.altPen); addA.add(n)
+                        }
+                    }
+                    if (addA.isNotEmpty()) nn.score(e, addA).forEachIndexed { i, s -> val v = pool[addA[i]]!!; v.lp = max(v.lp ?: -1e9, s.toDouble()) }
+                    if (addW.isNotEmpty()) nn.score(ea!!, addW).forEachIndexed { i, s -> val v = pool[addW[i]]!!; v.lp = max(v.lp ?: -1e9, s.toDouble() - p.altPen) }
+                }
             }
+        } finally {
+            nn.releaseEnc(ea)
+            nn.releaseEnc(e)
         }
         // The single model ignores ensemble caps. Both sentence modes can use this exact pool
         // only when they agree on whether to run beam search. Apply the shield separately.
@@ -1038,14 +1058,35 @@ class HybridEngine(
 
     /** Context-aware suggestions for [roman] given the text [left] of the caret (mirrors analyze() on the last word). */
     @Synchronized
-    fun suggest(left: String, roman: String, n: Int = 6, byakaran: Boolean = true, deep: Boolean = true, stale: (() -> Boolean)? = null): Suggestion {
+    fun suggest(
+        left: String,
+        roman: String,
+        n: Int = 6,
+        byakaran: Boolean = true,
+        deep: Boolean = true,
+        stale: (() -> Boolean)? = null,
+        cancelFlagPtr: Long = 0L,
+        expectedGen: Long = 0L,
+    ): Suggestion {
         neural.stale = stale
-        ensemble?.stale = stale
+        neural.cancelFlagPtr = cancelFlagPtr
+        neural.expectedGeneration = expectedGen
+        ensemble?.let {
+            it.stale = stale
+            it.cancelFlagPtr = cancelFlagPtr
+            it.expectedGeneration = expectedGen
+        }
         try {
             return suggestInner(left, roman, n, byakaran, deep)
         } finally {
             neural.stale = null
-            ensemble?.stale = null
+            neural.cancelFlagPtr = 0L
+            neural.expectedGeneration = 0L
+            ensemble?.let {
+                it.stale = null
+                it.cancelFlagPtr = 0L
+                it.expectedGeneration = 0L
+            }
         }
     }
 

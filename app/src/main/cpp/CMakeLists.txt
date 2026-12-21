@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.22.1)
 project("tlm_neon" LANGUAGES CXX)
 
-add_library(tlm_neon SHARED tlm_neon.cpp)
+add_library(tlm_neon SHARED tlm_neon.cpp tlm_engine.cpp)
 target_compile_features(tlm_neon PRIVATE cxx_std_17)
 target_compile_options(tlm_neon PRIVATE -O3 -fno-math-errno -ffp-contract=fast -fno-exceptions -fno-rtti)
 
