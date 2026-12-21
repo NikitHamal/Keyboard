@@ -10,6 +10,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import np.com.nepalikeyboard.data.LearningRepository
 import np.com.nepalikeyboard.engine.unicode.Devanagari
+import np.com.nepalikeyboard.engine.utility.UtilityEngine
 import np.com.nepalikeyboard.tlm.HybridEngine
 import np.com.nepalikeyboard.tlm.TlmStale
 import np.com.nepalikeyboard.util.WorkerThreads
@@ -52,6 +53,7 @@ class CandidateEngine(
             val previousWord: String?,
             val devanagariDigits: Boolean,
             val leftContext: String,
+            val smartUtilitiesEnabled: Boolean = true,
             val submittedAt: Long = System.nanoTime(),
         ) : Request
 
@@ -59,6 +61,9 @@ class CandidateEngine(
             val generation: Long,
             val previousWord: String?,
             val devanagariPrefix: String?,
+            val devanagariDigits: Boolean = false,
+            val leftContext: String = "",
+            val smartUtilitiesEnabled: Boolean = true,
         ) : Request
     }
 
@@ -165,8 +170,10 @@ class CandidateEngine(
         previousWord: String?,
         devanagariDigits: Boolean,
         leftContext: String = "",
+        smartUtilitiesEnabled: Boolean = true,
     ) {
         latestGeneration.set(generation)
+        np.com.nepalikeyboard.tlm.TlmTuning.setGeneration(generation)
         np.com.nepalikeyboard.tlm.TlmTuning.lastKeystrokeNanos = System.nanoTime()
         requests.trySend(
             Request.Roman(
@@ -175,18 +182,30 @@ class CandidateEngine(
                 previousWord = previousWord,
                 devanagariDigits = devanagariDigits,
                 leftContext = leftContext,
+                smartUtilitiesEnabled = smartUtilitiesEnabled,
             ),
         )
     }
 
     /** Queues next-word prediction work for an empty composition. */
-    fun submitPrediction(generation: Long, previousWord: String?, devanagariPrefix: String? = null) {
+    fun submitPrediction(
+        generation: Long,
+        previousWord: String?,
+        devanagariPrefix: String? = null,
+        devanagariDigits: Boolean = false,
+        leftContext: String = "",
+        smartUtilitiesEnabled: Boolean = true,
+    ) {
         latestGeneration.set(generation)
+        np.com.nepalikeyboard.tlm.TlmTuning.setGeneration(generation)
         requests.trySend(
             Request.Prediction(
                 generation = generation,
                 previousWord = previousWord,
                 devanagariPrefix = devanagariPrefix,
+                devanagariDigits = devanagariDigits,
+                leftContext = leftContext,
+                smartUtilitiesEnabled = smartUtilitiesEnabled,
             ),
         )
     }
@@ -204,10 +223,20 @@ class CandidateEngine(
         val buffer = request.buffer
         if (buffer.isEmpty()) return emptyList()
 
+        val utilityCandidates = if (request.smartUtilitiesEnabled) {
+            UtilityEngine.match(
+                buffer = buffer,
+                leftContext = request.leftContext,
+                devanagariDigits = request.devanagariDigits,
+            )
+        } else {
+            emptyList()
+        }
+
         val tlm = tlmProvider()
         if (tlm != null && isTlmWord(buffer)) {
             try {
-                return handleTlm(tlm, request, deep)
+                return mergeUtilityCandidates(handleTlm(tlm, request, deep), utilityCandidates)
             } catch (error: TlmStale) {
                 throw error
             } catch (error: Throwable) {
@@ -296,7 +325,7 @@ class CandidateEngine(
             if (candidate.text == buffer || candidate.text == devanagari) continue
             result += candidate
         }
-        return result
+        return mergeUtilityCandidates(result, utilityCandidates)
     }
 
     private fun isTlmWord(buffer: String): Boolean {
@@ -311,19 +340,37 @@ class CandidateEngine(
         val suggestion = tlm.suggest(
             request.leftContext, buffer, MAX_CANDIDATES - 1, deep = deep,
             stale = { latestGeneration.get() != generation },
+            cancelFlagPtr = np.com.nepalikeyboard.tlm.TlmTuning.cancelFlagPtr,
+            expectedGen = generation,
         )
         pendingDeep = !deep && suggestion.pending
         val keepLatin = tlm.keepsLatin(buffer) || learning.keepsLatin(buffer)
+        val preferredOverride = if (keepLatin) null else learning.preferredRomanOverride(buffer)
         return buildTlmCandidates(
             buffer = buffer,
             words = suggestion.words,
             joins = suggestion.joins,
             keepLatin = keepLatin,
             personalWords = learning.personalState.value,
+            preferredOverride = preferredOverride,
         )
     }
 
     private fun handlePrediction(request: Request.Prediction): List<Candidate> {
+        val utilityCandidates = if (request.smartUtilitiesEnabled) {
+            UtilityEngine.match(
+                buffer = "",
+                leftContext = request.leftContext,
+                devanagariDigits = request.devanagariDigits,
+            )
+        } else {
+            emptyList()
+        }
+        val base = computePredictions(request)
+        return mergeUtilityCandidates(base, utilityCandidates)
+    }
+
+    private fun computePredictions(request: Request.Prediction): List<Candidate> {
         val lexicon = lexiconProvider()
         val previous = request.previousWord
         val prefix = request.devanagariPrefix
@@ -437,6 +484,7 @@ class CandidateEngine(
         private const val BUNDLED_BIGRAM_WEIGHT = 40
         private const val LEARNED_BIGRAM_WEIGHT = 35
         private const val LITERAL_TRANSLITERATION_SCORE = Int.MAX_VALUE - 1
+        private const val OVERRIDE_SCORE = 10_001
 
         private val BY_SCORE_DESCENDING = Comparator<Candidate> { a, b -> b.score.compareTo(a.score) }
 
@@ -450,6 +498,7 @@ class CandidateEngine(
             joins: BooleanArray,
             keepLatin: Boolean,
             personalWords: List<np.com.nepalikeyboard.data.PersonalWord>,
+            preferredOverride: String? = null,
         ): List<Candidate> {
             val result = ArrayList<Candidate>(MAX_CANDIDATES)
             val seen = HashSet<String>()
@@ -458,10 +507,34 @@ class CandidateEngine(
             result += Candidate(text = buffer, kind = CandidateKind.LITERAL, score = Int.MAX_VALUE)
             seen.add(buffer)
             seen.add(lowercase)
-            var emitted = 0
+
+            val activeOverride = if (
+                !keepLatin &&
+                !preferredOverride.isNullOrBlank() &&
+                !preferredOverride.equals(buffer, ignoreCase = true)
+            ) {
+                preferredOverride
+            } else {
+                null
+            }
+
+            var hasPrimaryTransliteration = false
+            if (activeOverride != null && seen.add(activeOverride)) {
+                val overrideIndex = words.indexOf(activeOverride)
+                val overrideJoin = if (overrideIndex >= 0) joins.getOrElse(overrideIndex) { false } else false
+                result += Candidate(
+                    text = activeOverride,
+                    hint = buffer,
+                    kind = CandidateKind.TRANSLITERATION,
+                    score = OVERRIDE_SCORE,
+                    joinPrev = overrideJoin,
+                )
+                hasPrimaryTransliteration = true
+            }
+
             for ((index, word) in words.withIndex()) {
                 if (word.equals(buffer, ignoreCase = true) || !seen.add(word)) continue
-                val isPrimaryTransliteration = !keepLatin && emitted == 0
+                val isPrimaryTransliteration = !keepLatin && !hasPrimaryTransliteration
                 result += Candidate(
                     text = word,
                     hint = if (isPrimaryTransliteration) buffer else null,
@@ -469,7 +542,7 @@ class CandidateEngine(
                     score = 10_000 - index,
                     joinPrev = joins.getOrElse(index) { false },
                 )
-                emitted++
+                if (isPrimaryTransliteration) hasPrimaryTransliteration = true
             }
             // A word the user taught the keyboard for exactly this roman key goes right behind the top pick,
             // except when the literal Latin chip itself is the promoted target or matches the personal word.
@@ -481,13 +554,50 @@ class CandidateEngine(
                         it.word !in seen
                 }
                 if (personal != null) {
+                    val insertIndex = if (activeOverride != null) minOf(2, result.size) else minOf(1, result.size)
                     result.add(
-                        minOf(1, result.size),
+                        insertIndex,
                         Candidate(text = personal.word, hint = personal.roman, kind = CandidateKind.PERSONAL, score = 9_000),
                     )
                 }
             }
             return if (result.size > MAX_CANDIDATES) ArrayList(result.subList(0, MAX_CANDIDATES)) else result
+        }
+
+        /**
+         * Inserts [utilities] right after the primary transliteration pick (keeping literal and
+         * transliteration first) without duplicating existing candidates or exceeding [maxCandidates].
+         */
+        internal fun mergeUtilityCandidates(
+            base: List<Candidate>,
+            utilities: List<Candidate>,
+            maxCandidates: Int = MAX_CANDIDATES,
+        ): List<Candidate> {
+            if (utilities.isEmpty()) return base
+            val insertAt = when {
+                base.size >= 2 &&
+                    base[0].kind == CandidateKind.LITERAL &&
+                    base[1].kind == CandidateKind.TRANSLITERATION -> 2
+                base.isNotEmpty() &&
+                    (base[0].kind == CandidateKind.LITERAL || base[0].kind == CandidateKind.TRANSLITERATION) -> 1
+                else -> 0
+            }
+            val merged = ArrayList<Candidate>(minOf(base.size + utilities.size, maxCandidates))
+            val seen = HashSet<String>(maxCandidates * 2)
+            for (i in 0 until insertAt) {
+                val c = base[i]
+                if (seen.add(c.text)) merged += c
+            }
+            for (u in utilities) {
+                if (merged.size >= maxCandidates) break
+                if (seen.add(u.text)) merged += u
+            }
+            for (i in insertAt until base.size) {
+                if (merged.size >= maxCandidates) break
+                val c = base[i]
+                if (seen.add(c.text)) merged += c
+            }
+            return merged
         }
     }
 }

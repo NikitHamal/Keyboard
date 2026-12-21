@@ -1,0 +1,428 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		A10000010000000000000001 /* NepaliKeyboardApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000001 /* NepaliKeyboardApp.swift */; };
+		A10000010000000000000002 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000002 /* ContentView.swift */; };
+		A10000010000000000000003 /* KeyboardSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000004 /* KeyboardSettings.swift */; };
+		A10000010000000000000004 /* NepaliKeyboardExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = B20000010000000000000002 /* NepaliKeyboardExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		A20000010000000000000001 /* KeyboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000006 /* KeyboardViewController.swift */; };
+		A20000010000000000000002 /* KeyboardRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000007 /* KeyboardRootView.swift */; };
+		A20000010000000000000003 /* KeyboardSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000004 /* KeyboardSettings.swift */; };
+		A20000010000000000000004 /* KeyboardLayoutModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000005 /* KeyboardLayoutModel.swift */; };
+		A20000010000000000000005 /* NepaliKeyboardTLM in Frameworks */ = {isa = PBXBuildFile; productRef = P10000010000000000000002 /* NepaliKeyboardTLM */; };
+		A20000010000000000000010 /* s2s.tlmw in Resources */ = {isa = PBXBuildFile; fileRef = B30000010000000000000001 /* s2s.tlmw */; };
+		A20000010000000000000011 /* ctx.tlmw in Resources */ = {isa = PBXBuildFile; fileRef = B30000010000000000000002 /* ctx.tlmw */; };
+		A20000010000000000000012 /* lex_ne.tsv in Resources */ = {isa = PBXBuildFile; fileRef = B30000010000000000000003 /* lex_ne.tsv */; };
+		A20000010000000000000013 /* direct_ne.tsv in Resources */ = {isa = PBXBuildFile; fileRef = B30000010000000000000004 /* direct_ne.tsv */; };
+		A20000010000000000000014 /* prefixes.bin in Resources */ = {isa = PBXBuildFile; fileRef = B30000010000000000000005 /* prefixes.bin */; };
+		A20000010000000000000015 /* config.json in Resources */ = {isa = PBXBuildFile; fileRef = B30000010000000000000006 /* config.json */; };
+		A20000010000000000000016 /* vocab.json in Resources */ = {isa = PBXBuildFile; fileRef = B30000010000000000000007 /* vocab.json */; };
+		A20000010000000000000017 /* ctx_vocab.txt in Resources */ = {isa = PBXBuildFile; fileRef = B30000010000000000000008 /* ctx_vocab.txt */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		C10000010000000000000001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = D00000010000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = T20000010000000000000001;
+			remoteInfo = NepaliKeyboardExtension;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		E10000010000000000000001 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				A10000010000000000000004 /* NepaliKeyboardExtension.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		B10000010000000000000001 /* NepaliKeyboardApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NepaliKeyboardApp.swift; sourceTree = "<group>"; };
+		B10000010000000000000002 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		B10000010000000000000003 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		B10000010000000000000004 /* KeyboardSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardSettings.swift; sourceTree = "<group>"; };
+		B10000010000000000000005 /* KeyboardLayoutModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardLayoutModel.swift; sourceTree = "<group>"; };
+		B10000010000000000000006 /* KeyboardViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardViewController.swift; sourceTree = "<group>"; };
+		B10000010000000000000007 /* KeyboardRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardRootView.swift; sourceTree = "<group>"; };
+		B10000010000000000000008 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		B20000010000000000000001 /* NepaliKeyboardApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = NepaliKeyboardApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B20000010000000000000002 /* NepaliKeyboardExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = NepaliKeyboardExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		B30000010000000000000001 /* s2s.tlmw */ = {isa = PBXFileReference; lastKnownFileType = file; name = s2s.tlmw; path = ../app/src/main/assets/tlm/s2s.tlmw; sourceTree = "<group>"; };
+		B30000010000000000000002 /* ctx.tlmw */ = {isa = PBXFileReference; lastKnownFileType = file; name = ctx.tlmw; path = ../app/src/main/assets/tlm/ctx.tlmw; sourceTree = "<group>"; };
+		B30000010000000000000003 /* lex_ne.tsv */ = {isa = PBXFileReference; lastKnownFileType = text; name = lex_ne.tsv; path = ../app/src/main/assets/tlm/lex_ne.tsv; sourceTree = "<group>"; };
+		B30000010000000000000004 /* direct_ne.tsv */ = {isa = PBXFileReference; lastKnownFileType = text; name = direct_ne.tsv; path = ../app/src/main/assets/tlm/direct_ne.tsv; sourceTree = "<group>"; };
+		B30000010000000000000005 /* prefixes.bin */ = {isa = PBXFileReference; lastKnownFileType = file; name = prefixes.bin; path = ../app/src/main/assets/tlm/prefixes.bin; sourceTree = "<group>"; };
+		B30000010000000000000006 /* config.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = config.json; path = ../app/src/main/assets/tlm/config.json; sourceTree = "<group>"; };
+		B30000010000000000000007 /* vocab.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = vocab.json; path = ../app/src/main/assets/tlm/vocab.json; sourceTree = "<group>"; };
+		B30000010000000000000008 /* ctx_vocab.txt */ = {isa = PBXFileReference; lastKnownFileType = text; name = ctx_vocab.txt; path = ../app/src/main/assets/tlm/ctx_vocab.txt; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		F10000010000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F20000010000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A20000010000000000000005 /* NepaliKeyboardTLM in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		G00000010000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				G10000010000000000000001 /* NepaliKeyboardApp */,
+				G10000010000000000000002 /* NepaliKeyboardExtension */,
+				G10000010000000000000003 /* Shared */,
+				G10000010000000000000004 /* TlmAssets */,
+				G10000010000000000000005 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		G10000010000000000000001 /* NepaliKeyboardApp */ = {
+			isa = PBXGroup;
+			children = (
+				B10000010000000000000001 /* NepaliKeyboardApp.swift */,
+				B10000010000000000000002 /* ContentView.swift */,
+				B10000010000000000000003 /* Info.plist */,
+			);
+			path = NepaliKeyboardApp;
+			sourceTree = "<group>";
+		};
+		G10000010000000000000002 /* NepaliKeyboardExtension */ = {
+			isa = PBXGroup;
+			children = (
+				B10000010000000000000006 /* KeyboardViewController.swift */,
+				B10000010000000000000007 /* KeyboardRootView.swift */,
+				B10000010000000000000008 /* Info.plist */,
+			);
+			path = NepaliKeyboardExtension;
+			sourceTree = "<group>";
+		};
+		G10000010000000000000003 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				B10000010000000000000004 /* KeyboardSettings.swift */,
+				B10000010000000000000005 /* KeyboardLayoutModel.swift */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		G10000010000000000000004 /* TlmAssets */ = {
+			isa = PBXGroup;
+			children = (
+				B30000010000000000000001 /* s2s.tlmw */,
+				B30000010000000000000002 /* ctx.tlmw */,
+				B30000010000000000000003 /* lex_ne.tsv */,
+				B30000010000000000000004 /* direct_ne.tsv */,
+				B30000010000000000000005 /* prefixes.bin */,
+				B30000010000000000000006 /* config.json */,
+				B30000010000000000000007 /* vocab.json */,
+				B30000010000000000000008 /* ctx_vocab.txt */,
+			);
+			name = TlmAssets;
+			sourceTree = "<group>";
+		};
+		G10000010000000000000005 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				B20000010000000000000001 /* NepaliKeyboardApp.app */,
+				B20000010000000000000002 /* NepaliKeyboardExtension.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		T10000010000000000000001 /* NepaliKeyboardApp */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = L10000010000000000000001 /* Build configuration list for PBXNativeTarget "NepaliKeyboardApp" */;
+			buildPhases = (
+				S10000010000000000000001 /* Sources */,
+				F10000010000000000000001 /* Frameworks */,
+				R10000010000000000000001 /* Resources */,
+				E10000010000000000000001 /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				D10000010000000000000001 /* PBXTargetDependency */,
+			);
+			name = NepaliKeyboardApp;
+			productName = NepaliKeyboardApp;
+			productReference = B20000010000000000000001 /* NepaliKeyboardApp.app */;
+			productType = "com.apple.product-type.application";
+		};
+		T20000010000000000000001 /* NepaliKeyboardExtension */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = L20000010000000000000001 /* Build configuration list for PBXNativeTarget "NepaliKeyboardExtension" */;
+			buildPhases = (
+				S20000010000000000000001 /* Sources */,
+				F20000010000000000000001 /* Frameworks */,
+				R20000010000000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = NepaliKeyboardExtension;
+			packageProductDependencies = (
+				P10000010000000000000002 /* NepaliKeyboardTLM */,
+			);
+			productName = NepaliKeyboardExtension;
+			productReference = B20000010000000000000002 /* NepaliKeyboardExtension.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		D00000010000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+			};
+			buildConfigurationList = L00000010000000000000001 /* Build configuration list for PBXProject "NepaliKeyboard" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = G00000010000000000000001;
+			packageReferences = (
+				P10000010000000000000001 /* XCLocalSwiftPackageReference "Packages/NepaliKeyboardTLM" */,
+			);
+			productRefGroup = G10000010000000000000005 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				T10000010000000000000001 /* NepaliKeyboardApp */,
+				T20000010000000000000001 /* NepaliKeyboardExtension */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		R10000010000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		R20000010000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A20000010000000000000010 /* s2s.tlmw in Resources */,
+				A20000010000000000000011 /* ctx.tlmw in Resources */,
+				A20000010000000000000012 /* lex_ne.tsv in Resources */,
+				A20000010000000000000013 /* direct_ne.tsv in Resources */,
+				A20000010000000000000014 /* prefixes.bin in Resources */,
+				A20000010000000000000015 /* config.json in Resources */,
+				A20000010000000000000016 /* vocab.json in Resources */,
+				A20000010000000000000017 /* ctx_vocab.txt in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		S10000010000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000010000000000000001 /* NepaliKeyboardApp.swift in Sources */,
+				A10000010000000000000002 /* ContentView.swift in Sources */,
+				A10000010000000000000003 /* KeyboardSettings.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		S20000010000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A20000010000000000000001 /* KeyboardViewController.swift in Sources */,
+				A20000010000000000000002 /* KeyboardRootView.swift in Sources */,
+				A20000010000000000000003 /* KeyboardSettings.swift in Sources */,
+				A20000010000000000000004 /* KeyboardLayoutModel.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		D10000010000000000000001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = T20000010000000000000001 /* NepaliKeyboardExtension */;
+			targetProxy = C10000010000000000000001 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		K00000010000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				SDKROOT = iphoneos;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		K00000010000000000000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		K10000010000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = NepaliKeyboardApp/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = np.com.nepalikeyboard.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		K10000010000000000000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = NepaliKeyboardApp/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = np.com.nepalikeyboard.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		K20000010000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = NepaliKeyboardExtension/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = np.com.nepalikeyboard.ios.keyboard;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		K20000010000000000000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = NepaliKeyboardExtension/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = np.com.nepalikeyboard.ios.keyboard;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		L00000010000000000000001 /* Build configuration list for PBXProject "NepaliKeyboard" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				K00000010000000000000001 /* Debug */,
+				K00000010000000000000002 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		L10000010000000000000001 /* Build configuration list for PBXNativeTarget "NepaliKeyboardApp" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				K10000010000000000000001 /* Debug */,
+				K10000010000000000000002 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		L20000010000000000000001 /* Build configuration list for PBXNativeTarget "NepaliKeyboardExtension" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				K20000010000000000000001 /* Debug */,
+				K20000010000000000000002 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		P10000010000000000000001 /* XCLocalSwiftPackageReference "Packages/NepaliKeyboardTLM" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/NepaliKeyboardTLM;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		P10000010000000000000002 /* NepaliKeyboardTLM */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = P10000010000000000000001 /* XCLocalSwiftPackageReference "Packages/NepaliKeyboardTLM" */;
+			productName = NepaliKeyboardTLM;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = D00000010000000000000001 /* Project object */;
+}

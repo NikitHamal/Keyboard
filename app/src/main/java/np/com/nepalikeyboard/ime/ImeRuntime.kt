@@ -46,6 +46,14 @@ class ImeRuntime private constructor(
     val emoji: EmojiHistoryRepository = EmojiHistoryRepository.get(context)
     val learning: LearningRepository = LearningRepository.get(context)
 
+    init {
+        scope.launch {
+            settings.snapshotState.collect { snapshot ->
+                tlm?.chatKeepEnabled = snapshot.nepanglishChatKeep
+            }
+        }
+    }
+
     @Volatile
     var lexicon: Lexicon? = null
         private set
@@ -114,6 +122,7 @@ class ImeRuntime private constructor(
                 val reader: (String) -> ByteArray = { name -> context.assets.open("tlm/$name").use { it.readBytes() } }
                 // Phase 1: main model only, so the keyboard answers as soon as possible.
                 val engine = TlmLoader.load(reader, full = false)
+                engine.chatKeepEnabled = settings.current.nepanglishChatKeep
                 tlm = engine
                 _tlmReady.value = true
                 KeyboardLog.d("TinyLM (main model) ready in ${android.os.SystemClock.elapsedRealtime() - started} ms")

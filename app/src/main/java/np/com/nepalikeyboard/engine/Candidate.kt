@@ -22,6 +22,9 @@ enum class CandidateKind {
 
     /** Next-word prediction from bigram statistics. */
     PREDICTION,
+
+    /** Inline offline utility result (BS date, cheque words, land unit conversion). */
+    UTILITY,
 }
 
 /**
@@ -44,13 +47,22 @@ class Candidate(
     val score: Int = 0,
     /** Padayog: committing this chip removes the space before it and glues it to the previous word. */
     val joinPrev: Boolean = false,
+    /**
+     * UTF-16 characters immediately left of the composing region (or left of the caret when not
+     * composing) to replace when committing a [CandidateKind.UTILITY] chip.
+     */
+    val replaceLeftChars: Int = 0,
 ) {
     val usesDevanagari: Boolean = text.any { Devanagari.isDevanagariBlock(it) }
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is Candidate) return false
-        return text == other.text && display == other.display && hint == other.hint && kind == other.kind
+        return text == other.text &&
+            display == other.display &&
+            hint == other.hint &&
+            kind == other.kind &&
+            replaceLeftChars == other.replaceLeftChars
     }
 
     override fun hashCode(): Int {
@@ -58,6 +70,7 @@ class Candidate(
         result = 31 * result + display.hashCode()
         result = 31 * result + (hint?.hashCode() ?: 0)
         result = 31 * result + kind.hashCode()
+        result = 31 * result + replaceLeftChars
         return result
     }
 

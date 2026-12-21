@@ -104,6 +104,8 @@ class SettingsRepository(
 
     suspend fun setShowSuggestions(value: Boolean) = write(Keys.SHOW_SUGGESTIONS, value)
 
+    suspend fun setSmartUtilitiesEnabled(value: Boolean) = write(Keys.SMART_UTILITIES, value)
+
     suspend fun setShowToolbar(value: Boolean) = write(Keys.SHOW_TOOLBAR, value)
 
     suspend fun setAutoCapitalize(value: Boolean) = write(Keys.AUTO_CAPITALIZE, value)
@@ -111,6 +113,8 @@ class SettingsRepository(
     suspend fun setAutoCorrect(value: Boolean) = write(Keys.AUTO_CORRECT, value)
 
     suspend fun setJoinPadayog(value: Boolean) = write(Keys.JOIN_PADAYOG, value)
+
+    suspend fun setNepanglishChatKeep(value: Boolean) = write(Keys.NEPANGLISH_CHAT_KEEP, value)
 
     suspend fun setDevanagariNumerals(value: Boolean) = write(Keys.DEVANAGARI_NUMERALS, value)
 
@@ -167,10 +171,12 @@ class SettingsRepository(
             oneHandedWidthFraction = (prefs[Keys.ONE_HANDED_WIDTH] ?: defaults.oneHandedWidthFraction)
                 .coerceIn(0.6f, 0.92f),
             showSuggestions = prefs[Keys.SHOW_SUGGESTIONS] ?: defaults.showSuggestions,
+            smartUtilitiesEnabled = prefs[Keys.SMART_UTILITIES] ?: defaults.smartUtilitiesEnabled,
             showToolbar = prefs[Keys.SHOW_TOOLBAR] ?: defaults.showToolbar,
             autoCapitalize = prefs[Keys.AUTO_CAPITALIZE] ?: defaults.autoCapitalize,
             autoCorrect = prefs[Keys.AUTO_CORRECT] ?: defaults.autoCorrect,
             joinPadayog = prefs[Keys.JOIN_PADAYOG] ?: defaults.joinPadayog,
+            nepanglishChatKeep = prefs[Keys.NEPANGLISH_CHAT_KEEP] ?: defaults.nepanglishChatKeep,
             devanagariNumerals = prefs[Keys.DEVANAGARI_NUMERALS] ?: defaults.devanagariNumerals,
             hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: defaults.hapticsEnabled,
             hapticStrength = prefs[Keys.HAPTIC_STRENGTH].toEnumOr(defaults.hapticStrength),
@@ -199,10 +205,12 @@ class SettingsRepository(
         val ONE_HANDED = stringPreferencesKey("one_handed")
         val ONE_HANDED_WIDTH = floatPreferencesKey("one_handed_width")
         val SHOW_SUGGESTIONS = booleanPreferencesKey("show_suggestions")
+        val SMART_UTILITIES = booleanPreferencesKey("smart_utilities")
         val SHOW_TOOLBAR = booleanPreferencesKey("show_toolbar")
         val AUTO_CAPITALIZE = booleanPreferencesKey("auto_capitalize")
         val AUTO_CORRECT = booleanPreferencesKey("auto_correct")
         val JOIN_PADAYOG = booleanPreferencesKey("join_padayog")
+        val NEPANGLISH_CHAT_KEEP = booleanPreferencesKey("nepanglish_chat_keep")
         val DEVANAGARI_NUMERALS = booleanPreferencesKey("devanagari_numerals")
         val HAPTICS_ENABLED = booleanPreferencesKey("haptics_enabled")
         val HAPTIC_STRENGTH = stringPreferencesKey("haptic_strength")
