@@ -39,12 +39,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -109,9 +111,8 @@ data class KeyboardGestureConfig(
  *
  * Lives outside the composable so the pointer loop can mutate it without
  * capturing lambdas (which would allocate on every pointer event). Compose reads
- * it as ordinary snapshot state, and because the pressed index is read once per
- * surface and passed down as a Boolean, a press only recomposes the two keys
- * whose state actually changed.
+ * it as ordinary snapshot state inside narrow key and overlay scopes, so a press
+ * only recomposes the affected key caps and preview bubble.
  */
 @Stable
 class KeyboardInteractionState {
@@ -135,6 +136,14 @@ class KeyboardInteractionState {
         glidingDelete = false
     }
 }
+
+internal interface KeyboardRecompositionObserver {
+    fun onSurfaceConstraintsComposed() = Unit
+    fun onKeyGridComposed() = Unit
+    fun onKeyCapComposed(key: KeyDef, pressed: Boolean, gliding: Boolean) = Unit
+}
+
+internal val LocalKeyboardRecompositionObserver = staticCompositionLocalOf<KeyboardRecompositionObserver?> { null }
 
 /**
  * The key grid.
@@ -174,6 +183,7 @@ fun KeyboardSurface(
             .background(tokens.keyboardBackground),
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            LocalKeyboardRecompositionObserver.current?.onSurfaceConstraintsComposed()
             val rowCount = layout.rows.size.coerceAtLeast(1)
             val keyHeightDp: Dp = maxHeight / rowCount
             val devanagari = layout.id == LayoutId.DEVANAGARI || layout.id == LayoutId.DEVANAGARI_ALT
@@ -197,32 +207,60 @@ fun KeyboardSurface(
                 scriptLabel = scriptLabel,
             )
 
-            val pressedIdx = interaction.pressedIndex
-            val pressedKey = layout.keyAt(pressedIdx)
-            if (pressedKey != null &&
-                (pressedKey.kind == KeyKind.CHARACTER || pressedKey.kind == KeyKind.PERIOD || pressedKey.kind == KeyKind.COMMA) &&
-                pressedKey.label.isNotEmpty() &&
-                interaction.longPressKey == null
-            ) {
-                KeyPreviewBubble(
-                    key = pressedKey,
-                    index = pressedIdx,
-                    geometry = geometry,
-                    tokens = tokens,
-                    labelSize = labelSize,
-                )
-            }
-        }
-
-        val heldKey = interaction.longPressKey
-        if (heldKey != null) {
-            LongPressOverlay(
-                key = heldKey,
-                options = interaction.longPressOptions,
-                selectedIndex = interaction.longPressSelected,
+            KeyPreviewOverlay(
+                layout = layout,
+                interaction = interaction,
+                geometry = geometry,
                 tokens = tokens,
+                labelSize = labelSize,
             )
         }
+
+        LongPressOverlayHost(
+            interaction = interaction,
+            tokens = tokens,
+        )
+    }
+}
+
+@Composable
+private fun KeyPreviewOverlay(
+    layout: KeyboardLayout,
+    interaction: KeyboardInteractionState,
+    geometry: KeyboardGeometry,
+    tokens: KeyboardTokens,
+    labelSize: TextUnit,
+) {
+    val pressedIdx = interaction.pressedIndex
+    val pressedKey = layout.keyAt(pressedIdx)
+    if (pressedKey != null &&
+        (pressedKey.kind == KeyKind.CHARACTER || pressedKey.kind == KeyKind.PERIOD || pressedKey.kind == KeyKind.COMMA) &&
+        pressedKey.label.isNotEmpty() &&
+        interaction.longPressKey == null
+    ) {
+        KeyPreviewBubble(
+            key = pressedKey,
+            index = pressedIdx,
+            geometry = geometry,
+            tokens = tokens,
+            labelSize = labelSize,
+        )
+    }
+}
+
+@Composable
+private fun LongPressOverlayHost(
+    interaction: KeyboardInteractionState,
+    tokens: KeyboardTokens,
+) {
+    val heldKey = interaction.longPressKey
+    if (heldKey != null) {
+        LongPressOverlay(
+            key = heldKey,
+            options = interaction.longPressOptions,
+            selectedIndex = interaction.longPressSelected,
+            tokens = tokens,
+        )
     }
 }
 
@@ -241,30 +279,29 @@ private fun KeyGrid(
     actionLabel: String,
     scriptLabel: String,
 ) {
-    val pressedIndex = interaction.pressedIndex
-    val glidingCursor = interaction.glidingCursor
-    val glidingDelete = interaction.glidingDelete
-
+    LocalKeyboardRecompositionObserver.current?.onKeyGridComposed()
     val keys = layout.keys
     val measurePolicy: MeasurePolicy = remember(geometry, layout) { keyGridMeasurePolicy(geometry, layout) }
-    val gestureModifier = Modifier.keyboardGestures(
-        geometry = geometry,
-        interaction = interaction,
-        layoutState = layoutState,
-        sinkState = sinkState,
-        configState = configState,
-        feedbackState = feedbackState,
-    )
+    val densityScale = LocalDensity.current.density
+    val gestureModifier = remember(geometry, interaction, densityScale) {
+        Modifier.keyboardGestures(
+            geometry = geometry,
+            interaction = interaction,
+            densityScale = densityScale,
+            layoutState = layoutState,
+            sinkState = sinkState,
+            configState = configState,
+            feedbackState = feedbackState,
+        )
+    }
 
     Layout(
         content = {
             for (index in keys.indices) {
-                val key = keys[index]
-                KeyCap(
-                    key = key,
-                    pressed = pressedIndex == index,
-                    gliding = (glidingCursor && key.kind == KeyKind.SPACE) ||
-                        (glidingDelete && key.kind == KeyKind.BACKSPACE),
+                InteractiveKeyCap(
+                    key = keys[index],
+                    index = index,
+                    interaction = interaction,
                     tokens = tokens,
                     labelSize = labelSize,
                     actionSize = actionSize,
@@ -278,6 +315,39 @@ private fun KeyGrid(
             .fillMaxSize()
             .then(gestureModifier),
         measurePolicy = measurePolicy,
+    )
+}
+
+@Composable
+private fun InteractiveKeyCap(
+    key: KeyDef,
+    index: Int,
+    interaction: KeyboardInteractionState,
+    tokens: KeyboardTokens,
+    labelSize: TextUnit,
+    actionSize: TextUnit,
+    actionLabel: String,
+    scriptLabel: String,
+    sinkState: State<KeyboardActionSink>,
+) {
+    val pressed by remember(interaction, index) {
+        derivedStateOf { interaction.pressedIndex == index }
+    }
+    val gliding = when (key.kind) {
+        KeyKind.SPACE -> interaction.glidingCursor
+        KeyKind.BACKSPACE -> interaction.glidingDelete
+        else -> false
+    }
+    KeyCap(
+        key = key,
+        pressed = pressed,
+        gliding = gliding,
+        tokens = tokens,
+        labelSize = labelSize,
+        actionSize = actionSize,
+        actionLabel = actionLabel,
+        scriptLabel = scriptLabel,
+        sinkState = sinkState,
     )
 }
 
@@ -332,6 +402,8 @@ internal fun KeyCap(
     val functionKey = key.kind != KeyKind.CHARACTER &&
         key.kind != KeyKind.COMMA && key.kind != KeyKind.PERIOD && !isSpace
 
+    LocalKeyboardRecompositionObserver.current?.onKeyCapComposed(key, pressed, gliding)
+
     val restRadius = when {
         isEnter -> tokens.functionCornerRadius * 1.9f
         isSpace -> tokens.functionCornerRadius * 1.5f
@@ -342,7 +414,9 @@ internal fun KeyCap(
         isEnter -> tokens.functionCornerRadius
         else -> restRadius * 1.4f
     }
-    val radius = if (pressed) pressedRadius else restRadius
+    val restShape = remember(restRadius) { RoundedCornerShape(restRadius) }
+    val pressedShape = remember(pressedRadius) { RoundedCornerShape(pressedRadius) }
+    val shape = if (pressed) pressedShape else restShape
     val scale = if (pressed) tokens.keyPressedScale else 1f
 
     val background = when {
@@ -377,7 +451,7 @@ internal fun KeyCap(
                 scaleX = scale
                 scaleY = scale
             }
-            .clip(RoundedCornerShape(radius))
+            .clip(shape)
             .background(if (gliding) tokens.accentKeyBackground else background)
             .semantics(mergeDescendants = true) {
                 contentDescription = keyAccessibilityLabel(key, actionLabel, scriptLabel)
@@ -434,7 +508,8 @@ private fun KeyPreviewBubble(
     val maxX = (geometry.widthPx - bubbleW).coerceAtLeast(0)
     val x = (geometry.left(index) + keyW / 2 - bubbleW / 2).coerceIn(0, maxX)
     val y = geometry.top(index) - bubbleH + (keyH * 0.12f).toInt()
-    val shape = RoundedCornerShape(tokens.functionCornerRadius * 1.4f)
+    val previewRadius = tokens.functionCornerRadius * 1.4f
+    val shape = remember(previewRadius) { RoundedCornerShape(previewRadius) }
     val devanagari = key.labelStyle == KeyLabelStyle.DEVANAGARI || containsDevanagari(key.label)
     Box(
         modifier = Modifier
@@ -709,25 +784,20 @@ private fun LongPressOverlay(
  * allocate a capturing lambda on every pointer event), and never builds a Rect,
  * an Offset or a list.
  *
- * This is a `@Composable` because it needs `LocalDensity` to resolve the dp-based
- * gesture thresholds into pixels. That happens once per composition, not per
- * pointer event: the resolved scale is captured and reused inside the
- * `pointerInput` block, so the dispatch path stays allocation-free.
+ * [densityScale] is resolved once from `LocalDensity` in `KeyGrid` and used to
+ * key both the remembered modifier and `pointerInput`, so configuration or
+ * density changes recreate the pointer handler with accurate pixel thresholds
+ * while the dispatch path stays allocation-free.
  */
-@Composable
 private fun Modifier.keyboardGestures(
     geometry: KeyboardGeometry,
     interaction: KeyboardInteractionState,
+    densityScale: Float,
     layoutState: State<KeyboardLayout>,
     sinkState: State<KeyboardActionSink>,
     configState: State<KeyboardGestureConfig>,
     feedbackState: State<KeyboardFeedback>,
-): Modifier {
-    // `LocalDensity` can only be read from a composable, and the pointer handler
-    // below is not one. Reading it here and closing over the resolved scale
-    // keeps the hot path free of a composition-local lookup on every event.
-    val densityScale = LocalDensity.current.density
-    return this.pointerInput(geometry, interaction) {
+): Modifier = this.pointerInput(geometry, interaction, densityScale) {
         val slop = viewConfiguration.touchSlop
         val longPressTimeout = viewConfiguration.longPressTimeoutMillis
 
@@ -951,7 +1021,6 @@ private fun Modifier.keyboardGestures(
             }
         }
     }
-}
 
 private fun containsDevanagari(text: String): Boolean {
     for (index in text.indices) {
