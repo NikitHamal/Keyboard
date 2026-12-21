@@ -747,7 +747,7 @@ private fun Modifier.keyboardGestures(
         var slideIndex = initialIndex
         var slideKey = startKey
         var options = if (config.longPressEnabled) startKey.longPress else emptyList()
-        var coreLongPress = config.longPressEnabled && hasCoreLongPressAction(startKey.kind)
+        var coreLongPress = hasCoreLongPressAction(startKey.kind, config.longPressEnabled)
         var repeating = startKey.kind == KeyKind.BACKSPACE
         var longPressFired = false
         var gestureConsumed = false
@@ -821,7 +821,7 @@ private fun Modifier.keyboardGestures(
                     slideIndex = nextIndex
                     slideKey = nextKey
                     options = if (config.longPressEnabled) nextKey.longPress else emptyList()
-                    coreLongPress = config.longPressEnabled && hasCoreLongPressAction(nextKey.kind)
+                    coreLongPress = hasCoreLongPressAction(nextKey.kind, config.longPressEnabled)
                     repeating = nextKey.kind == KeyKind.BACKSPACE
                     longPressFired = false
                     gestureConsumed = false
@@ -960,8 +960,9 @@ private fun containsDevanagari(text: String): Boolean {
     return false
 }
 
-private fun hasCoreLongPressAction(kind: KeyKind): Boolean = when (kind) {
-    KeyKind.SHIFT, KeyKind.LAYOUT_SWITCH -> true
+internal fun hasCoreLongPressAction(kind: KeyKind, longPressEnabled: Boolean): Boolean = when (kind) {
+    KeyKind.LAYOUT_SWITCH -> true
+    KeyKind.SHIFT -> longPressEnabled
     else -> false
 }
 
