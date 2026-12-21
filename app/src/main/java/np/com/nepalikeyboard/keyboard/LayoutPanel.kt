@@ -53,15 +53,15 @@ import np.com.nepalikeyboard.ui.theme.latinStyle
 /**
  * The in-keyboard layout sheet.
  *
- * Holds the handful of controls people change while typing: script, one-handed
- * mode, keyboard height, and the suggestion/toolbar/feedback toggles. Everything
+ * Holds the handful of controls people change while typing: current script,
+ * automatic transliteration, one-handed mode, and keyboard height. Everything
  * else lives in the settings app; this sheet is not a second settings app, it is
  * the top of the funnel.
  *
- * Toggles write straight to [SettingsRepository] through a private writer. The
- * controller observes the same repository, so a tap here updates the very
- * keyboard the user is looking at without any extra plumbing - and the settings
- * app shows the same new value the next time it renders.
+ * Persistent toggles write straight to [SettingsRepository] through a private
+ * writer. The controller observes the same repository, so a tap here updates
+ * the very keyboard the user is looking at without any extra plumbing - and the
+ * settings app shows the same new value the next time it renders.
  */
 @Composable
 fun LayoutPanel(
@@ -106,7 +106,7 @@ fun LayoutPanel(
                 .padding(horizontal = tokens.sidePadding + 2.dp, vertical = 2.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            SectionTitle(stringResource(R.string.setting_default_layout), tokens)
+            SectionTitle(stringResource(R.string.current_layout), tokens)
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 ModeChip(KeyboardMode.ROMAN, state, sink, tokens, Modifier.weight(1f))
                 ModeChip(KeyboardMode.NATIVE, state, sink, tokens, Modifier.weight(1f))
@@ -152,46 +152,6 @@ fun LayoutPanel(
                 // Height is applied through the sink so the input view resizes
                 // immediately; the completed value is what gets persisted.
                 onValueChange = { value -> sink.onKeyboardHeightRequested(value) },
-            )
-
-            SectionTitle(stringResource(R.string.nav_layout), tokens)
-            ToggleChip(
-                label = stringResource(R.string.setting_number_row),
-                checked = state.numberRow,
-                tokens = tokens,
-                onClick = { writer.write { setNumberRow(!state.numberRow) } },
-            )
-            ToggleChip(
-                label = stringResource(R.string.setting_devanagari_numerals),
-                checked = state.devanagariNumerals,
-                tokens = tokens,
-                onClick = { writer.write { setDevanagariNumerals(!state.devanagariNumerals) } },
-            )
-            ToggleChip(
-                label = stringResource(R.string.setting_suggestions),
-                checked = state.suggestionsVisible,
-                tokens = tokens,
-                onClick = { writer.write { setShowSuggestions(!state.suggestionsVisible) } },
-            )
-            ToggleChip(
-                label = stringResource(R.string.setting_show_toolbar),
-                checked = state.toolbarVisible,
-                tokens = tokens,
-                onClick = { writer.write { setShowToolbar(!state.toolbarVisible) } },
-            )
-
-            SectionTitle(stringResource(R.string.setting_haptics), tokens)
-            ToggleChip(
-                label = stringResource(R.string.setting_haptics),
-                checked = state.feedback.hapticsEnabled,
-                tokens = tokens,
-                onClick = { writer.write { setHapticsEnabled(!state.feedback.hapticsEnabled) } },
-            )
-            ToggleChip(
-                label = stringResource(R.string.setting_sound),
-                checked = state.feedback.soundEnabled,
-                tokens = tokens,
-                onClick = { writer.write { setSoundEnabled(!state.feedback.soundEnabled) } },
             )
 
             Spacer(Modifier.height(2.dp))

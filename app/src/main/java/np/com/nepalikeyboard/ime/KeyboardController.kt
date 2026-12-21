@@ -189,16 +189,15 @@ internal class KeyboardController(
     /**
      * Applies a settings snapshot.
      *
-     * The default-layout preference is only honoured for the first emission of a
-     * session: after that the user's in-keyboard script choice owns [mode], so
-     * toggling an unrelated setting in the settings app can never yank the script
-     * out from under a sentence in progress.
+     * The default-layout preference is applied on initial startup and whenever
+     * the user explicitly changes [SettingsSnapshot.defaultLayout] in Settings;
+     * toggling unrelated settings leaves the active session [mode] intact.
      */
     private fun applySettings(settings: SettingsSnapshot) {
         val previous = snapshot
         snapshot = settings
         ready = true
-        if (!defaultLayoutApplied) {
+        if (!defaultLayoutApplied || settings.defaultLayout != previous.defaultLayout) {
             defaultLayoutApplied = true
             mode = modeForPreference(settings.defaultLayout)
             activeNepaliMode = resolveNepaliMode(mode)
@@ -234,11 +233,10 @@ internal class KeyboardController(
     // Session lifecycle (called by the service)
     // -----------------------------------------------------------------------
 
-    /** Input view became visible: a fresh session starts here. */
+    /** Input view became visible: a fresh session starts here while preserving the active script mode. */
     fun onInputViewShown() {
         cancelPendingSpace()
         inputViewVisible = true
-        defaultLayoutApplied = false
         panel = ImePanel.NONE
         clearWrite()
         showingSymbols = false
@@ -251,8 +249,6 @@ internal class KeyboardController(
         justInsertedDanda = false
         composer.reset(host.inputConnection)
         voiceInputAvailable = host.hasVoiceInputMethod()
-        mode = modeForPreference(snapshot.defaultLayout)
-        activeNepaliMode = resolveNepaliMode(mode)
         shift = initialShift()
         syncClipboardObservation()
         publish(layout = layoutForCurrentState())
