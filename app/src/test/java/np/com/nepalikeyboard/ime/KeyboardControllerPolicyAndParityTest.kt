@@ -153,6 +153,9 @@ class KeyboardControllerPolicyAndParityTest {
     private fun spaceKey() = KeyDef(id = 1, label = " ", output = " ", kind = KeyKind.SPACE)
     private fun periodKey() = KeyDef(id = 2, label = ".", output = ".", kind = KeyKind.PERIOD)
     private fun settingsKey() = KeyDef(id = 3, label = "", output = "", kind = KeyKind.SETTINGS)
+    private fun enterKey() = KeyDef(id = 4, label = "\n", output = "\n", kind = KeyKind.ENTER)
+    private fun backspaceKey() = KeyDef(id = 5, label = "⌫", output = "", kind = KeyKind.BACKSPACE)
+    private fun commaKey() = KeyDef(id = 6, label = ",", output = ",", kind = KeyKind.COMMA)
 
     private fun typeWordAndSpace(controller: KeyboardController, word: String) {
         for (c in word) controller.onKeyReleased(charKey(c.toString()))
@@ -359,6 +362,107 @@ class KeyboardControllerPolicyAndParityTest {
             liveController.onKeyReleased(settingsKey())
             assertEquals(ImePanel.NONE, liveController.state.value.panel)
             assertEquals(1, liveTarget.openSettingsCalls)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun spaceAndSuggestionOnlyTransliterationPreservesLiteralOnEnter() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val target = SandboxEditorTarget()
+            val controller = KeyboardController(
+                target = target,
+                runtime = FakeControllerRuntime(),
+                scope = scope,
+                policy = ControllerPolicy.Sandbox,
+            )
+
+            // Typing keeps literal Roman in composing field while preview shows Devanagari.
+            for (c in "namaste") controller.onKeyReleased(charKey(c.toString()))
+            assertEquals("namaste", target.composingFieldText(""))
+            assertEquals("नमस्ते", controller.state.value.composingPreview)
+
+            // Enter commits literal Roman without transliterating (d6f958a).
+            controller.onKeyReleased(enterKey())
+            assertEquals("namaste\n", target.sandbox.value.text)
+
+            // Space commits transliterated Devanagari + space.
+            typeWordAndSpace(controller, "namaste")
+            assertEquals("namaste\nनमस्ते ", target.sandbox.value.text)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun punctuationCommitAndBackspaceRetypeWholeWordTrackingWork() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val target = SandboxEditorTarget()
+            val controller = KeyboardController(
+                target = target,
+                runtime = FakeControllerRuntime(),
+                scope = scope,
+                policy = ControllerPolicy.Sandbox,
+            )
+
+            // Comma commits transliterated word + comma (f8cf79f).
+            for (c in "namaste") controller.onKeyReleased(charKey(c.toString()))
+            controller.onKeyReleased(commaKey())
+            assertEquals("नमस्ते,", target.sandbox.value.text)
+
+            // Backspacing into a committed ASCII word reopens the whole word for transliteration (f8cf79f).
+            target.clear()
+            controller.clearSession()
+            target.commitText("namastx")
+            controller.onKeyPressed(backspaceKey())
+            assertTrue(target.hasRomanInput)
+            assertEquals("namast", target.romanText())
+            controller.onKeyReleased(charKey("e"))
+            controller.onKeyReleased(spaceKey())
+            assertEquals("नमस्ते ", target.sandbox.value.text)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun swipeDeleteUndoAndUtilityChipWorkThroughEditorTarget() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val runtime = FakeControllerRuntime()
+            val target = SandboxEditorTarget()
+            val controller = KeyboardController(
+                target = target,
+                runtime = runtime,
+                scope = scope,
+                policy = ControllerPolicy.Live,
+            )
+
+            // Swipe-delete populates Undo chip and onUndoRequested restores deleted text (#10).
+            target.commitText("hello world")
+            controller.onSwipeDelete(1)
+            assertEquals("hello ", target.sandbox.value.text)
+            assertEquals(UndoKind.SWIPE_DELETE, controller.state.value.undo?.kind)
+            controller.onUndoRequested()
+            assertEquals("hello world", target.sandbox.value.text)
+            assertEquals(null, controller.state.value.undo)
+
+            // Utility chip replaces matched trigger span atomically without learning (#17).
+            target.clear()
+            controller.clearSession()
+            target.commitText("100")
+            controller.onCandidateSelected(
+                Candidate(
+                    text = "एक सय",
+                    kind = CandidateKind.UTILITY,
+                    replaceLeftChars = 3,
+                ),
+            )
+            assertEquals("एक सय ", target.sandbox.value.text)
+            assertEquals(0, runtime.recordWordCalls)
         } finally {
             scope.cancel()
         }
