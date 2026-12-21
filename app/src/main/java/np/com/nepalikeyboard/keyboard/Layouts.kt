@@ -134,9 +134,6 @@ object LayoutCatalog {
     private fun symbolsKey(weight: Float = 1.5f): KeyDef =
         functionKey(kind = KeyKind.SYMBOLS, weight = weight, labelRes = R.string.key_symbols)
 
-    private fun layoutKey(weight: Float = 1.5f): KeyDef =
-        functionKey(kind = KeyKind.LAYOUT_SWITCH, weight = weight, labelRes = R.string.key_layout)
-
     private fun emojiKey(weight: Float = 1f): KeyDef =
         functionKey(kind = KeyKind.EMOJI, weight = weight, labelRes = R.string.key_emoji)
 

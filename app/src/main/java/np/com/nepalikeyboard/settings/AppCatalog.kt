@@ -4,7 +4,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
-import android.view.inputmethod.InputMethodInfo
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.runtime.Immutable
 import np.com.nepalikeyboard.ime.NepaliImeService
@@ -34,13 +33,6 @@ object AppCatalog {
     /** Our IME as a [ComponentName] (the platform identifies IMEs by `ComponentName.flattenToShortString()`). */
     fun component(context: Context): ComponentName = ComponentName(context.packageName, NepaliImeService::class.java.name)
 
-    /**
-     * Component id of our own IME service in the platform's own notation (`pkg/.ime.NepaliImeService`).
-     * The previous implementation compared against `pkg/<full class name>`, which never matched
-     * `InputMethodInfo.id` - that is why the setup status never turned green.
-     */
-    fun imeId(context: Context): String = component(context).flattenToShortString()
-
     private fun same(id: String?, cn: ComponentName): Boolean {
         if (id.isNullOrBlank()) return false
         return ComponentName.unflattenFromString(id.substringBefore(';')) == cn
@@ -68,18 +60,6 @@ object AppCatalog {
         }
         val selected = same(selectedImeId(context), cn)
         return ImeStatus(installed = installed || enabled, enabled = enabled || selected, selected = selected)
-    }
-
-    /** Every enabled keyboard except ours, so the user can see where they are. */
-    fun otherEnabledKeyboards(context: Context): List<InputMethodInfo> {
-        val manager = inputMethodManager(context) ?: return emptyList()
-        return try {
-            val cn = component(context)
-            manager.enabledInputMethodList.orEmpty().filter { !same(it.id, cn) }
-        } catch (error: RuntimeException) {
-            KeyboardLog.w("IME list query failed: ${error.message}")
-            emptyList()
-        }
     }
 
     /** Opens the system "on-screen keyboards" list where the IME can be enabled. */

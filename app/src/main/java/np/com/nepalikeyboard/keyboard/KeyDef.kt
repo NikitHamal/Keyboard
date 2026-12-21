@@ -160,12 +160,4 @@ class KeyboardLayout(
     }
 
     fun keyAt(index: Int): KeyDef? = if (index in keys.indices) keys[index] else null
-
-    fun rowOf(index: Int): Int {
-        var row = 0
-        for (i in rowStarts.indices) {
-            if (index >= rowStarts[i]) row = i else break
-        }
-        return row
-    }
 }

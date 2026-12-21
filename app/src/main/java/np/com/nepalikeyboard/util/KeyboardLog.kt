@@ -28,9 +28,4 @@ object KeyboardLog {
     fun e(message: String, throwable: Throwable? = null) {
         Log.e(TAG, message, throwable)
     }
-
-    /** Always logs; reserved for conditions that must be visible in the field. */
-    fun always(message: String) {
-        Log.i(TAG, message)
-    }
 }
