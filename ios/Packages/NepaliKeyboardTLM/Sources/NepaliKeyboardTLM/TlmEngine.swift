@@ -1,0 +1,1430 @@
+import Foundation
+
+/// Phonetic skeleton keys matching `Keys` in `TlmEngine.kt`.
+public enum TlmKeys {
+    private static let dc: [UnicodeScalar: String] = [
+        "क": "k", "ख": "K", "ग": "g", "घ": "G", "ङ": "n", "च": "C", "छ": "C", "ज": "j", "झ": "Z", "ञ": "n",
+        "ट": "t", "ठ": "T", "ड": "d", "ढ": "D", "ण": "n", "त": "t", "थ": "T", "द": "d", "ध": "D", "न": "n",
+        "प": "p", "फ": "P", "ब": "b", "भ": "B", "म": "m", "य": "y", "र": "r", "ल": "l", "व": "b", "श": "s",
+        "ष": "s", "स": "s", "ह": "h", "ळ": "l",
+    ]
+    private static let dv: [UnicodeScalar: String] = [
+        "अ": "a", "आ": "a", "इ": "i", "ई": "i", "उ": "u", "ऊ": "u", "ऋ": "ri", "ए": "e", "ऐ": "ai", "ओ": "o", "औ": "au",
+        "ा": "a", "ि": "i", "ी": "i", "ु": "u", "ू": "u", "ृ": "ri", "े": "e", "ै": "ai", "ो": "o", "ौ": "au", "ॉ": "o",
+    ]
+    private static let lab: Set<UnicodeScalar> = ["प", "फ", "ब", "भ", "म"]
+    private static let nuk: [(String, String)] = [
+        ("\u{0915}\u{093C}", "क"), ("\u{0916}\u{093C}", "ख"), ("\u{0917}\u{093C}", "ग"),
+        ("\u{091C}\u{093C}", "ज"), ("\u{0921}\u{093C}", "ड"), ("\u{0922}\u{093C}", "ढ"), ("\u{092B}\u{093C}", "फ"),
+        ("\u{0958}", "क"), ("\u{0959}", "ख"), ("\u{095A}", "ग"),
+        ("\u{095B}", "ज"), ("\u{095C}", "ड"), ("\u{095D}", "ढ"), ("\u{095E}", "फ"),
+    ]
+    private static let rcl: [(String, String)] = [
+        ("kshy", "C"), ("ksh", "C"), ("chh", "C"), ("ch", "C"), ("gny", "J"), ("gy", "J"), ("jny", "J"), ("jn", "J"),
+        ("sh", "s"), ("kh", "K"), ("gh", "G"), ("th", "T"), ("dh", "D"), ("ph", "P"), ("bh", "B"), ("jh", "Z"),
+        ("ee", "i"), ("ii", "i"), ("oo", "u"), ("uu", "u"), ("ks", "C"),
+    ]
+    private static let rsg: [UInt8: UInt8] = [
+        UInt8(ascii: "x"): UInt8(ascii: "C"),
+        UInt8(ascii: "f"): UInt8(ascii: "P"),
+        UInt8(ascii: "w"): UInt8(ascii: "b"),
+        UInt8(ascii: "v"): UInt8(ascii: "b"),
+        UInt8(ascii: "z"): UInt8(ascii: "j"),
+        UInt8(ascii: "q"): UInt8(ascii: "k"),
+        UInt8(ascii: "c"): UInt8(ascii: "C"),
+    ]
+
+    private static func nfc(_ s: String) -> String {
+        s.precomposedStringWithCanonicalMapping
+    }
+
+    private static func finish(_ s: String) -> String {
+        let bytes = Array(s.utf8)
+        guard !bytes.isEmpty else { return s }
+        var out: [UInt8] = []
+        out.reserveCapacity(bytes.count)
+        out.append(bytes[0])
+        for i in 1..<bytes.count {
+            let c = bytes[i]
+            if c == UInt8(ascii: "a") { continue }
+            if out.last != c { out.append(c) }
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+
+    private static func hasNukta(_ w: String) -> Bool {
+        for sc in w.unicodeScalars {
+            let v = sc.value
+            if v == 0x093C || (v >= 0x0958 && v <= 0x095F) { return true }
+        }
+        return false
+    }
+
+    public static func dkey(_ w0: String) -> String {
+        var w = nfc(w0)
+        if w.scalarContains("्") {
+            w = w.scalarReplacing("क्ष", with: "C").scalarReplacing("ज्ञ", with: "J")
+        }
+        if hasNukta(w) {
+            for (a, b) in nuk {
+                w = w.scalarReplacing(a, with: b)
+            }
+        }
+        let scalars = Array(w.unicodeScalars)
+        var sb = ""
+        sb.reserveCapacity(scalars.count + 2)
+        for i in 0..<scalars.count {
+            let ch = scalars[i]
+            if let mapped = dc[ch] {
+                sb.append(mapped)
+                continue
+            }
+            if let mapped = dv[ch] {
+                sb.append(mapped)
+            } else if ch == "ं" || ch == "ँ" {
+                let isLab = (i + 1 < scalars.count) && lab.contains(scalars[i + 1])
+                sb.append(isLab ? "m" : "n")
+            } else if ch == "ः" {
+                sb.append("h")
+            } else if ch == "C" || ch == "J" {
+                sb.append(Character(ch))
+            }
+        }
+        return finish(sb)
+    }
+
+    public static func rkey(_ r: String) -> String {
+        var s = ""
+        s.reserveCapacity(r.utf8.count)
+        for b in r.lowercased().utf8 where b >= UInt8(ascii: "a") && b <= UInt8(ascii: "z") {
+            s.append(Character(UnicodeScalar(b)))
+        }
+        for (a, b) in rcl {
+            s = s.scalarReplacing(a, with: b)
+        }
+        var mapped: [UInt8] = []
+        mapped.reserveCapacity(s.utf8.count)
+        for b in s.utf8 {
+            mapped.append(rsg[b] ?? b)
+        }
+        return finish(String(decoding: mapped, as: UTF8.self))
+    }
+
+    public static func nokey(_ k: String) -> String {
+        k.scalarReplacing("n", with: "")
+    }
+
+    public static func hdkey(_ w0: String) -> String {
+        let w = nfc(w0)
+        var scalars: [UnicodeScalar] = []
+        scalars.reserveCapacity(w.unicodeScalars.count)
+        var hasHalant = false
+        for ch in w.unicodeScalars {
+            switch ch {
+            case "ी": scalars.append("ि")
+            case "ू": scalars.append("ु")
+            case "ई": scalars.append("इ")
+            case "ऊ": scalars.append("उ")
+            case "ँ": scalars.append("ं")
+            case "श", "ष": scalars.append("स")
+            case "्":
+                hasHalant = true
+                scalars.append(ch)
+            default:
+                scalars.append(ch)
+            }
+        }
+        if !hasHalant {
+            return String(String.UnicodeScalarView(scalars))
+        }
+        var out: [UnicodeScalar] = []
+        out.reserveCapacity(scalars.count)
+        var i = 0
+        while i < scalars.count {
+            let c = scalars[i]
+            if i + 1 < scalars.count && scalars[i + 1] == "्" && (c == "ङ" || c == "ञ" || c == "ण" || c == "न") {
+                out.append("ं")
+                i += 2
+            } else {
+                out.append(c)
+                i += 1
+            }
+        }
+        return String(String.UnicodeScalarView(out))
+    }
+}
+
+/// Word frequency lexicon indexed by phonetic skeletons (port of `TlmLexicon`).
+public final class TlmLexicon {
+    public private(set) var freq: [String: Int] = [:]
+    public private(set) var full: [String: [String]] = [:]
+    public private(set) var nn: [String: [String]] = [:]
+    public private(set) var snap: [String: String] = [:]
+    public let sortedKeys: [String]
+
+    public init(text: String) {
+        var rows: [(String, Int)] = []
+        rows.reserveCapacity(120_000)
+        var freqMap: [String: Int] = [:]
+        freqMap.reserveCapacity(120_000)
+
+        text.enumerateLines { line, _ in
+            guard let tab = line.firstIndex(of: "\t") else { return }
+            let word = String(line[..<tab])
+            let restStart = line.index(after: tab)
+            let countSub: Substring
+            if let tab2 = line[restStart...].firstIndex(of: "\t") {
+                countSub = line[restStart..<tab2]
+            } else {
+                countSub = line[restStart...]
+            }
+            guard let c = Int(countSub) else { return }
+            freqMap[word] = c
+            rows.append((word, c))
+        }
+        self.freq = freqMap
+
+        rows.sort { a, b in
+            if a.1 != b.1 { return a.1 > b.1 }
+            return a.0.utf16LessThan(b.0)
+        }
+
+        for (w, _) in rows {
+            let k = TlmKeys.dkey(w)
+            full[k, default: []].append(w)
+            let nk = TlmKeys.nokey(k)
+            nn[nk, default: []].append(w)
+            let hk = TlmKeys.hdkey(w)
+            if snap[hk] == nil {
+                snap[hk] = w
+            }
+        }
+
+        self.sortedKeys = full.keys.sorted { $0.utf16LessThan($1) }
+    }
+
+    public func completions(key: String, n: Int) -> [String] {
+        let ks = sortedKeys
+        var lo = 0
+        var hi = ks.count
+        while lo < hi {
+            let mid = (lo + hi) >> 1
+            if ks[mid].utf16LessThan(key) {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        var out: [String] = []
+        out.reserveCapacity(n)
+        var scanned = 0
+        while lo < ks.count && ks[lo].scalarStarts(with: key) && scanned < 700 {
+            let k = ks[lo]
+            lo += 1
+            scanned += 1
+            if k == key { continue }
+            guard let words = full[k] else { continue }
+            let limit = min(2, words.count)
+            for i in 0..<limit {
+                let w = words[i]
+                let f = freq[w]!
+                var pos = out.count
+                while pos > 0 && freq[out[pos - 1]]! < f {
+                    pos -= 1
+                }
+                if pos >= n { continue }
+                if out.count == n { out.removeLast() }
+                out.insert(w, at: pos)
+            }
+        }
+        return out
+    }
+}
+
+/// Hybrid scoring parameters matching `Params` in `TlmEngine.kt`.
+public struct TlmParams: Sendable {
+    public var lam: Double = 0.5
+    public var mu: Double = 2.0
+    public var direct: Double = 8.0
+    public var directStep: Double = 3.0
+    public var snapRatio: Double = 0.1
+    public var comp2Pen: Double = 2.5
+    public var compPen: Double = 3.0
+    public var nnPen: Double = 1.0
+    public var nFull: Int = 16
+    public var nNn: Int = 6
+    public var nStem: Int = 4
+    public var k: Int = 5
+    public var snapMin: Int = 30
+    public var beamThr: Double = -1.5
+    public var ctxBeta: Double = 1.0
+    public var ctxMargin: Double = 8.0
+    public var ctxUnk: Double = 2.0
+    public var oov: Double = 0.0
+    public var oovConf: Double = 0.0
+    public var confLp: Double = -0.3
+    public var fmin: Int = 0
+    public var gateK: Double = 0.0
+    public var gateD: Double = 1.0
+    public var gateHm: Double = 1.0
+    public var genMax: Int = 0
+    public var genPen: Double = 0.0
+    public var lmMu: Double = 0.3
+    public var lmSkel: Double = 0.0
+    public var lmMargin: Double = 4.0
+    public var lmLam: Double = 0.85
+    public var shTau: Double = .nan
+    public var shAtt: Double = 0.0
+    public var shBeam: Double = .nan
+    public var shLock: Double = 15.0
+    public var altPen: Double = 1.5
+    public var dfloor: Double = -4.0
+
+    public init() {}
+
+    public static func fromConfig(_ dict: [String: Any]) -> TlmParams {
+        var p = TlmParams()
+        func dbl(_ k: String, _ def: Double) -> Double {
+            if let v = dict[k] as? Double { return v }
+            if let v = dict[k] as? Int { return Double(v) }
+            if let v = dict[k] as? NSNumber { return v.doubleValue }
+            return def
+        }
+        func int(_ k: String, _ def: Int) -> Int {
+            if let v = dict[k] as? Int { return v }
+            if let v = dict[k] as? NSNumber { return v.intValue }
+            return def
+        }
+        p.lam = dbl("lam", p.lam)
+        p.mu = dbl("mu", p.mu)
+        p.direct = dbl("direct", p.direct)
+        p.directStep = dbl("direct_step", p.directStep)
+        p.snapRatio = dbl("snap_ratio", p.snapRatio)
+        p.comp2Pen = dbl("comp2_pen", p.comp2Pen)
+        p.compPen = dbl("comp_pen", p.compPen)
+        p.nnPen = dbl("nn_pen", p.nnPen)
+        p.nFull = int("n_full", p.nFull)
+        p.nNn = int("n_nn", p.nNn)
+        p.nStem = int("n_stem", p.nStem)
+        p.k = int("K", p.k)
+        p.snapMin = int("snap_min", p.snapMin)
+        p.beamThr = dbl("beam_thr", p.beamThr)
+        p.ctxBeta = dbl("ctx_beta", p.ctxBeta)
+        p.ctxMargin = dbl("ctx_margin", p.ctxMargin)
+        p.ctxUnk = dbl("ctx_unk", p.ctxUnk)
+        p.oov = dbl("oov", p.oov)
+        p.oovConf = dbl("oov_conf", p.oovConf)
+        p.confLp = dbl("conf_lp", p.confLp)
+        p.fmin = int("fmin", p.fmin)
+        p.gateK = dbl("gate_k", p.gateK)
+        p.gateD = dbl("gate_d", p.gateD)
+        p.gateHm = dbl("gate_hm", p.gateHm)
+        p.genMax = int("gen_max", p.genMax)
+        p.genPen = dbl("gen_pen", p.genPen)
+        p.lmMu = dbl("lm_mu", p.lmMu)
+        p.lmSkel = dbl("lm_skel", p.lmSkel)
+        p.lmMargin = dbl("lm_margin", p.lmMargin)
+        p.lmLam = dbl("lm_lam", p.lmLam)
+        p.shTau = dbl("sh_tau", p.shTau)
+        p.shAtt = dbl("sh_att", p.shAtt)
+        p.shBeam = dbl("sh_beam", p.shBeam)
+        p.shLock = dbl("sh_lock", p.shLock)
+        p.altPen = dbl("alt_pen", p.altPen)
+        p.dfloor = dbl("dfloor", p.dfloor)
+        return p
+    }
+}
+
+public struct TlmSeg: Equatable, Sendable {
+    public var src: String
+    public var out: String
+    public let word: Bool
+    public var alts: [String]
+    public var low: Bool
+
+    public init(src: String, out: String, word: Bool, alts: [String] = [], low: Bool = false) {
+        self.src = src
+        self.out = out
+        self.word = word
+        self.alts = alts
+        self.low = low
+    }
+}
+
+public struct TlmSuggestion: Equatable, Sendable {
+    public let words: [String]
+    public let joins: [Bool]
+    public let pending: Bool
+
+    public init(words: [String], joins: [Bool], pending: Bool = false) {
+        self.words = words
+        self.joins = joins
+        self.pending = pending
+    }
+}
+
+// MARK: - Compiled Regex Helpers
+
+private func compileRegex(_ pattern: String) -> NSRegularExpression {
+    try! NSRegularExpression(pattern: pattern, options: [])
+}
+
+private func regexMatchesWhole(_ re: NSRegularExpression, _ s: String) -> Bool {
+    let ns = s as NSString
+    let full = NSRange(location: 0, length: ns.length)
+    guard let m = re.firstMatch(in: s, options: [], range: full) else { return false }
+    return m.range.location == 0 && m.range.length == ns.length
+}
+
+private func regexContains(_ re: NSRegularExpression, _ s: String) -> Bool {
+    let ns = s as NSString
+    return re.firstMatch(in: s, options: [], range: NSRange(location: 0, length: ns.length)) != nil
+}
+
+private func regexReplace(_ re: NSRegularExpression, _ s: String, _ template: String) -> String {
+    let ns = s as NSString
+    return re.stringByReplacingMatches(in: s, options: [], range: NSRange(location: 0, length: ns.length), withTemplate: template)
+}
+
+private func regexFindAll(_ re: NSRegularExpression, _ s: String) -> [String] {
+    let ns = s as NSString
+    let matches = re.matches(in: s, options: [], range: NSRange(location: 0, length: ns.length))
+    return matches.map { ns.substring(with: $0.range) }
+}
+
+private let NASAL_RE = compileRegex("an[sjd]")
+private let NASAL_CLUSTER_RE = compileRegex("m[kgcjtdnpbsh]")
+private let LONG_VOWEL_HINTS = ["ii", "ee", "oo", "uu", "ng"]
+private let HRU_RE = compileRegex("हरु(लाई|मा|को|का|की|ले|बाट|सँग|सित|देखि|सम्म|प्रति)?$")
+private let HRU_ENDS = ["hru", "hrule", "hrulai", "hruko", "hruma", "hrubata"]
+private let MYE_RE = compileRegex("^(.*(?:[ािीुू]|[गभआ]))ये(र|को|का|की|कै|न|पछि|मा|छ|थियो|)$")
+private let IRAHE_RE = compileRegex("^(.*िरहे)(छ|छु|छौ|छौं|छौँ)$")
+private let IRAHE_ROMAN = compileRegex("irahe(chh|x)")
+private let SAK_RE = compileRegex("^सक(ेको|ेका|्यो|ियो|ेँ|्यौं|ेछ|्छ|्छु|ेन)")
+private let PAR_TAIL_RE = compileRegex("(्न|ान|उन)$")
+private let PARA_RE = compileRegex("^paraa?$")
+private let NORM_VOWEL_RE = compileRegex("([aeiou])\\1{3,}")
+private let NORM_CONS_RE = compileRegex("([^aeiou])\\1{3,}")
+private let ALT_YE_RE = compileRegex("^ye(?=[a-z]{2})")
+private let ALT_TE_RE = compileRegex("^te(?=[sht])")
+private let ALT_IRAKHE_RE = compileRegex("irakhe")
+private let WORD_RE = compileRegex("^[A-Za-z][A-Za-z0-9_']*$")
+private let NUM_RE = compileRegex("^\\d+(?:[.,]\\d+)*$")
+private let TOKEN_RE = compileRegex(
+    #"[Hh][Tt][Tt][Pp][Ss]?://\S+|[Ww][Ww][Ww]\.\S+|[\p{L}\p{M}\p{N}_.+-]+@[\p{L}\p{M}\p{N}_-]+\.[\p{L}\p{M}\p{N}_.-]+|[#@][\p{L}\p{M}\p{N}_]+|[A-Za-z][A-Za-z0-9_]*(?:'+[A-Za-z0-9_]+)*|\d+(?:[.,]\d+)*|\s+|[\s\S]"#
+)
+private let LEFT_TOKEN_RE = compileRegex(#"\s+|[।?!,;:]|[^\s।?!,;:]+"#)
+
+private func isWhitespaceScalar(_ sc: UnicodeScalar) -> Bool {
+    CharacterSet.whitespacesAndNewlines.contains(sc) || sc == "\u{000B}" || sc == "\u{000C}" || sc == "\u{001C}" || sc == "\u{001D}" || sc == "\u{001E}" || sc == "\u{001F}"
+}
+
+private func isWs(_ s: String) -> Bool {
+    guard !s.isEmpty else { return false }
+    for sc in s.unicodeScalars {
+        if !isWhitespaceScalar(sc) { return false }
+    }
+    return true
+}
+
+private func isDeva(_ c: UnicodeScalar) -> Bool {
+    c.value >= 0x0900 && c.value <= 0x097F
+}
+
+private func isDevl(_ c: UnicodeScalar) -> Bool {
+    (c.value >= 0x0900 && c.value <= 0x0963) || (c.value >= 0x0971 && c.value <= 0x097F)
+}
+
+public func normRoman(_ w: String) -> String {
+    let step1 = regexReplace(NORM_VOWEL_RE, w, "$1$1")
+    return regexReplace(NORM_CONS_RE, step1, "$1")
+}
+
+public func altRoman(_ w: String) -> String {
+    if w.scalarCount < 4 { return w }
+    let s1 = regexReplace(ALT_YE_RE, w, "ya")
+    let s2 = regexReplace(ALT_TE_RE, s1, "tya").scalarReplacing("v", with: "bh")
+    return regexReplace(ALT_IRAKHE_RE, s2, "irahe")
+}
+
+private let FSM_CONS: Set<UnicodeScalar> = Set("कखगघङचछजझञटठडढणतथदधनपफबभमयरलवशषसहळ".unicodeScalars)
+private let FSM_IV: Set<UnicodeScalar> = Set("अआइईउऊऋएऐओऔ".unicodeScalars)
+private let FSM_M: Set<UnicodeScalar> = Set("ािीुूृेैोौॉ".unicodeScalars)
+private let FSM_OK: [UInt8: Set<UInt8>] = [
+    UInt8(ascii: "^"): Set("CV".utf8),
+    UInt8(ascii: "C"): Set("CMHNXZV".utf8),
+    UInt8(ascii: "V"): Set("CNXV".utf8),
+    UInt8(ascii: "M"): Set("CNXV".utf8),
+    UInt8(ascii: "H"): Set("CJ".utf8),
+    UInt8(ascii: "J"): Set("C".utf8),
+    UInt8(ascii: "N"): Set("CV".utf8),
+    UInt8(ascii: "X"): Set("CV".utf8),
+    UInt8(ascii: "Z"): Set("CMHN".utf8),
+    UInt8(ascii: "O"): Set("CVO".utf8),
+]
+
+public func fsmOk(_ w: String) -> Bool {
+    var p = UInt8(ascii: "^")
+    for c in w.unicodeScalars {
+        let k: UInt8
+        if FSM_CONS.contains(c) { k = UInt8(ascii: "C") }
+        else if FSM_IV.contains(c) { k = UInt8(ascii: "V") }
+        else if FSM_M.contains(c) { k = UInt8(ascii: "M") }
+        else if c == "्" { k = UInt8(ascii: "H") }
+        else if c == "\u{200D}" { k = UInt8(ascii: "J") }
+        else if c == "ं" || c == "ँ" { k = UInt8(ascii: "N") }
+        else if c == "ः" { k = UInt8(ascii: "X") }
+        else if c == "़" { k = UInt8(ascii: "Z") }
+        else { k = UInt8(ascii: "O") }
+        guard let allowed = FSM_OK[p], allowed.contains(k) else { return false }
+        p = k
+    }
+    return p != UInt8(ascii: "^")
+}
+
+/// Pure-Swift hybrid Romanized Nepali transliteration engine (1:1 port of `HybridEngine` in `TlmEngine.kt`).
+public final class HybridEngine {
+    private let neural: TlmNeuralProtocol
+    public let lexicon: TlmLexicon
+    private let direct: [String: [String]]
+    private let keep: Set<String>
+    private let suffixes: [(String, String)]
+    private let join: Set<String>
+    private let p: TlmParams
+    private let ctx: TlmCtxScorerProtocol?
+
+    public var definitive: Set<String> = []
+    public var modelFingerprint: UInt64 = 0
+    public var prefixes: TlmPrefixTable?
+
+    private let cache = LRUCache<String, TlmRanked>(capacity: 4000)
+
+    private let whoNext: Set<String> = ["हो", "हुन्", "हुनुहुन्छ", "होइन", "छ", "छन्", "हुन्छ"]
+    private let pronoun: Set<String> = ["तपाईं", "तिमी", "ऊ", "यो", "त्यो", "उनी", "को"]
+    private let subj1p: Set<String> = ["हामी", "हामीले"]
+    private let subj1s: Set<String> = ["म", "मैले"]
+    private let subj2: Set<String> = ["तिमी", "तिमीले"]
+    private let reset: Set<String> = ["ऊ", "उनी", "उसले", "उनले", "यसले", "त्यसले", "तिनीहरू", "उनीहरू", "यो", "त्यो", "तपाईं", "तपाईंले"]
+    private let verbish: [String] = ["छु", "छ", "छौं", "छौँ", "छौ", "छन्", "यो", "एँ", "ए", "ये", "यौ", "यौं", "यौँ", "एको", "थियो", "हुन्छ", "ेर", "दै", "ने", "ला", "ली", "इन्", "इयो", "ेँ", "होस्", "नुस्", "नुभयो", "नुहुन्छ", "काले", "एपछि", "सकेपछि"]
+    private let particles: Set<String> = ["र", "तर", "कि", "अनि", "भने", "जब", "अब", "त", "नि", "पनि", "के", "कसरी", "किन", "भोलि", "आज", "हिजो", "अहिले", "फेरि", "चाहिँ", "बिना", "लागि", "त्यसैले", "किनभने", "किनकि", "जसले", "तैपनि", "अर्थात्", "पछि", "अगाडि", "अघि", "गर्दा", "हुँदा", "भनेर"]
+    private let maNext: Set<String> = ["लाई", "ले", "को", "का", "बाट", "भन्दा", "सँग", "सित", "देखि", "सम्म", "प्रति"]
+    private let khanNext: Set<String> = ["man", "jana", "jane", "gaye", "gayo", "gayau", "gaya", "janxu", "jaanxu", "janchu", "janchhu", "jaanchhu", "jaanchu", "janxa", "janchha", "jaanchha", "gayeko"]
+    private let sangaiNot: [String] = ["मा", "देखि", "बाट", "सम्म", "लाई", "भन्दा", "एर"]
+    private let pratiNot: Set<String> = ["एक", "दुई", "तीन", "चार", "पाँच", "छ", "सात", "आठ", "नौ", "दस", "अन्तिम", "डिजिटल", "नयाँ", "अर्को", "पहिलो", "सक्कल", "छाया"]
+    private let bhandaNot: Set<String> = ["राम्ररी", "भनेर", "गरेर"]
+    private let maJoinNot: [String] = ["ले", "लाई", "बाट", "देखि", "सम्म", "होस्", "नुस्", "पछि"]
+    private let maPunct: Set<String> = ["।", "?", "!", ",", ";", "\"", "'", "“", "‘", "(", ":", "-", "—"]
+    private let poss: Set<String> = ["मेरो", "तिम्रो", "हाम्रो", "उसको", "यसको", "उनको", "तपाईंको", "तिनको", "उहाँको"]
+    private let notSubjNext: Set<String> = ["लाई", "को", "का", "की", "सँग", "बाट", "देखि", "भन्दा", "सित", "प्रति"]
+    private let kiSubj: Set<String> = ["तिमी", "म", "हामी", "ऊ", "उनी", "तपाईं", "उहाँ", "तिमीले", "हामीले", "मैले", "उनीहरू", "तिनीहरू"]
+    private let kiVerb: [String] = ["यो", "छ", "छन्", "हो", "भो", "थियो", "छु", "छौ", "छौं", "छौँ", "एँ", "ला", "हुन्छ", "यौ", "यौं", "यौँ", "छिन्", "ेँ", "ने"]
+    private let par: Set<String> = ["पर्छ", "पर्दैन", "पर्‍यो", "पर्यो", "पर्ने", "पर्नेछ"]
+    private let hon: Set<String> = ["हुन्छ", "भयो", "भएको", "हुनुभयो", "हुनुहोस्", "हुनुहुन्छ", "भएन", "हुनेछ", "हुँदैन", "हुनुहुन्न", "पर्छ", "पर्दैन", "पर्‍यो", "पर्ने", "पर्नेछ"]
+    private let punct: Set<String> = ["।", "?", "!", ",", ";"]
+    private let lockWords: Set<String> = ["ma", "k", "baba", "paani", "sir"]
+    private let ctxPunct: Set<String> = [",", ";", ":", "।", "?", "!"]
+
+    private let PANI_PREV: Set<String> = ["यहाँ", "त्यहाँ", "कहाँ", "धारामा", "तातो", "चिसो", "सफा", "फोहोर"]
+    private let PANI_NEXT: Set<String> = ["छ", "छैन", "थियो", "थिएन", "पर्यो", "पर्‍यो", "पर्छ"]
+    private let PANI_PREV2: Set<String> = ["आज", "भोलि", "हिजो", "अहिले", "त", "धेरै", "बिहानै"]
+    private let PANI_NEXT2: Set<String> = ["परेन", "पर्दैन", "परिरहेको", "पर्दै"]
+
+    public init(
+        neural: TlmNeuralProtocol,
+        lexicon: TlmLexicon,
+        direct: [String: [String]],
+        keep: Set<String>,
+        suffixes: [(String, String)],
+        join: Set<String>,
+        params: TlmParams = TlmParams(),
+        ctx: TlmCtxScorerProtocol? = nil
+    ) {
+        self.neural = neural
+        self.lexicon = lexicon
+        self.direct = direct
+        self.keep = keep
+        self.suffixes = suffixes
+        self.join = join
+        self.p = params
+        self.ctx = ctx
+    }
+
+    // MARK: - Layer 1
+
+    private func asciiLower(_ s: String) -> String {
+        var out = ""
+        out.reserveCapacity(s.utf8.count)
+        for b in s.lowercased().utf8 where b >= UInt8(ascii: "a") && b <= UInt8(ascii: "z") {
+            out.append(Character(UnicodeScalar(b)))
+        }
+        return out
+    }
+
+    private func lexCands(_ roman: String) -> OrderedMap<String, (String, Int)> {
+        var out = OrderedMap<String, (String, Int)>()
+        let k = TlmKeys.rkey(roman)
+        if let list = lexicon.full[k] {
+            for w in list.prefix(p.nFull) {
+                out[w] = ("lex", lexicon.freq[w]!)
+            }
+        }
+        if let list = lexicon.nn[TlmKeys.nokey(k)] {
+            for w in list.prefix(p.nNn) where !out.contains(w) {
+                out[w] = ("lex_nn", lexicon.freq[w]!)
+            }
+        }
+        let rl = asciiLower(roman)
+        for (sr, sd) in suffixes {
+            if rl.scalarEnds(with: sr) && rl.scalarCount - sr.scalarCount >= 2 {
+                let stemR = rl.dropLastScalars(sr.scalarCount)
+                let sk = TlmKeys.rkey(stemR)
+                if sk.isEmpty { continue }
+                var stems: [String] = Array((lexicon.full[sk] ?? []).prefix(p.nStem))
+                for w in (lexicon.nn[TlmKeys.nokey(sk)] ?? []).prefix(2) where !stems.contains(w) {
+                    stems.append(w)
+                }
+                for w in (direct[stemR] ?? []) where !stems.contains(w) {
+                    stems.append(w)
+                }
+                for st in stems {
+                    if join.contains(st) { continue }
+                    let w = st + sd
+                    let sf = lexicon.freq[st] ?? 500
+                    if !out.contains(w) {
+                        let eff = lexicon.freq[w].map { max($0, sf) } ?? sf
+                        out[w] = ("comp", eff)
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    private func comp2Cands(_ roman: String) -> OrderedMap<String, (String, Int)> {
+        let rl = asciiLower(roman)
+        var out = OrderedMap<String, (String, Int)>()
+        let len = rl.scalarCount
+        if len < 9 { return out }
+        for i in 3..<(len - 2) {
+            let left = rl.scalarSubstring(0, i)
+            let right = rl.scalarSubstring(from: i)
+            let xs = (lexicon.full[TlmKeys.rkey(left)] ?? []).prefix(2)
+            let ys = (lexicon.full[TlmKeys.rkey(right)] ?? []).prefix(2)
+            for x in xs where x.scalarCount >= 2 {
+                for y in ys where y.scalarCount >= 2 {
+                    let xy = x + y
+                    if !out.contains(xy) {
+                        out[xy] = ("comp2", min(lexicon.freq[x]!, lexicon.freq[y]!))
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    private func canon(_ n0: String, _ kind: String, _ w: String = "", _ lp: Double = -99.0) -> String {
+        if kind == "direct" { return n0 }
+        if n0 == "गरो" { return "गाह्रो" }
+        let ns0 = n0 as NSString
+        if let mr = IRAHE_RE.firstMatch(in: n0, options: [], range: NSRange(location: 0, length: ns0.length)),
+           regexContains(IRAHE_ROMAN, w) {
+            return ns0.substring(with: mr.range(at: 1)) + "को " + ns0.substring(with: mr.range(at: 2))
+        }
+        let wl = w.lowercased()
+        if wl == "sorry" && n0 == "सोरी" { return "सरी" }
+        var n = n0.scalarEnds(with: "उन्छु") ? n0.dropLastScalars(4) + "उँछु" : n0
+        if n.scalarStarts(with: "तपाईँ") { return "तपाईं" + n.scalarSubstring(from: 5) }
+        if n.scalarStarts(with: "तपाई") && !n.scalarStarts(with: "तपाईं") && !n.scalarStarts(with: "तपाईँ") {
+            return "तपाईं" + n.scalarSubstring(from: 4)
+        }
+        let nsn = n as NSString
+        if let mye = MYE_RE.firstMatch(in: n, options: [], range: NSRange(location: 0, length: nsn.length)) {
+            let alt = nsn.substring(with: mye.range(at: 1)) + "ए" + nsn.substring(with: mye.range(at: 2))
+            if (lexicon.freq[alt] ?? 0) >= (lexicon.freq[n] ?? 0) {
+                n = alt
+            }
+        }
+        if n.scalarEnds(with: "द्") {
+            let trimmed = n.dropLastScalars(1)
+            let tf = lexicon.freq[trimmed] ?? 0
+            if tf >= 2 * (lexicon.freq[n] ?? 0) && tf >= 200 {
+                n = trimmed
+            }
+        }
+        if HRU_ENDS.contains(where: { wl.scalarEnds(with: $0) }) && n.scalarCount >= 5 && n.scalarContains("हरु") {
+            n = regexReplace(HRU_RE, n, "हरू$1")
+        }
+        if (LONG_VOWEL_HINTS.contains(where: { wl.scalarContains($0) }) || regexContains(NASAL_CLUSTER_RE, wl)) && lp > -1.8 {
+            return n
+        }
+        if wl.scalarContains("sh") && (n.scalarContains("श") || n.scalarContains("ष")) && lp > -1.2 {
+            return n
+        }
+        if let alt = lexicon.snap[TlmKeys.hdkey(n)], alt != n,
+           let af = lexicon.freq[alt], af >= p.snapMin,
+           Double(lexicon.freq[n] ?? 0) < p.snapRatio * Double(af) {
+            return alt
+        }
+        return n
+    }
+
+    private func b(_ f: Int) -> Double {
+        if f >= p.fmin {
+            return p.lam * log1p(Double(f)) + p.mu - (f <= p.genMax ? p.genPen : 0.0)
+        }
+        return p.oov
+    }
+
+    private func gate(_ n: String, _ kind: String, _ lp: Double, _ mx: Double, _ bk: String?, _ rkW: String?, _ hasStrongLex: Bool) -> Double {
+        var g = 0.0
+        if p.gateK != 0.0 && (kind == "lex" || kind == "lex_nn" || kind == "comp" || kind == "comp2") {
+            g = p.gateK * max(0.0, (mx - lp) - p.gateD)
+            if let bk = bk, TlmKeys.hdkey(n) == bk { g *= p.gateHm }
+        }
+        if kind == "beam", let rkW = rkW, lexicon.freq[n] != nil,
+           !(hasStrongLex && TlmKeys.dkey(n) != rkW), TlmKeys.dkey(n) != rkW {
+            g += 1.2 * max(0.0, (mx - lp) - 2.4)
+        }
+        return g
+    }
+
+    private func shield(_ n: String, _ kind: String, _ f: Int, _ pr: Double, _ lp: Double, _ mx: Double, _ sent: Bool) -> Double {
+        if !sent || p.shTau.isNaN || kind == "direct" || pr <= 0.0 || (mx - lp) <= p.shTau { return pr }
+        let inLex = lexicon.freq[n] != nil
+        let lock = p.shLock.isNaN ? 15.0 : p.shLock
+        if (!inLex && (kind == "comp" || kind == "comp2")) ||
+            (f < 15 && (mx - lp) > max(p.shTau, 2.2) && !(inLex && Double(lexicon.freq[n] ?? 0) >= lock)) {
+            return pr * p.shAtt
+        }
+        return pr
+    }
+
+    private func prior(_ w: String, _ kind: String, _ f: Int, _ lp: Double, _ rkW: String?, _ hasStrongLex: Bool) -> Double {
+        switch kind {
+        case "beam":
+            if let wf = lexicon.freq[w], !(hasStrongLex && rkW != nil && TlmKeys.dkey(w) != rkW!) {
+                return b(wf)
+            }
+            return p.oov + (lp >= p.confLp ? p.oovConf : 0.0)
+        case "direct":
+            return p.direct - p.directStep * Double(f) + (lp < p.dfloor ? p.dfloor - lp : 0.0)
+        case "comp2":
+            return b(f) - p.comp2Pen
+        case "lex":
+            return b(f)
+        case "lex_nn":
+            return b(f) - p.nnPen
+        case "comp":
+            return lexicon.freq[w].map { b($0) } ?? (b(f) - p.compPen)
+        default:
+            return 0.0
+        }
+    }
+
+    private final class PoolEntry {
+        var kind: String
+        var f: Int
+        var lp: Double?
+        init(kind: String, f: Int, lp: Double?) {
+            self.kind = kind
+            self.f = f
+            self.lp = lp
+        }
+    }
+
+    private func cacheKey(lang: String, sent: Bool, w: String) -> String {
+        "\(lang)|\(sent ? 1 : 0)|\(w)"
+    }
+
+    public func rankWord(_ roman: String, topn: Int = 5, lang: String = "ne", sent: Bool = false, deep: Bool = true) throws -> TlmRanked {
+        let w = normRoman(roman.lowercased())
+        let ck = cacheKey(lang: lang, sent: sent, w: w) + "|s"
+        if let hit = cache.get(ck) {
+            return Array(hit.prefix(topn))
+        }
+        let precomputed: TlmRanked? = (lang == "ne") ? prefixes?.lookup(key: w, sent: sent) : nil
+        let res: TlmRanked
+        if let pre = precomputed {
+            res = pre
+        } else {
+            res = try rank(w: w, lang: lang, sent: sent, nn: neural)
+        }
+        cache.set(ck, value: res)
+        return Array(res.prefix(topn))
+    }
+
+    private func rank(w: String, lang: String, sent: Bool, nn: TlmNeuralProtocol) throws -> TlmRanked {
+        let e = try nn.encode(word: w, lang: lang)
+        var pool = OrderedMap<String, PoolEntry>()
+        if lang == "ne" {
+            for (n, kf) in lexCands(w) {
+                pool[n] = PoolEntry(kind: kf.0, f: kf.1, lp: nil)
+            }
+            if let dirs = direct[w] {
+                for (pos, n) in dirs.enumerated() {
+                    if let x = pool[n] {
+                        x.kind = "direct"
+                        x.f = pos
+                    } else {
+                        pool[n] = PoolEntry(kind: "direct", f: pos, lp: nil)
+                    }
+                }
+            }
+            let names = pool.keys
+            if !names.isEmpty {
+                let scores = try nn.score(enc: e, cands: names)
+                for (i, s) in scores.enumerated() {
+                    pool[names[i]]!.lp = Double(s)
+                }
+            }
+        }
+
+        var alt: String? = nil
+        var ea: Any? = nil
+        if lang == "ne" {
+            let a = altRoman(w)
+            if a != w {
+                alt = a
+                ea = try nn.encode(word: a, lang: lang)
+            }
+        }
+        if let alt = alt, let ea = ea {
+            for (n, kf) in lexCands(alt) where !pool.contains(n) {
+                pool[n] = PoolEntry(kind: kf.0, f: kf.1, lp: nil)
+            }
+            let nul = pool.keys.filter { pool[$0]!.lp == nil }
+            if !nul.isEmpty {
+                let scores = try nn.score(enc: e, cands: nul)
+                for (i, s) in scores.enumerated() {
+                    pool[nul[i]]!.lp = Double(s)
+                }
+            }
+            let all = pool.keys
+            let scores = try nn.score(enc: ea, cands: all)
+            for (i, s) in scores.enumerated() {
+                let v = pool[all[i]]!
+                v.lp = max(v.lp ?? -1e9, Double(s) - p.altPen)
+            }
+        }
+
+        var mx = -1e9
+        for v in pool.values {
+            mx = max(mx, v.lp ?? -1e9)
+        }
+        let thr = (sent && !p.shBeam.isNaN) ? max(p.beamThr, p.shBeam) : p.beamThr
+        let forceBeam = lang != "ne" || pool.isEmpty
+        let needsBeam = forceBeam || mx < thr
+        if needsBeam {
+            if lang == "ne" {
+                var c2Names: [String] = []
+                for (n, kf) in comp2Cands(w) where !pool.contains(n) {
+                    pool[n] = PoolEntry(kind: kf.0, f: kf.1, lp: nil)
+                    c2Names.append(n)
+                }
+                if !c2Names.isEmpty {
+                    let scores = try nn.score(enc: e, cands: c2Names)
+                    for (i, s) in scores.enumerated() {
+                        pool[c2Names[i]]!.lp = Double(s)
+                    }
+                }
+            }
+            var addW: [String] = []
+            for (n, lp) in try nn.beam(enc: e, k: p.k) {
+                if let x = pool[n] {
+                    x.lp = (alt != nil) ? max(x.lp ?? -1e9, Double(lp)) : Double(lp)
+                } else if fsmOk(n) {
+                    pool[n] = PoolEntry(kind: "beam", f: 0, lp: Double(lp))
+                    addW.append(n)
+                }
+            }
+            if let ea = ea {
+                var addA: [String] = []
+                for (n, lp) in try nn.beam(enc: ea, k: p.k) {
+                    if let x = pool[n] {
+                        x.lp = max(x.lp ?? -1e9, Double(lp) - p.altPen)
+                    } else if fsmOk(n) {
+                        pool[n] = PoolEntry(kind: "beam", f: 0, lp: Double(lp) - p.altPen)
+                        addA.append(n)
+                    }
+                }
+                if !addA.isEmpty {
+                    let scores = try nn.score(enc: e, cands: addA)
+                    for (i, s) in scores.enumerated() {
+                        let v = pool[addA[i]]!
+                        v.lp = max(v.lp ?? -1e9, Double(s))
+                    }
+                }
+                if !addW.isEmpty {
+                    let scores = try nn.score(enc: ea, cands: addW)
+                    for (i, s) in scores.enumerated() {
+                        let v = pool[addW[i]]!
+                        v.lp = max(v.lp ?? -1e9, Double(s) - p.altPen)
+                    }
+                }
+            }
+        }
+
+        if lang == "ne" {
+            let otherThr = (!sent && !p.shBeam.isNaN) ? max(p.beamThr, p.shBeam) : p.beamThr
+            if needsBeam == (forceBeam || mx < otherThr) {
+                cache.set(cacheKey(lang: lang, sent: !sent, w: w) + "|s", value: rankPool(w: w, lang: lang, sent: !sent, pool: pool))
+            }
+        }
+        return rankPool(w: w, lang: lang, sent: sent, pool: pool)
+    }
+
+    private func rankPool(w: String, lang: String, sent: Bool, pool: OrderedMap<String, PoolEntry>) -> TlmRanked {
+        var best = OrderedMap<String, (Double, String)>()
+        var gmx = -1e9
+        var gbn: String? = nil
+        var hasStrongLex = false
+        var hasShortNasal = false
+        var isChhu = false
+        for (n, x) in pool {
+            let l = x.lp ?? -1e9
+            if l > gmx {
+                gmx = l
+                gbn = n
+            }
+            if lang == "ne" && x.kind == "lex" && x.f >= 500 && l >= -1.8 { hasStrongLex = true }
+            if lang == "ne" && x.kind == "lex" && x.f >= 50 && !n.scalarContains("ाँ") &&
+                (n.scalarContains("ं") || n.scalarContains("ण्ड") || n.scalarContains("न्द")) {
+                hasShortNasal = true
+            }
+            if lang == "ne" && (n.scalarEnds(with: "छु") || n.scalarEnds(with: "उन्छु")) { isChhu = true }
+        }
+        hasShortNasal = hasShortNasal && !w.scalarContains("aa") && regexContains(NASAL_RE, w)
+        isChhu = isChhu && (w.scalarEnds(with: "chhu") || w.scalarEnds(with: "xu"))
+        let gbk = gbn.map { TlmKeys.hdkey($0) }
+        let rkW = lang == "ne" ? TlmKeys.rkey(w) : nil
+        gmx = max(gmx, -25.0)
+
+        for (n, x) in pool {
+            let l = x.lp ?? -1e9
+            let m = lang == "ne" ? canon(n, x.kind, w, l) : n
+            let fEff = (lang == "ne" && w == "pani" && n == "पानी" && x.kind == "direct" && x.f == 0) ? 1 : x.f
+            let pr = prior(n, x.kind, fEff, l, rkW, hasStrongLex)
+            var sc = l + (lang == "ne" ? shield(n, x.kind, fEff, pr, l, gmx, sent) : pr) - (lang == "ne" ? gate(n, x.kind, l, gmx, gbk, rkW, hasStrongLex) : 0.0)
+            if lang == "ne" {
+                if hasShortNasal && n.scalarContains("ाँ") { sc -= 1.2 }
+                if isChhu {
+                    if m.scalarEnds(with: "छु") { sc += 3.0 }
+                    else if m.scalarEnds(with: "ला") { sc -= 8.0 }
+                }
+                if x.kind != "direct", let gbn = gbn, n != gbn,
+                   w.scalarContains("b") && !w.scalarContains("v") && !w.scalarContains("w"),
+                   gbn.dropFirstScalars(1).scalarContains("ब") && !gbn.dropFirstScalars(1).scalarContains("व"),
+                   n.dropFirstScalars(1).scalarContains("व") && !n.dropFirstScalars(1).scalarContains("ब"),
+                   gmx > -0.65 && (gmx - l) > 1.2 && x.f < 100 {
+                    sc -= 2.0 * (gmx - l)
+                }
+            }
+            if let cur = best[m] {
+                if sc > cur.0 { best[m] = (sc, x.kind) }
+            } else {
+                best[m] = (sc, x.kind)
+            }
+        }
+        let entries = best.map { TlmRankedEntry(word: $0.0, score: $0.1.0, kind: $0.1.1) }
+        let sorted = entries.sorted { $0.score > $1.score }
+        return Array(sorted.prefix(12))
+    }
+
+    public func candidates(_ word: String, n: Int = 5, lang: String = "ne") throws -> [String] {
+        try rankWord(word, topn: n, lang: lang).map { $0.word }
+    }
+
+    private func trimTrailingApostrophes(_ s: String) -> String {
+        var end = s.unicodeScalars.endIndex
+        let start = s.unicodeScalars.startIndex
+        while end > start {
+            let prev = s.unicodeScalars.index(before: end)
+            if s.unicodeScalars[prev] == "'" {
+                end = prev
+            } else {
+                break
+            }
+        }
+        return String(s.unicodeScalars[start..<end])
+    }
+
+    private func isWord(_ t: String) -> Bool {
+        if !regexMatchesWhole(WORD_RE, t) { return false }
+        for sc in t.unicodeScalars where sc.value >= 0x30 && sc.value <= 0x39 { return false }
+        if keep.contains(trimTrailingApostrophes(t.lowercased())) { return false }
+        if t.scalarCount >= 2 && t == t.uppercased() { return false }
+        return true
+    }
+
+    // MARK: - Layer 3
+
+    public func analyze(_ text: String, byakaran: Bool = true, lang: String = "ne") throws -> [TlmSeg] {
+        let toks = regexFindAll(TOKEN_RE, text)
+        var segs: [TlmSeg] = []
+        var ranked: [Int: TlmRanked] = [:]
+        let sent = toks.filter { isWord($0) }.count >= 2
+        let devaDigits: [Character] = ["०", "१", "२", "३", "४", "५", "६", "७", "८", "९"]
+
+        for (i, t) in toks.enumerated() {
+            if isWord(t) {
+                let r = try rankWord(t, topn: 5, lang: lang, sent: sent, deep: true)
+                ranked[segs.count] = r
+                let o = r.first?.word ?? t
+                let alts = [o] + r.map { $0.word }.filter { $0 != o }
+                segs.append(TlmSeg(src: t, out: o, word: true, alts: alts, low: lexicon.freq[o] == nil))
+            } else if regexMatchesWhole(NUM_RE, t) && lang == "ne" {
+                var out = ""
+                for sc in t.unicodeScalars {
+                    if sc.value >= 0x30 && sc.value <= 0x39 {
+                        out.append(devaDigits[Int(sc.value - 0x30)])
+                    } else {
+                        out.append(Character(sc))
+                    }
+                }
+                segs.append(TlmSeg(src: t, out: out, word: false))
+            } else if t == "." {
+                let nxt = (i + 1 < toks.count) ? toks[i + 1] : ""
+                let prev = prevOf(segs, segs.count)
+                let isDanda = (nxt.isEmpty || isWs(nxt)) && !prev.isEmpty && (prev.lastScalar.map(isDeva) ?? false)
+                segs.append(TlmSeg(src: t, out: isDanda ? "।" : t, word: false))
+            } else {
+                segs.append(TlmSeg(src: t, out: t, word: false))
+            }
+        }
+        if !byakaran || lang != "ne" { return segs }
+        if ctx != nil && !ranked.isEmpty {
+            ctxPass(&segs, ranked: ranked)
+        }
+        agree(&segs)
+        return joinSegs(segs).res
+    }
+
+    private struct Joined {
+        var res: [TlmSeg]
+        var whereMap: [Int: Int]
+        var head: [Int: Int]
+    }
+
+    private func joinSegs(_ segs: [TlmSeg]) -> Joined {
+        var res: [TlmSeg] = []
+        var whereMap: [Int: Int] = [:]
+        var head: [Int: Int] = [:]
+
+        for (i, g) in segs.enumerated() {
+            let n = res.count
+            if g.word && hon.contains(g.out) && n >= 2 && res[n - 1].out == " " && !join.contains(res[n - 2].out) &&
+                (res[n - 2].out.scalarEnds(with: "नु") || (par.contains(g.out) && regexContains(PAR_TAIL_RE, res[n - 2].out))) {
+                res.removeLast()
+                var pv = res.removeLast()
+                if !pv.out.scalarEnds(with: "नु") { pv.out += "ु" }
+                pv.out += g.out
+                pv.src += " " + g.src
+                pv.alts = [pv.out]
+                res.append(pv)
+                whereMap[i] = res.count - 1
+            } else if g.word && regexContains(SAK_RE, g.out) && n >= 2 && res[n - 1].out == " " &&
+                (res[n - 2].out.scalarEnds(with: "ि") || res[n - 2].out.scalarEnds(with: "ी")) &&
+                res[n - 2].out.scalarCount >= 4 && !particles.contains(res[n - 2].out) {
+                res.removeLast()
+                var pv = res.removeLast()
+                let base = pv.out.scalarEnds(with: "ी") ? pv.out.dropLastScalars(1) + "ि" : pv.out
+                pv.out = base + g.out
+                pv.src += " " + g.src
+                pv.alts = [pv.out]
+                res.append(pv)
+                whereMap[i] = res.count - 1
+            } else if g.word && join.contains(g.out) && n >= 2 && res[n - 1].out == " " &&
+                (res[n - 2].out.lastScalar.map(isDevl) ?? false) && !join.contains(res[n - 2].out) {
+                var nxt = ""
+                if i + 1 < segs.count {
+                    for j in (i + 1)..<segs.count where !isWs(segs[j].out) {
+                        nxt = segs[j].out
+                        break
+                    }
+                }
+                let prevOut = res[n - 2].out
+                let blocked =
+                    (g.out == "को" && pronoun.contains(prevOut) && whoNext.contains(nxt)) ||
+                    (g.out == "सँग" && (prevOut == "राम्रो" || prevOut == "नराम्रो")) ||
+                    (g.out == "सँगै" && (sangaiNot.contains(where: { prevOut.scalarEnds(with: $0) }) || particles.contains(prevOut))) ||
+                    (g.out == "तिर" && poss.contains(prevOut)) ||
+                    (g.out == "प्रति" && (pratiNot.contains(prevOut) || prevOut.scalarEnds(with: "एको") || prevOut.scalarEnds(with: "एका") || prevOut.scalarEnds(with: "एकी") || particles.contains(prevOut))) ||
+                    (g.out == "भन्दा" && (particles.contains(prevOut) || bhandaNot.contains(prevOut) || prevOut.scalarEnds(with: "एर"))) ||
+                    (g.out == "मा" && (particles.contains(prevOut) || maJoinNot.contains(where: { prevOut.scalarEnds(with: $0) })))
+                if blocked {
+                    res.append(g)
+                    whereMap[i] = res.count - 1
+                    head[res.count - 1] = i
+                } else {
+                    res.removeLast()
+                    var pv = res.removeLast()
+                    let s = g.out
+                    pv.out += s
+                    pv.src += " " + g.src
+                    pv.alts = [pv.out] + pv.alts.dropFirst().map { $0 + s }
+                    res.append(pv)
+                    whereMap[i] = res.count - 1
+                }
+            } else {
+                res.append(g)
+                whereMap[i] = res.count - 1
+                head[res.count - 1] = i
+            }
+        }
+        return Joined(res: res, whereMap: whereMap, head: head)
+    }
+
+    private func ctxSeq(_ res: [TlmSeg], _ V: [String: Int]) -> ([Int], [Int], [Int: Int]) {
+        var ids: [Int] = []
+        var sid: [Int] = []
+        var pos: [Int: Int] = [:]
+        var s = 0
+        var fresh = true
+        for (k, g) in res.enumerated() {
+            let p = g.out
+            if isWs(p) {
+                if p.scalarContains("\n") && !fresh {
+                    s += 1
+                    fresh = true
+                }
+                continue
+            }
+            guard let first = p.firstScalar else { continue }
+            let t: Int
+            if ctxPunct.contains(p) {
+                t = V[p]!
+            } else if (first.value >= 0x30 && first.value <= 0x39) || (first.value >= 0x0966 && first.value <= 0x096F) {
+                t = V["<num>"]!
+            } else if (first.value >= 0x41 && first.value <= 0x5A) || (first.value >= 0x61 && first.value <= 0x7A) {
+                t = V["<lat>"]!
+            } else if isDevl(first) {
+                t = V[p] ?? 1
+            } else {
+                continue
+            }
+            if fresh {
+                ids.append(V["<bos>"]!)
+                sid.append(s)
+                fresh = false
+            }
+            pos[k] = ids.count
+            ids.append(t)
+            sid.append(s)
+            if p == "।" || p == "?" || p == "!" {
+                s += 1
+                fresh = true
+            }
+        }
+        return (ids, sid, pos)
+    }
+
+    private func ctxPass(_ segs: inout [TlmSeg], ranked: [Int: TlmRanked]) {
+        guard let cx = ctx else { return }
+        let V = cx.vocab
+        var cClone: [TlmSeg]? = nil
+        var cJn: Joined? = nil
+        var cSeq: ([Int], [Int], [Int: Int])? = nil
+
+        for i in ranked.keys.sorted() {
+            let cands = ranked[i]!
+            let tlo = segs[i].src.lowercased()
+            if cands.count < 2 || lockWords.contains(tlo) { continue }
+            if let dlo = direct[tlo], definitive.contains(tlo), cands[0].word == dlo[0] { continue }
+            let top = cands[0].score
+            let cs: TlmRanked
+            if join.contains(cands[0].word) {
+                let all = Array(cands.filter { top - $0.score <= p.ctxMargin }.prefix(5))
+                if !all.contains(where: { !join.contains($0.word) }) { continue }
+                cs = all
+            } else {
+                cs = Array(cands.filter { top - $0.score <= p.ctxMargin && !join.contains($0.word) }.prefix(5))
+            }
+            if cs.count < 2 { continue }
+            if cClone == nil {
+                var cl = segs
+                agree(&cl)
+                let j = joinSegs(cl)
+                cClone = cl
+                cJn = j
+                cSeq = ctxSeq(j.res, V)
+            }
+            var jn = cJn!
+            var seq = cSeq!
+            var own = cClone![i].out
+            if join.contains(own) {
+                var tmp = cClone!
+                if let nonJoin = cs.first(where: { !join.contains($0.word) }) {
+                    tmp[i].out = nonJoin.word
+                }
+                jn = joinSegs(tmp)
+                seq = ctxSeq(jn.res, V)
+                own = tmp[i].out
+            }
+            guard let k = jn.whereMap[i], jn.head[k] == i else { continue }
+            let ro = jn.res[k].out
+            let suffix = ro.scalarStarts(with: own) ? ro.scalarSubstring(from: own.scalarCount) : ""
+            let (ids, sid, pos) = seq
+            guard let pp = pos[k] else { continue }
+            var win = [Int](repeating: 0, count: 11)
+            for idx in 0..<11 {
+                let o = idx - 5
+                if o == 0 {
+                    win[idx] = 2
+                } else {
+                    let q = pp + o
+                    if q >= 0 && q < ids.count && sid[q] == sid[pp] {
+                        win[idx] = ids[q]
+                    }
+                }
+            }
+            let cid = cs.map { V[$0.word + suffix] ?? 1 }
+            let known = cid.indices.filter { cid[$0] != 1 }
+            if known.isEmpty { continue }
+            let lg = cx.score(win: win, cand: cid)
+            let mx = known.map { Double(lg[$0]) }.max()!
+            var sumExp = 0.0
+            for idx in known { sumExp += exp(Double(lg[idx]) - mx) }
+            let z = mx + log(sumExp)
+            var lp = [Double](repeating: .nan, count: cs.count)
+            for idx in 0..<cs.count where cid[idx] != 1 {
+                lp[idx] = Double(lg[idx]) - z
+            }
+            let floorVal = lp.filter { !$0.isNaN }.max()! - p.ctxUnk
+            var bestIdx = 0
+            var bestScore = cs[0].score + p.ctxBeta * (lp[0].isNaN ? floorVal : lp[0])
+            for j in 1..<cs.count {
+                let sc = cs[j].score + p.ctxBeta * (lp[j].isNaN ? floorVal : lp[j])
+                if sc > bestScore {
+                    bestScore = sc
+                    bestIdx = j
+                }
+            }
+            if cs[bestIdx].word != segs[i].out {
+                let newOut = cs[bestIdx].word
+                segs[i].out = newOut
+                segs[i].alts = [newOut] + cands.map { $0.word }.filter { $0 != newOut }
+                segs[i].low = lexicon.freq[newOut] == nil
+                cClone = nil
+                cJn = nil
+                cSeq = nil
+            }
+        }
+    }
+
+    private func prevOf(_ segs: [TlmSeg], _ i: Int) -> String {
+        var j = i - 1
+        while j >= 0 {
+            let o = segs[j].out
+            if o.scalarContains("\n") { return "" }
+            if !isWs(o) { return o }
+            j -= 1
+        }
+        return ""
+    }
+
+    private func nextOut(_ segs: [TlmSeg], _ i: Int) -> String {
+        if i + 1 < segs.count {
+            for j in (i + 1)..<segs.count where !isWs(segs[j].out) {
+                return segs[j].out
+            }
+        }
+        return ""
+    }
+
+    private func nextSrc(_ segs: [TlmSeg], _ i: Int) -> String {
+        if i + 1 < segs.count {
+            for j in (i + 1)..<segs.count {
+                if isWs(segs[j].out) { continue }
+                return segs[j].word ? segs[j].src.lowercased() : ""
+            }
+        }
+        return ""
+    }
+
+    private func nextMa(_ segs: [TlmSeg], _ i: Int) -> Bool {
+        if i + 1 < segs.count {
+            for j in (i + 1)..<segs.count {
+                if isWs(segs[j].out) { continue }
+                return segs[j].word && segs[j].src.lowercased() == "ma"
+            }
+        }
+        return false
+    }
+
+    private func agree(_ segs: inout [TlmSeg]) {
+        let F = lexicon.freq
+        var subj: String? = nil
+        var teach = false
+        var lastSubj = -9
+
+        for i in 0..<segs.count {
+            var t = segs[i].out
+            func put(_ v: String) {
+                segs[i].out = v
+                if v != t {
+                    segs[i].alts = [v] + segs[i].alts.filter { $0 != v }
+                }
+                t = v
+            }
+            let srcL = segs[i].word ? segs[i].src.lowercased() : ""
+            if segs[i].word && srcL == "ma" && (t == "म" || t == "मा") {
+                let prev = prevOf(segs, i)
+                let nx = nextOut(segs, i)
+                let useMaPronoun = !(prev.scalarEnds(with: "एको") && (nx == "धन्यवाद" || nx == "आभारी")) &&
+                    (maNext.contains(nx) || nx == "र" || prev.isEmpty || maPunct.contains(prev) || particles.contains(prev) || join.contains(prev) || verbish.contains(where: { prev.scalarEnds(with: $0) }))
+                put(useMaPronoun ? "म" : "मा")
+            }
+            if segs[i].word && regexMatchesWhole(PARA_RE, normRoman(srcL)) && (t == "पर" || t == "परा" || t == "पार" || t == "पारा") {
+                var ns: TlmSeg? = nil
+                if i + 1 < segs.count {
+                    for j in (i + 1)..<segs.count where !isWs(segs[j].out) {
+                        ns = segs[j]
+                        break
+                    }
+                }
+                if let ns = ns, ns.word && ns.src.lowercased() == "ma" { put("पारा") }
+            }
+            if segs[i].word && srcL == "khana" && (t == "खाना" || t == "खान") && khanNext.contains(nextSrc(segs, i)) {
+                put("खान")
+            }
+            if segs[i].word && srcL == "baba" && t == "बाबा" && prevOf(segs, i) == "र" {
+                put("बुबा")
+            }
+            if segs[i].word && srcL == "pani" && (t == "पनि" || t == "पानी") {
+                let prev = prevOf(segs, i)
+                let nxt = nextOut(segs, i)
+                if (PANI_PREV.contains(prev) && PANI_NEXT.contains(nxt)) || (PANI_PREV2.contains(prev) && PANI_NEXT2.contains(nxt)) {
+                    put("पानी")
+                }
+            }
+            if !segs[i].word {
+                if punct.contains(t) || t.scalarContains("\n") {
+                    subj = nil
+                    teach = false
+                }
+                continue
+            }
+            if t.scalarStarts(with: "शिक्षक") || t.scalarStarts(with: "गुरु") || t.scalarStarts(with: "मास्टर") { teach = true }
+            if teach && t.scalarStarts(with: "पठाउ") { put("पढाउ" + t.scalarSubstring(from: 4)) }
+            if t == "र" && subj == "1s" && lastSubj == i - 2 {
+                subj = "1p"
+                continue
+            }
+            if subj1p.contains(t) { subj = "1p"; lastSubj = i; continue }
+            if subj1s.contains(t) { subj = "1s"; lastSubj = i; continue }
+            if subj2.contains(t) { subj = "2"; lastSubj = i; continue }
+            if reset.contains(t) {
+                if !notSubjNext.contains(nextOut(segs, i)) { subj = nil }
+                continue
+            }
+            if subj == "1p" && (t.scalarEnds(with: "छौ") || t.scalarEnds(with: "यौ") || t.scalarEnds(with: "ेनौ")) {
+                segs[i].out = t + "ँ"
+            } else if subj == "2" && (t.scalarEnds(with: "छौं") || t.scalarEnds(with: "यौं") || t.scalarEnds(with: "ेनौं") || t.scalarEnds(with: "छौँ") || t.scalarEnds(with: "यौँ") || t.scalarEnds(with: "ेनौँ")) {
+                segs[i].out = t.dropLastScalars(1)
+            } else if subj == "1s" && t.scalarEnds(with: "ए") && (F[t] ?? 0) >= 3 && (F[t + "ँ"] ?? 0) >= 1 {
+                segs[i].out = t + "ँ"
+            } else if (subj == "1s" || nextMa(segs, i)) && t.scalarCount >= 3 && t.scalarEnds(with: "े") && t != "ले" && (F[t + "ँ"] ?? 0) >= 1 &&
+                (!t.scalarEnds(with: "ने") || (t.scalar(at: t.scalarCount - 3) != "्" && (F[t] ?? 0) < 50)) {
+                segs[i].out = t + "ँ"
+            } else if subj == "1s" && t.scalarCount >= 3 && t.scalarEnds(with: "थे") {
+                segs[i].out = t + "ँ"
+            } else if subj == "1s" && t.scalarEnds(with: "ये") && (F[t.dropLastScalars(2) + "एँ"] ?? 0) >= 20 {
+                segs[i].out = t.dropLastScalars(2) + "एँ"
+            }
+            if t == "की" || t == "कि" {
+                let prev = prevOf(segs, i)
+                let nx = nextOut(segs, i)
+                segs[i].out = (kiVerb.contains(where: { prev.scalarEnds(with: $0) }) || ((prev.isEmpty || punct.contains(prev)) && kiSubj.contains(nx))) ? "कि" : "की"
+            }
+            if segs[i].out != t {
+                let newOut = segs[i].out
+                segs[i].alts = [newOut] + segs[i].alts.filter { $0 != newOut }
+            }
+        }
+    }
+
+    // MARK: - Keyboard (IME) API
+
+    private func leftSegs(_ left: String) -> [TlmSeg] {
+        let tail: String
+        if left.scalarCount > 160 {
+            tail = left.scalarSubstring(from: left.scalarCount - 160)
+        } else {
+            tail = left
+        }
+        let allToks = regexFindAll(LEFT_TOKEN_RE, tail)
+        let toks = allToks.count > 14 ? Array(allToks.suffix(14)) : allToks
+        var segs: [TlmSeg] = []
+        segs.reserveCapacity(toks.count + 1)
+        for t in toks {
+            if isWs(t) {
+                segs.append(TlmSeg(src: t, out: t.scalarContains("\n") ? "\n" : t, word: false))
+            } else if punct.contains(t) || t == ":" {
+                segs.append(TlmSeg(src: t, out: t, word: false))
+            } else {
+                segs.append(TlmSeg(src: t, out: t, word: true))
+            }
+        }
+        return segs
+    }
+
+    public func suggest(
+        left: String,
+        roman: String,
+        n: Int = 6,
+        byakaran: Bool = true,
+        deep: Bool = true,
+        stale: (() -> Bool)? = nil
+    ) throws -> TlmSuggestion {
+        neural.stale = stale
+        defer { neural.stale = nil }
+        return try suggestInner(left: left, roman: roman, n: n, byakaran: byakaran, deep: deep)
+    }
+
+    private func suggestInner(left: String, roman: String, n: Int, byakaran: Bool, deep: Bool) throws -> TlmSuggestion {
+        var segs = leftSegs(left)
+        let i = segs.count
+        let sent = segs.contains { $0.word }
+        let first = try rankWord(roman, topn: 12, lang: "ne", sent: sent, deep: deep)
+        if first.isEmpty { return TlmSuggestion(words: [], joins: []) }
+        segs.append(TlmSeg(src: roman, out: first[0].word, word: true, alts: first.map { $0.word }, low: lexicon.freq[first[0].word] == nil))
+        let rk: [Int: TlmRanked] = [i: first]
+        if byakaran {
+            if ctx != nil && first.count >= 2 {
+                ctxPass(&segs, ranked: rk)
+            }
+            agree(&segs)
+        }
+        let ranked = rk[i] ?? first
+        var ordered = OrderedSet<String>()
+        ordered.insert(segs[i].out)
+        ordered.insert(contentsOf: segs[i].alts)
+        for entry in ranked { ordered.insert(entry.word) }
+        if ordered.count < n && roman.scalarCount >= 3 {
+            for w in lexicon.completions(key: TlmKeys.rkey(roman), n: 3) {
+                ordered.insert(w)
+            }
+        }
+        let words = Array(ordered.array.prefix(n))
+        var joins = [Bool](repeating: false, count: words.count)
+        if byakaran && segs.count >= 3 && segs[i - 1].out == " " {
+            for (j, w) in words.enumerated() {
+                if !join.contains(w) && !hon.contains(w) && !regexContains(SAK_RE, w) { continue }
+                var clone = segs
+                clone[i].out = w
+                let jn = joinSegs(clone)
+                guard let k = jn.whereMap[i] else { continue }
+                joins[j] = jn.head[k] != i
+            }
+        }
+        return TlmSuggestion(words: words, joins: joins, pending: false)
+    }
+
+    public func keepsLatin(_ t: String) -> Bool {
+        keep.contains(trimTrailingApostrophes(t.lowercased())) || (t.scalarCount >= 2 && t == t.uppercased())
+    }
+
+    public func transliterate(_ text: String, byakaran: Bool = true) throws -> String {
+        try analyze(text, byakaran: byakaran).map { $0.out }.joined()
+    }
+}
