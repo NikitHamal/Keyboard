@@ -107,9 +107,41 @@ class VoiceTypingManagerTest {
     }
 
     @Test
+    fun modelDownloadStates_reportNotDownloadedAndProgress() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val manager = VoiceTypingManager(
+            scope = scope,
+            loadEngine = { null },
+            onStateChanged = {},
+            onFinalTranscript = {},
+            recorderFactory = { FakeCapture() },
+        )
+        try {
+            manager.showModelNotDownloaded(systemFallbackAvailable = true)
+            assertEquals(VoiceStatus.MODEL_NOT_DOWNLOADED, manager.state.status)
+            assertTrue(manager.state.systemFallbackAvailable)
+
+            manager.showDownloadingModel(
+                progress = 0.5f,
+                downloadedMb = 15,
+                totalMb = 30,
+                systemFallbackAvailable = true,
+            )
+            assertEquals(VoiceStatus.DOWNLOADING_MODEL, manager.state.status)
+            assertEquals(0.5f, manager.state.downloadProgress, 1e-4f)
+            assertEquals(15, manager.state.downloadedMb)
+            assertEquals(30, manager.state.totalMb)
+        } finally {
+            manager.destroy()
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun cancelDuringListening_stopsCaptureAndSuppressesTranscript() = runBlocking {
         val assetDir = resolveAsrAssetDir()
-        val engine = ShrotaAsrEngine.loadFromDirectory(assetDir)
+        val modelFile = resolveOptionalModelFile(assetDir) ?: return@runBlocking
+        val engine = ShrotaAsrEngine.loadFromDirectory(assetDir, modelFile)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val capture = FakeCapture()
         val listeningLatch = CountDownLatch(1)
@@ -146,11 +178,14 @@ class VoiceTypingManagerTest {
 
     @Test
     fun stopAndCommit_flushesStreamingAudioAndDeliversFinalTranscript() = runBlocking {
-        val sampleWav = File("/tmp/repos/asr/samples/test_slr54_03.wav")
-        if (!sampleWav.isFile) return@runBlocking
+        val sampleWav = listOf(
+            File("/tmp/asr_samples/test_slr54_03.wav"),
+            File("/tmp/repos/asr/samples/test_slr54_03.wav"),
+        ).firstOrNull { it.isFile } ?: return@runBlocking
 
         val assetDir = resolveAsrAssetDir()
-        val engine = ShrotaAsrEngine.loadFromDirectory(assetDir)
+        val modelFile = resolveOptionalModelFile(assetDir) ?: return@runBlocking
+        val engine = ShrotaAsrEngine.loadFromDirectory(assetDir, modelFile)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val capture = FakeCapture()
         val listeningLatch = CountDownLatch(1)
@@ -201,7 +236,15 @@ class VoiceTypingManagerTest {
             File("src/main/assets/asr"),
             File("app/src/main/assets/asr"),
         )
-        return candidates.first { File(it, ShrotaAsrEngine.MODEL_FILE).isFile }
+        return candidates.first { File(it, ShrotaAsrEngine.META_FILE).isFile }
+    }
+
+    private fun resolveOptionalModelFile(assetDir: File): File? {
+        val candidates = listOf(
+            File(assetDir, ShrotaAsrEngine.MODEL_FILE),
+            File("/tmp/${ShrotaAsrEngine.MODEL_FILE}"),
+        )
+        return candidates.firstOrNull { it.isFile && it.length() > 0L }
     }
 
     private fun readWav16Mono(file: File): FloatArray {

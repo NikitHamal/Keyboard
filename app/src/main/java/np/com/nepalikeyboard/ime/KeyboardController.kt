@@ -81,7 +81,14 @@ internal interface ControllerRuntime {
     fun removeClipboardEntry(entry: ClipboardEntry)
     fun togglePinClipboardEntry(entry: ClipboardEntry)
     fun clearClipboard()
-    val hasBundledAsr: Boolean get() = false
+    val hasAsrSupport: Boolean get() = false
+    fun isAsrModelReady(): Boolean = false
+    fun downloadAsrModel(
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
+        isCancelled: () -> Boolean,
+    ): java.io.File {
+        throw UnsupportedOperationException("ASR model download is not available")
+    }
     fun getOrLoadAsr(): np.com.nepalikeyboard.asr.ShrotaAsrEngine? = null
 }
 
@@ -159,7 +166,12 @@ private class ImeRuntimeAdapter(private val runtime: ImeRuntime) : ControllerRun
     override fun removeClipboardEntry(entry: ClipboardEntry) = runtime.clipboard.remove(entry)
     override fun togglePinClipboardEntry(entry: ClipboardEntry) = runtime.clipboard.togglePin(entry)
     override fun clearClipboard() = runtime.clipboard.clearAll()
-    override val hasBundledAsr: Boolean get() = runtime.hasBundledAsr
+    override val hasAsrSupport: Boolean get() = runtime.hasAsrSupport
+    override fun isAsrModelReady(): Boolean = runtime.isAsrModelReady()
+    override fun downloadAsrModel(
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
+        isCancelled: () -> Boolean,
+    ): java.io.File = runtime.downloadAsrModel(onProgress = onProgress, isCancelled = isCancelled)
     override fun getOrLoadAsr(): np.com.nepalikeyboard.asr.ShrotaAsrEngine? = runtime.getOrLoadAsr()
 }
 
@@ -260,6 +272,7 @@ internal class KeyboardController(
 
     private var voice = VoiceTypingState()
     private var closeVoiceOnFinalCommit = false
+    private var voiceDownloadJob: Job? = null
     private val voiceManager = np.com.nepalikeyboard.asr.VoiceTypingManager(
         scope = scope,
         loadEngine = { runtime.getOrLoadAsr() },
@@ -384,6 +397,7 @@ internal class KeyboardController(
     /** Input view became visible: a fresh session starts here while preserving the active script mode. */
     fun onInputViewShown() {
         cancelPendingSpace()
+        cancelVoiceDownload()
         voiceManager.cancel()
         closeVoiceOnFinalCommit = false
         inputViewVisible = true
@@ -399,7 +413,7 @@ internal class KeyboardController(
         composingPreview = ""
         justInsertedDanda = false
         target.reset()
-        voiceInputAvailable = runtime.hasBundledAsr || target.hasVoiceInputMethod()
+        voiceInputAvailable = runtime.hasAsrSupport || target.hasVoiceInputMethod()
         shift = initialShift()
         syncClipboardObservation()
         publish(layout = layoutForCurrentState())
@@ -409,6 +423,7 @@ internal class KeyboardController(
     /** Input view hidden: nothing may keep writing into the editor. */
     fun onInputViewHidden() {
         cancelPendingSpace()
+        cancelVoiceDownload()
         voiceManager.cancel()
         closeVoiceOnFinalCommit = false
         inputViewVisible = false
@@ -435,6 +450,7 @@ internal class KeyboardController(
      */
     fun editorChanged() {
         cancelPendingSpace()
+        cancelVoiceDownload()
         voiceManager.cancel()
         closeVoiceOnFinalCommit = false
         if (panel == ImePanel.VOICE) panel = ImePanel.NONE
@@ -457,6 +473,7 @@ internal class KeyboardController(
     /** The editor went away with no successor. */
     fun editorFinished() {
         cancelPendingSpace()
+        cancelVoiceDownload()
         voiceManager.cancel()
         closeVoiceOnFinalCommit = false
         if (panel == ImePanel.VOICE) panel = ImePanel.NONE
@@ -476,6 +493,7 @@ internal class KeyboardController(
     /** Resets transient session state (used when clearing the practice sandbox). */
     fun clearSession() {
         cancelPendingSpace()
+        cancelVoiceDownload()
         voiceManager.cancel()
         closeVoiceOnFinalCommit = false
         if (panel == ImePanel.VOICE) panel = ImePanel.NONE
@@ -494,6 +512,7 @@ internal class KeyboardController(
     /** Service is being torn down: release any external listeners immediately. */
     fun onDestroy() {
         cancelPendingSpace()
+        cancelVoiceDownload()
         voiceManager.destroy()
         inputViewVisible = false
         clipboardObserving = false
@@ -1444,6 +1463,7 @@ internal class KeyboardController(
     private fun togglePanel(target: ImePanel) {
         val next = if (panel == target) ImePanel.NONE else target
         if (panel == ImePanel.VOICE && next != ImePanel.VOICE) {
+            cancelVoiceDownload()
             voiceManager.cancel()
             closeVoiceOnFinalCommit = false
         }
@@ -1667,7 +1687,7 @@ internal class KeyboardController(
             candidates = emptyList()
         }
         clearWrite()
-        if (!runtime.hasBundledAsr) {
+        if (!runtime.hasAsrSupport) {
             panel = ImePanel.NONE
             publish()
             target.switchToVoiceInputMethod()
@@ -1680,7 +1700,7 @@ internal class KeyboardController(
     }
 
     override fun onVoiceStopRequested() {
-        if (voice.status == VoiceStatus.LOADING_MODEL) {
+        if (voice.status == VoiceStatus.LOADING_MODEL || voice.status == VoiceStatus.DOWNLOADING_MODEL) {
             onVoiceCancelRequested()
             return
         }
@@ -1696,6 +1716,7 @@ internal class KeyboardController(
 
     override fun onVoiceCancelRequested() {
         closeVoiceOnFinalCommit = false
+        cancelVoiceDownload()
         voiceManager.cancel()
         if (panel == ImePanel.VOICE) {
             panel = ImePanel.NONE
@@ -1719,16 +1740,86 @@ internal class KeyboardController(
         requestVoicePermission()
     }
 
+    override fun onVoiceDownloadRequested() {
+        if (target.editorDescriptor.sensitive) return
+        val fallbackAvailable = target.hasVoiceInputMethod()
+        if (runtime.isAsrModelReady()) {
+            startBuiltInVoice()
+            return
+        }
+        if (voiceDownloadJob?.isActive == true) return
+        panel = ImePanel.VOICE
+        val defaultTotalMb = ((np.com.nepalikeyboard.asr.AsrModelStore.MODEL_SIZE_BYTES + 524_288L) / 1_048_576L).toInt()
+        voiceManager.showDownloadingModel(
+            progress = 0f,
+            downloadedMb = 0,
+            totalMb = defaultTotalMb,
+            systemFallbackAvailable = fallbackAvailable,
+        )
+        voiceDownloadJob = scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    runtime.downloadAsrModel(
+                        onProgress = { downloaded, total ->
+                            val safeTotal = if (total > 0L) total else np.com.nepalikeyboard.asr.AsrModelStore.MODEL_SIZE_BYTES
+                            val fraction = (downloaded.toFloat() / safeTotal.toFloat()).coerceIn(0f, 1f)
+                            val dlMb = (downloaded / 1_048_576L).toInt()
+                            val totMb = ((safeTotal + 524_288L) / 1_048_576L).toInt().coerceAtLeast(1)
+                            scope.launch {
+                                if (panel == ImePanel.VOICE && voice.status == VoiceStatus.DOWNLOADING_MODEL) {
+                                    voiceManager.showDownloadingModel(
+                                        progress = fraction,
+                                        downloadedMb = dlMb,
+                                        totalMb = totMb,
+                                        systemFallbackAvailable = fallbackAvailable,
+                                    )
+                                }
+                            }
+                        },
+                        isCancelled = { voiceDownloadJob?.isActive != true || panel != ImePanel.VOICE },
+                    )
+                }
+                if (panel == ImePanel.VOICE) {
+                    startBuiltInVoice()
+                }
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                // User cancelled or panel closed.
+            } catch (_: java.util.concurrent.CancellationException) {
+                // User cancelled or panel closed.
+            } catch (error: Throwable) {
+                KeyboardLog.e("Shrota Swara model download failed", error)
+                if (panel == ImePanel.VOICE) {
+                    voiceManager.showError(
+                        message = error.message ?: "Could not download voice model. Check your connection.",
+                        systemFallbackAvailable = fallbackAvailable,
+                    )
+                }
+            } finally {
+                voiceDownloadJob = null
+            }
+        }
+    }
+
     override fun onVoiceSystemFallbackRequested() {
         closeVoiceOnFinalCommit = false
+        cancelVoiceDownload()
         voiceManager.cancel()
         panel = ImePanel.NONE
         publish()
         target.switchToVoiceInputMethod()
     }
 
+    private fun cancelVoiceDownload() {
+        voiceDownloadJob?.cancel()
+        voiceDownloadJob = null
+    }
+
     private fun startBuiltInVoice() {
         val fallbackAvailable = target.hasVoiceInputMethod()
+        if (!runtime.isAsrModelReady()) {
+            voiceManager.showModelNotDownloaded(systemFallbackAvailable = fallbackAvailable)
+            return
+        }
         if (target.hasRecordAudioPermission()) {
             voiceManager.start(systemFallbackAvailable = fallbackAvailable)
         } else {

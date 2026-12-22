@@ -24,10 +24,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -96,6 +98,11 @@ fun VoicePanel(
                 maxLines = 1,
             )
             val statusLabel = when (voice.status) {
+                VoiceStatus.MODEL_NOT_DOWNLOADED -> stringResource(R.string.voice_status_download_needed)
+                VoiceStatus.DOWNLOADING_MODEL -> stringResource(
+                    R.string.voice_status_downloading,
+                    (voice.downloadProgress * 100f).toInt().coerceIn(0, 100),
+                )
                 VoiceStatus.LOADING_MODEL -> stringResource(R.string.voice_status_loading)
                 VoiceStatus.LISTENING -> stringResource(R.string.voice_status_listening)
                 VoiceStatus.PROCESSING -> stringResource(R.string.voice_status_processing)
@@ -130,6 +137,73 @@ fun VoicePanel(
                 .padding(horizontal = 14.dp, vertical = 10.dp),
         ) {
             when {
+                voice.status == VoiceStatus.MODEL_NOT_DOWNLOADED -> {
+                    Column(
+                        modifier = Modifier.align(Alignment.Center),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.voice_download_body),
+                            style = latinStyle(13.sp),
+                            color = tokens.iconTint,
+                            textAlign = TextAlign.Center,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            VoiceActionChip(
+                                label = stringResource(R.string.voice_download_action),
+                                primary = true,
+                                tokens = tokens,
+                                onClick = { sink.onVoiceDownloadRequested() },
+                            )
+                            if (voice.systemFallbackAvailable) {
+                                VoiceActionChip(
+                                    label = stringResource(R.string.voice_system_fallback),
+                                    primary = false,
+                                    tokens = tokens,
+                                    onClick = { sink.onVoiceSystemFallbackRequested() },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                voice.status == VoiceStatus.DOWNLOADING_MODEL -> {
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .fillMaxWidth(0.85f),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = stringResource(
+                                R.string.voice_downloading_progress,
+                                voice.downloadedMb,
+                                voice.totalMb,
+                            ),
+                            style = latinStyle(13.sp, FontWeight.Medium),
+                            color = tokens.functionKeyLabel,
+                            textAlign = TextAlign.Center,
+                        )
+                        LinearProgressIndicator(
+                            progress = { voice.downloadProgress.coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp)),
+                            color = tokens.suggestionChipSelected,
+                            trackColor = tokens.functionKeyBackground,
+                        )
+                        Text(
+                            text = stringResource(R.string.voice_downloading_hint),
+                            style = latinStyle(11.sp),
+                            color = tokens.iconTint,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+
                 voice.status == VoiceStatus.PERMISSION_REQUIRED -> {
                     Column(
                         modifier = Modifier.align(Alignment.Center),
@@ -262,16 +336,20 @@ fun VoicePanel(
                 }
 
                 val isListening = voice.status == VoiceStatus.LISTENING
-                val isBusy = voice.status == VoiceStatus.LOADING_MODEL || voice.status == VoiceStatus.PROCESSING
+                val isBusy = voice.status == VoiceStatus.LOADING_MODEL ||
+                    voice.status == VoiceStatus.PROCESSING ||
+                    voice.status == VoiceStatus.DOWNLOADING_MODEL
                 VoicePrimaryMicButton(
+                    status = voice.status,
                     isListening = isListening,
                     isBusy = isBusy,
-                    hasPermission = voice.status != VoiceStatus.PERMISSION_REQUIRED,
                     meterLevel = voice.meterLevel,
                     tokens = tokens,
                     onClick = {
                         when (voice.status) {
                             VoiceStatus.LISTENING -> sink.onVoiceStopRequested()
+                            VoiceStatus.MODEL_NOT_DOWNLOADED -> sink.onVoiceDownloadRequested()
+                            VoiceStatus.DOWNLOADING_MODEL -> sink.onVoiceCancelRequested()
                             VoiceStatus.PERMISSION_REQUIRED -> sink.onVoicePermissionRequested()
                             VoiceStatus.IDLE, VoiceStatus.ERROR -> sink.onVoiceRestartRequested()
                             VoiceStatus.LOADING_MODEL, VoiceStatus.PROCESSING -> sink.onVoiceStopRequested()
@@ -327,22 +405,26 @@ private fun VoiceWaveformBars(
 
 @Composable
 private fun VoicePrimaryMicButton(
+    status: VoiceStatus,
     isListening: Boolean,
     isBusy: Boolean,
-    hasPermission: Boolean,
     meterLevel: Float,
     tokens: KeyboardTokens,
     onClick: () -> Unit,
 ) {
     val label = when {
+        status == VoiceStatus.MODEL_NOT_DOWNLOADED -> stringResource(R.string.voice_download_action)
+        status == VoiceStatus.DOWNLOADING_MODEL -> stringResource(R.string.voice_cancel)
         isListening -> stringResource(R.string.voice_done)
         isBusy -> stringResource(R.string.voice_status_loading)
-        !hasPermission -> stringResource(R.string.voice_permission_allow)
+        status == VoiceStatus.PERMISSION_REQUIRED -> stringResource(R.string.voice_permission_allow)
         else -> stringResource(R.string.voice_speak)
     }
     val icon = when {
+        status == VoiceStatus.MODEL_NOT_DOWNLOADED -> Icons.Filled.Download
+        status == VoiceStatus.DOWNLOADING_MODEL -> Icons.Filled.Close
         isListening -> Icons.Filled.Check
-        !hasPermission -> Icons.Filled.MicOff
+        status == VoiceStatus.PERMISSION_REQUIRED -> Icons.Filled.MicOff
         else -> Icons.Filled.Mic
     }
     val haloAlpha = if (isListening) (0.18f + meterLevel * 0.35f).coerceIn(0.18f, 0.55f) else 0f

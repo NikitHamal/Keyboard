@@ -3,16 +3,18 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <!--
-      PRIVACY BY DESIGN — ZERO NETWORK PERMISSIONS.
-      This keyboard declares no INTERNET, no ACCESS_NETWORK_STATE, no telemetry,
-      and no clipboard or vibration permission.
+      PRIVACY BY DESIGN — ON-DEVICE TYPING & VOICE INFERENCE, ZERO TELEMETRY.
+      - INTERNET is used strictly for the optional, user-initiated one-time download
+        of the Shrota Swara Nepali voice model (~30 MB) from GitHub so the APK stays
+        under 20 MB. Typing, transliteration, suggestions, and voice inference itself
+        run 100% on-device with zero telemetry or network calls.
       - RECORD_AUDIO is used strictly for on-device Shrota Swara Nepali voice typing;
         audio never leaves the phone and is discarded immediately after local inference.
       - Haptics use View.performHapticFeedback (no VIBRATE permission).
       - Clipboard history reads the system clipboard, which is allowed for the
         currently focused input method without any permission.
-      - Everything (transliteration, lexicon, ranking, voice typing) runs on-device.
     -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <application

@@ -50,6 +50,8 @@ enum class ImePanel {
 /** Lifecycle status of the built-in Shrota Swara voice typing session. */
 enum class VoiceStatus {
     IDLE,
+    MODEL_NOT_DOWNLOADED,
+    DOWNLOADING_MODEL,
     LOADING_MODEL,
     LISTENING,
     PROCESSING,
@@ -66,6 +68,9 @@ data class VoiceTypingState(
     val isSpeaking: Boolean = false,
     val errorMessage: String? = null,
     val systemFallbackAvailable: Boolean = false,
+    val downloadProgress: Float = 0f,
+    val downloadedMb: Int = 0,
+    val totalMb: Int = 30,
 )
 
 /** The on-device writing tools (see `tlm/TextTools.kt`). */
@@ -308,6 +313,9 @@ interface KeyboardActionSink : ImeKeySink {
 
     /** Requests RECORD_AUDIO permission from inside the voice panel. */
     fun onVoicePermissionRequested() = Unit
+
+    /** Downloads the Shrota Swara Nepali voice model (~30 MB) on demand. */
+    fun onVoiceDownloadRequested() = Unit
 
     /** Hands off to an enabled system voice IME subtype as a fallback. */
     fun onVoiceSystemFallbackRequested() = Unit
