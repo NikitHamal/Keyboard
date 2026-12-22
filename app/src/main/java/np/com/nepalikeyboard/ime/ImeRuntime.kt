@@ -182,18 +182,32 @@ class ImeRuntime private constructor(
     private var asrEngine: np.com.nepalikeyboard.asr.ShrotaAsrEngine? = null
     private val asrLock = Any()
 
-    /** True when the bundled Shrota Swara model assets are packaged in the APK. */
-    val hasBundledAsr: Boolean by lazy {
-        np.com.nepalikeyboard.asr.ShrotaAsrEngine.isBundledInAssets(context)
+    /** True when the Shrota Swara metadata assets are packaged in the APK (model weights download on demand). */
+    val hasAsrSupport: Boolean by lazy {
+        np.com.nepalikeyboard.asr.AsrModelStore.hasMetadataAssets(context)
     }
+
+    /** True when the Shrota Swara ONNX weights are already downloaded on disk (or bundled in assets). */
+    fun isAsrModelReady(): Boolean =
+        np.com.nepalikeyboard.asr.AsrModelStore.isModelReady(context)
+
+    /** Downloads and verifies the Shrota Swara ONNX weights (~30 MB) into app internal storage. */
+    fun downloadAsrModel(
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
+        isCancelled: () -> Boolean,
+    ): java.io.File = np.com.nepalikeyboard.asr.AsrModelStore.downloadModel(
+        context = context,
+        onProgress = onProgress,
+        isCancelled = isCancelled,
+    )
 
     /**
      * Loads the on-device Shrota Swara ONNX streaming engine once, off the main thread.
-     * Safe to call concurrently; returns null if assets are missing or initialization fails.
+     * Safe to call concurrently; returns null if weights are not downloaded yet or initialization fails.
      */
     fun getOrLoadAsr(): np.com.nepalikeyboard.asr.ShrotaAsrEngine? {
         asrEngine?.let { return it }
-        if (!hasBundledAsr) return null
+        if (!hasAsrSupport || !isAsrModelReady()) return null
         return synchronized(asrLock) {
             asrEngine ?: try {
                 val started = android.os.SystemClock.elapsedRealtime()

@@ -31,6 +31,8 @@
     <string name="key_voice">Voice typing</string>
 
     <string name="voice_title">Shrota Swara</string>
+    <string name="voice_status_download_needed">Model not downloaded</string>
+    <string name="voice_status_downloading">Downloading %1$d%%</string>
     <string name="voice_status_loading">Loading Shrota Swara…</string>
     <string name="voice_status_listening">Listening…</string>
     <string name="voice_status_processing">Finishing…</string>
@@ -38,6 +40,10 @@
     <string name="voice_status_permission">Microphone access needed</string>
     <string name="voice_status_error">Voice typing error</string>
     <string name="voice_hint_speak">नेपालीमा बोल्नुहोस्… (On-device, private)</string>
+    <string name="voice_download_body">Download the Shrota Swara Nepali voice model (~30 MB) once for fast, offline voice typing. Audio never leaves your phone.</string>
+    <string name="voice_download_action">Download (~30 MB)</string>
+    <string name="voice_downloading_progress">Downloading voice model… %1$d / %2$d MB</string>
+    <string name="voice_downloading_hint">One-time download. Voice typing runs 100% offline afterwards.</string>
     <string name="voice_permission_body">Allow microphone access for fast, offline Nepali voice typing with Shrota Swara. Audio never leaves your phone.</string>
     <string name="voice_permission_allow">Allow mic</string>
     <string name="voice_done">Done</string>
@@ -123,7 +129,7 @@
     <string name="onboarding_skip">Skip setup</string>
 
     <string name="onboarding_welcome_title">Type Nepali, the way you speak it</string>
-    <string name="onboarding_welcome_body">Romanized Nepali converts namaste into नमस्ते as you type, with an on-device dictionary. No internet permission, no account, no telemetry — everything runs on this phone.</string>
+    <string name="onboarding_welcome_body">Romanized Nepali converts namaste into नमस्ते as you type, with an on-device dictionary. No account, no telemetry — typing and voice inference run on this phone.</string>
 
     <string name="onboarding_enable_title">Turn on Nepali Keyboard</string>
     <string name="onboarding_enable_body">In Android settings, turn on Nepali Keyboard. Then come back here to select it.</string>
@@ -227,7 +233,7 @@
 
     <!-- Privacy -->
     <string name="privacy_title">Your data</string>
-    <string name="privacy_no_internet">The keyboard has no internet permission. Suggestions and writing tools run on your phone.</string>
+    <string name="privacy_no_internet">Typing, suggestions, writing tools, and voice recognition all run on your phone with zero telemetry. Internet access is used only if you choose to download the optional Nepali voice model once.</string>
     <string name="privacy_on_device">Stored on this device</string>
     <string name="privacy_no_retention">Saved words, learned spellings, clipboard history and recent emoji stay here. Practice text is discarded when you leave.</string>
     <string name="privacy_secure_fields">Suggestions, learning and clipboard capture are off in password and other sensitive fields.</string>

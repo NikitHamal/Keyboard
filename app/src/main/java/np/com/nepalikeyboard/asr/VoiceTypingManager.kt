@@ -172,6 +172,35 @@ internal class VoiceTypingManager(
         stopInternal(commitFinal = false, nextStatus = VoiceStatus.PERMISSION_REQUIRED, systemFallbackAvailable = systemFallbackAvailable)
     }
 
+    fun showModelNotDownloaded(systemFallbackAvailable: Boolean) {
+        stopInternal(commitFinal = false, nextStatus = VoiceStatus.MODEL_NOT_DOWNLOADED, systemFallbackAvailable = systemFallbackAvailable)
+    }
+
+    fun showDownloadingModel(
+        progress: Float,
+        downloadedMb: Int,
+        totalMb: Int,
+        systemFallbackAvailable: Boolean,
+    ) {
+        if (currentState.status != VoiceStatus.DOWNLOADING_MODEL) {
+            stopInternal(
+                commitFinal = false,
+                nextStatus = VoiceStatus.DOWNLOADING_MODEL,
+                systemFallbackAvailable = systemFallbackAvailable,
+            )
+        }
+        emit(
+            currentState.copy(
+                status = VoiceStatus.DOWNLOADING_MODEL,
+                errorMessage = null,
+                systemFallbackAvailable = systemFallbackAvailable,
+                downloadProgress = progress.coerceIn(0f, 1f),
+                downloadedMb = downloadedMb.coerceAtLeast(0),
+                totalMb = totalMb.coerceAtLeast(1),
+            ),
+        )
+    }
+
     fun showError(message: String, systemFallbackAvailable: Boolean) {
         stopInternal(commitFinal = false, nextStatus = VoiceStatus.ERROR, systemFallbackAvailable = systemFallbackAvailable)
         emit(currentState.copy(status = VoiceStatus.ERROR, errorMessage = message))
