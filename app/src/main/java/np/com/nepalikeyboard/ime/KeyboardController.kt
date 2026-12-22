@@ -81,6 +81,8 @@ internal interface ControllerRuntime {
     fun removeClipboardEntry(entry: ClipboardEntry)
     fun togglePinClipboardEntry(entry: ClipboardEntry)
     fun clearClipboard()
+    val hasBundledAsr: Boolean get() = false
+    fun getOrLoadAsr(): np.com.nepalikeyboard.asr.ShrotaAsrEngine? = null
 }
 
 private class ImeRuntimeAdapter(private val runtime: ImeRuntime) : ControllerRuntime {
@@ -157,6 +159,8 @@ private class ImeRuntimeAdapter(private val runtime: ImeRuntime) : ControllerRun
     override fun removeClipboardEntry(entry: ClipboardEntry) = runtime.clipboard.remove(entry)
     override fun togglePinClipboardEntry(entry: ClipboardEntry) = runtime.clipboard.togglePin(entry)
     override fun clearClipboard() = runtime.clipboard.clearAll()
+    override val hasBundledAsr: Boolean get() = runtime.hasBundledAsr
+    override fun getOrLoadAsr(): np.com.nepalikeyboard.asr.ShrotaAsrEngine? = runtime.getOrLoadAsr()
 }
 
 /**
@@ -253,6 +257,20 @@ internal class KeyboardController(
     private var write = WriteToolsState()
     private var writeTarget: ToolTarget? = null
     private var writeJob: Job? = null
+
+    private var voice = VoiceTypingState()
+    private var closeVoiceOnFinalCommit = false
+    private val voiceManager = np.com.nepalikeyboard.asr.VoiceTypingManager(
+        scope = scope,
+        loadEngine = { runtime.getOrLoadAsr() },
+        onStateChanged = { next ->
+            voice = next
+            publish()
+        },
+        onFinalTranscript = { text ->
+            commitVoiceTranscript(text)
+        },
+    )
 
     private var undo: UndoSnapshot? = null
     private var swipeDeleteGestureActive = false
@@ -366,6 +384,8 @@ internal class KeyboardController(
     /** Input view became visible: a fresh session starts here while preserving the active script mode. */
     fun onInputViewShown() {
         cancelPendingSpace()
+        voiceManager.cancel()
+        closeVoiceOnFinalCommit = false
         inputViewVisible = true
         panel = ImePanel.NONE
         clearWrite()
@@ -379,7 +399,7 @@ internal class KeyboardController(
         composingPreview = ""
         justInsertedDanda = false
         target.reset()
-        voiceInputAvailable = target.hasVoiceInputMethod()
+        voiceInputAvailable = runtime.hasBundledAsr || target.hasVoiceInputMethod()
         shift = initialShift()
         syncClipboardObservation()
         publish(layout = layoutForCurrentState())
@@ -389,6 +409,8 @@ internal class KeyboardController(
     /** Input view hidden: nothing may keep writing into the editor. */
     fun onInputViewHidden() {
         cancelPendingSpace()
+        voiceManager.cancel()
+        closeVoiceOnFinalCommit = false
         inputViewVisible = false
         target.reset()
         panel = ImePanel.NONE
@@ -413,6 +435,9 @@ internal class KeyboardController(
      */
     fun editorChanged() {
         cancelPendingSpace()
+        voiceManager.cancel()
+        closeVoiceOnFinalCommit = false
+        if (panel == ImePanel.VOICE) panel = ImePanel.NONE
         target.reset()
         clearUndo()
         candidates = emptyList()
@@ -432,6 +457,9 @@ internal class KeyboardController(
     /** The editor went away with no successor. */
     fun editorFinished() {
         cancelPendingSpace()
+        voiceManager.cancel()
+        closeVoiceOnFinalCommit = false
+        if (panel == ImePanel.VOICE) panel = ImePanel.NONE
         inputViewVisible = false
         target.reset()
         target.clearBuffer()
@@ -448,6 +476,9 @@ internal class KeyboardController(
     /** Resets transient session state (used when clearing the practice sandbox). */
     fun clearSession() {
         cancelPendingSpace()
+        voiceManager.cancel()
+        closeVoiceOnFinalCommit = false
+        if (panel == ImePanel.VOICE) panel = ImePanel.NONE
         clearWrite()
         clearUndo()
         candidates = emptyList()
@@ -463,6 +494,7 @@ internal class KeyboardController(
     /** Service is being torn down: release any external listeners immediately. */
     fun onDestroy() {
         cancelPendingSpace()
+        voiceManager.destroy()
         inputViewVisible = false
         clipboardObserving = false
         runtime.stopClipboardObservation()
@@ -1410,7 +1442,12 @@ internal class KeyboardController(
     }
 
     private fun togglePanel(target: ImePanel) {
-        panel = if (panel == target) ImePanel.NONE else target
+        val next = if (panel == target) ImePanel.NONE else target
+        if (panel == ImePanel.VOICE && next != ImePanel.VOICE) {
+            voiceManager.cancel()
+            closeVoiceOnFinalCommit = false
+        }
+        panel = next
         if (panel != ImePanel.WRITE) clearWrite()
         if (panel == ImePanel.EMOJI) emojiQuery = ""
         publish()
@@ -1617,14 +1654,129 @@ internal class KeyboardController(
     override fun onVoiceInputRequested() {
         flushPendingSpace()
         if (target.editorDescriptor.sensitive) return
+        if (panel == ImePanel.VOICE) {
+            if (voice.status == VoiceStatus.LISTENING) {
+                onVoiceStopRequested()
+            } else {
+                onVoiceCancelRequested()
+            }
+            return
+        }
         if (target.isConnected && target.hasRomanInput) {
             commitRoman(correctedWord = bestCommitForm())
             candidates = emptyList()
         }
-        panel = ImePanel.NONE
         clearWrite()
+        if (!runtime.hasBundledAsr) {
+            panel = ImePanel.NONE
+            publish()
+            target.switchToVoiceInputMethod()
+            return
+        }
+        panel = ImePanel.VOICE
+        closeVoiceOnFinalCommit = false
+        publish()
+        startBuiltInVoice()
+    }
+
+    override fun onVoiceStopRequested() {
+        if (voice.status == VoiceStatus.LOADING_MODEL) {
+            onVoiceCancelRequested()
+            return
+        }
+        closeVoiceOnFinalCommit = true
+        if (voice.status == VoiceStatus.LISTENING || voice.status == VoiceStatus.PROCESSING) {
+            voiceManager.stopAndCommit()
+        } else {
+            panel = ImePanel.NONE
+            closeVoiceOnFinalCommit = false
+            publish()
+        }
+    }
+
+    override fun onVoiceCancelRequested() {
+        closeVoiceOnFinalCommit = false
+        voiceManager.cancel()
+        if (panel == ImePanel.VOICE) {
+            panel = ImePanel.NONE
+        }
+        publish()
+    }
+
+    override fun onVoiceRestartRequested() {
+        if (target.editorDescriptor.sensitive) return
+        closeVoiceOnFinalCommit = false
+        panel = ImePanel.VOICE
+        publish()
+        startBuiltInVoice()
+    }
+
+    override fun onVoiceBackspaceRequested() {
+        handleBackspace()
+    }
+
+    override fun onVoicePermissionRequested() {
+        requestVoicePermission()
+    }
+
+    override fun onVoiceSystemFallbackRequested() {
+        closeVoiceOnFinalCommit = false
+        voiceManager.cancel()
+        panel = ImePanel.NONE
         publish()
         target.switchToVoiceInputMethod()
+    }
+
+    private fun startBuiltInVoice() {
+        val fallbackAvailable = target.hasVoiceInputMethod()
+        if (target.hasRecordAudioPermission()) {
+            voiceManager.start(systemFallbackAvailable = fallbackAvailable)
+        } else {
+            voiceManager.showPermissionRequired(systemFallbackAvailable = fallbackAvailable)
+            requestVoicePermission()
+        }
+    }
+
+    private fun requestVoicePermission() {
+        val fallbackAvailable = target.hasVoiceInputMethod()
+        target.requestRecordAudioPermission { granted ->
+            if (panel != ImePanel.VOICE) return@requestRecordAudioPermission
+            if (granted) {
+                voiceManager.start(systemFallbackAvailable = fallbackAvailable)
+            } else {
+                voiceManager.showPermissionRequired(systemFallbackAvailable = fallbackAvailable)
+            }
+        }
+    }
+
+    private fun commitVoiceTranscript(text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) {
+            if (closeVoiceOnFinalCommit) {
+                closeVoiceOnFinalCommit = false
+                panel = ImePanel.NONE
+                publish()
+            }
+            return
+        }
+        if (target.editorDescriptor.sensitive) return
+        if (!target.isConnected) return
+        clearUndo()
+        val before = target.leftContextText(2)
+        val needsLeadingSpace = before.isNotEmpty() &&
+            !before.last().isWhitespace() &&
+            before.last() !in "([\"'\n"
+        val payload = if (needsLeadingSpace) " $trimmed" else trimmed
+        target.commitText(
+            text = payload,
+            addSpaceAfter = true,
+            devanagariDigits = usesDevanagariNumerals(),
+        )
+        if (closeVoiceOnFinalCommit) {
+            closeVoiceOnFinalCommit = false
+            panel = ImePanel.NONE
+        }
+        afterLiteralCommit(trimmed)
     }
 
     override fun onOneHandedChanged(side: OneHandedSide) {
@@ -1793,6 +1945,7 @@ internal class KeyboardController(
             emojiQuery = emojiQuery,
             emojiCategory = emojiCategory,
             write = write,
+            voice = voice,
             undo = if (editor.sensitive) null else undo,
             theme = snapshot,
         )

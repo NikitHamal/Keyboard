@@ -15,6 +15,9 @@ savedstate = "1.2.1"
 coroutines = "1.9.0"
 serialization = "1.7.3"
 
+# ONNX Runtime (on-device Shrota Swara streaming ASR)
+onnxruntime = "1.22.0"
+
 # Test
 junit = "4.13.2"
 
@@ -40,6 +43,8 @@ androidx-compose-material-icons-extended = { group = "androidx.compose.material"
 kotlinx-coroutines-android = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-android", version.ref = "coroutines" }
 kotlinx-serialization-json = { group = "org.jetbrains.kotlinx", name = "kotlinx-serialization-json", version.ref = "serialization" }
 
+onnxruntime-android = { group = "com.microsoft.onnxruntime", name = "onnxruntime-android", version.ref = "onnxruntime" }
+onnxruntime-jvm = { group = "com.microsoft.onnxruntime", name = "onnxruntime", version.ref = "onnxruntime" }
 
 junit = { group = "junit", name = "junit", version.ref = "junit" }
 

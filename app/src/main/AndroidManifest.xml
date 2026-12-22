@@ -3,14 +3,17 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <!--
-      ZERO PERMISSIONS BY DESIGN.
-      This keyboard declares no network permission, no telemetry, no INTERNET,
-      no ACCESS_NETWORK_STATE and no clipboard or vibration permission.
+      PRIVACY BY DESIGN — ZERO NETWORK PERMISSIONS.
+      This keyboard declares no INTERNET, no ACCESS_NETWORK_STATE, no telemetry,
+      and no clipboard or vibration permission.
+      - RECORD_AUDIO is used strictly for on-device Shrota Swara Nepali voice typing;
+        audio never leaves the phone and is discarded immediately after local inference.
       - Haptics use View.performHapticFeedback (no VIBRATE permission).
       - Clipboard history reads the system clipboard, which is allowed for the
         currently focused input method without any permission.
-      - Everything (transliteration, lexicon, ranking) runs on-device.
+      - Everything (transliteration, lexicon, ranking, voice typing) runs on-device.
     -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <application
         android:name=".NepaliKeyboardApp"
@@ -39,6 +42,14 @@
                 android:name="android.view.im"
                 android:resource="@xml/ime_method" />
         </service>
+
+        <!-- Transparent trampoline for requesting RECORD_AUDIO from the IME service -->
+        <activity
+            android:name=".asr.VoicePermissionActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <!-- ===================== Settings / Onboarding ==================== -->
         <activity

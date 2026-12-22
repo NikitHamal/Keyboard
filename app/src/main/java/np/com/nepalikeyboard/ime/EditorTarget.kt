@@ -82,6 +82,8 @@ internal interface EditorTarget {
     fun switchToNextInputMethod() = Unit
     fun hasVoiceInputMethod(): Boolean = false
     fun switchToVoiceInputMethod() = Unit
+    fun hasRecordAudioPermission(): Boolean = false
+    fun requestRecordAudioPermission(onResult: (Boolean) -> Unit) = onResult(false)
 }
 
 /** Shared romanized composition state used by [CompositionController] and `SandboxEditorTarget`. */
@@ -225,6 +227,9 @@ internal class LiveEditorTarget(
     override fun switchToNextInputMethod() = host.switchToNextInputMethod()
     override fun hasVoiceInputMethod(): Boolean = host.hasVoiceInputMethod()
     override fun switchToVoiceInputMethod() = host.switchToVoiceInputMethod()
+    override fun hasRecordAudioPermission(): Boolean = host.hasRecordAudioPermission()
+    override fun requestRecordAudioPermission(onResult: (Boolean) -> Unit) =
+        host.requestRecordAudioPermission(onResult)
 }
 
 internal fun trailingWordOf(text: String): String? {
