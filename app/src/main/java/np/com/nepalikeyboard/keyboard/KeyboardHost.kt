@@ -177,6 +177,12 @@ fun KeyboardHost(
                     modifier = Modifier.fillMaxSize(),
                 )
 
+                ImePanel.VOICE -> VoicePanel(
+                    state = state,
+                    sink = sink,
+                    modifier = Modifier.fillMaxSize(),
+                )
+
                 ImePanel.NONE -> OneHandedFrame(
                     side = state.oneHanded,
                     widthFraction = state.oneHandedWidthFraction,
@@ -367,6 +373,7 @@ private fun KeyboardToolbar(
                     icon = Icons.Filled.Mic,
                     description = stringResource(R.string.key_voice),
                     tokens = tokens,
+                    selected = state.panel == ImePanel.VOICE,
                     onClick = { onDismissMore(); sink.onVoiceInputRequested() },
                 )
             }

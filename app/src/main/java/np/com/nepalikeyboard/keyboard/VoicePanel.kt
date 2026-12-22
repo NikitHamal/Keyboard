@@ -1,0 +1,451 @@
+package np.com.nepalikeyboard.keyboard
+
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Backspace
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import np.com.nepalikeyboard.R
+import np.com.nepalikeyboard.ime.ImeUiState
+import np.com.nepalikeyboard.ime.KeyboardActionSink
+import np.com.nepalikeyboard.ime.VoiceStatus
+import np.com.nepalikeyboard.ui.theme.KeyboardTokens
+import np.com.nepalikeyboard.ui.theme.LocalKeyboardTokens
+import np.com.nepalikeyboard.ui.theme.devanagariStyle
+import np.com.nepalikeyboard.ui.theme.latinStyle
+
+/**
+ * In-window on-device Shrota Swara Nepali voice typing panel.
+ *
+ * Rendered directly inside [KeyboardHost]'s IME window (never a Compose Popup or Dialog)
+ * so focus stays in the target editor throughout dictation.
+ */
+@Composable
+fun VoicePanel(
+    state: ImeUiState,
+    sink: KeyboardActionSink,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = LocalKeyboardTokens.current
+    val voice = state.voice
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(tokens.panelBackground),
+    ) {
+        // Header row: Shrota Swara badge + live status + ABC close button
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(tokens.toolbarHeight + 4.dp)
+                .padding(horizontal = tokens.sidePadding + 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = if (voice.status == VoiceStatus.LISTENING) Icons.Filled.GraphicEq else Icons.Filled.Mic,
+                contentDescription = null,
+                tint = if (voice.status == VoiceStatus.LISTENING) tokens.suggestionChipSelected else tokens.iconTint,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = stringResource(R.string.voice_title),
+                style = latinStyle(13.sp, FontWeight.SemiBold),
+                color = tokens.functionKeyLabel,
+                maxLines = 1,
+            )
+            val statusLabel = when (voice.status) {
+                VoiceStatus.LOADING_MODEL -> stringResource(R.string.voice_status_loading)
+                VoiceStatus.LISTENING -> stringResource(R.string.voice_status_listening)
+                VoiceStatus.PROCESSING -> stringResource(R.string.voice_status_processing)
+                VoiceStatus.IDLE -> stringResource(R.string.voice_status_ready)
+                VoiceStatus.PERMISSION_REQUIRED -> stringResource(R.string.voice_status_permission)
+                VoiceStatus.ERROR -> stringResource(R.string.voice_status_error)
+            }
+            Text(
+                text = statusLabel,
+                style = latinStyle(12.sp),
+                color = tokens.iconTint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            VoiceActionChip(
+                label = stringResource(R.string.key_letters),
+                primary = false,
+                tokens = tokens,
+                onClick = { sink.onVoiceCancelRequested() },
+            )
+        }
+
+        // Transcript / prompt surface
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .padding(horizontal = 10.dp, vertical = 4.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(tokens.panelSurface)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+        ) {
+            when {
+                voice.status == VoiceStatus.PERMISSION_REQUIRED -> {
+                    Column(
+                        modifier = Modifier.align(Alignment.Center),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.voice_permission_body),
+                            style = latinStyle(13.sp),
+                            color = tokens.iconTint,
+                            textAlign = TextAlign.Center,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            VoiceActionChip(
+                                label = stringResource(R.string.voice_permission_allow),
+                                primary = true,
+                                tokens = tokens,
+                                onClick = { sink.onVoicePermissionRequested() },
+                            )
+                            if (voice.systemFallbackAvailable) {
+                                VoiceActionChip(
+                                    label = stringResource(R.string.voice_system_fallback),
+                                    primary = false,
+                                    tokens = tokens,
+                                    onClick = { sink.onVoiceSystemFallbackRequested() },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                voice.status == VoiceStatus.ERROR -> {
+                    Column(
+                        modifier = Modifier.align(Alignment.Center),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = voice.errorMessage ?: stringResource(R.string.voice_status_error),
+                            style = latinStyle(13.sp),
+                            color = tokens.iconTint,
+                            textAlign = TextAlign.Center,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            VoiceActionChip(
+                                label = stringResource(R.string.voice_retry),
+                                primary = true,
+                                tokens = tokens,
+                                onClick = { sink.onVoiceRestartRequested() },
+                            )
+                            if (voice.systemFallbackAvailable) {
+                                VoiceActionChip(
+                                    label = stringResource(R.string.voice_system_fallback),
+                                    primary = false,
+                                    tokens = tokens,
+                                    onClick = { sink.onVoiceSystemFallbackRequested() },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                voice.partialText.isNotEmpty() -> {
+                    Text(
+                        text = voice.partialText,
+                        style = devanagariStyle(18.sp),
+                        color = tokens.functionKeyLabel,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                    )
+                }
+
+                else -> {
+                    Column(
+                        modifier = Modifier.align(Alignment.Center),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (voice.status == VoiceStatus.LISTENING) {
+                            VoiceWaveformBars(
+                                meterLevel = voice.meterLevel,
+                                isSpeaking = voice.isSpeaking,
+                                tokens = tokens,
+                            )
+                        }
+                        Text(
+                            text = when (voice.status) {
+                                VoiceStatus.LOADING_MODEL -> stringResource(R.string.voice_status_loading)
+                                VoiceStatus.PROCESSING -> stringResource(R.string.voice_status_processing)
+                                else -> stringResource(R.string.voice_hint_speak)
+                            },
+                            style = devanagariStyle(14.sp),
+                            color = tokens.iconTint,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Bottom control bar: Cancel | Center Mic/Done + live meter | Backspace
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(tokens.toolbarHeight + 18.dp)
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            VoiceCircleButton(
+                icon = Icons.Filled.Close,
+                description = stringResource(R.string.voice_cancel),
+                primary = false,
+                tokens = tokens,
+                onClick = { sink.onVoiceCancelRequested() },
+            )
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (voice.status == VoiceStatus.LISTENING && voice.partialText.isNotEmpty()) {
+                    VoiceWaveformBars(
+                        meterLevel = voice.meterLevel,
+                        isSpeaking = voice.isSpeaking,
+                        tokens = tokens,
+                        compact = true,
+                    )
+                }
+
+                val isListening = voice.status == VoiceStatus.LISTENING
+                val isBusy = voice.status == VoiceStatus.LOADING_MODEL || voice.status == VoiceStatus.PROCESSING
+                VoicePrimaryMicButton(
+                    isListening = isListening,
+                    isBusy = isBusy,
+                    hasPermission = voice.status != VoiceStatus.PERMISSION_REQUIRED,
+                    meterLevel = voice.meterLevel,
+                    tokens = tokens,
+                    onClick = {
+                        when (voice.status) {
+                            VoiceStatus.LISTENING -> sink.onVoiceStopRequested()
+                            VoiceStatus.PERMISSION_REQUIRED -> sink.onVoicePermissionRequested()
+                            VoiceStatus.IDLE, VoiceStatus.ERROR -> sink.onVoiceRestartRequested()
+                            VoiceStatus.LOADING_MODEL, VoiceStatus.PROCESSING -> sink.onVoiceStopRequested()
+                        }
+                    },
+                )
+            }
+
+            VoiceCircleButton(
+                icon = Icons.AutoMirrored.Filled.Backspace,
+                description = stringResource(R.string.key_backspace),
+                primary = false,
+                tokens = tokens,
+                onClick = { sink.onVoiceBackspaceRequested() },
+            )
+        }
+    }
+}
+
+@Composable
+private fun VoiceWaveformBars(
+    meterLevel: Float,
+    isSpeaking: Boolean,
+    tokens: KeyboardTokens,
+    compact: Boolean = false,
+) {
+    val smoothed by animateFloatAsState(
+        targetValue = meterLevel.coerceIn(0f, 1f),
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioNoBouncy),
+        label = "voiceMeter",
+    )
+    val weights = if (compact) floatArrayOf(0.55f, 0.95f, 0.7f, 1.0f, 0.6f) else floatArrayOf(0.4f, 0.7f, 1.0f, 0.85f, 1.0f, 0.7f, 0.45f)
+    val maxHeightDp = if (compact) 22f else 30f
+    val barColor = if (isSpeaking) tokens.suggestionChipSelected else tokens.iconTint
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 4.dp),
+        modifier = Modifier.height(maxHeightDp.dp),
+    ) {
+        for (w in weights) {
+            val fraction = (0.18f + smoothed * 0.82f * w).coerceIn(0.18f, 1f)
+            Box(
+                modifier = Modifier
+                    .width(if (compact) 3.dp else 4.dp)
+                    .height((maxHeightDp * fraction).dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(barColor),
+            )
+        }
+    }
+}
+
+@Composable
+private fun VoicePrimaryMicButton(
+    isListening: Boolean,
+    isBusy: Boolean,
+    hasPermission: Boolean,
+    meterLevel: Float,
+    tokens: KeyboardTokens,
+    onClick: () -> Unit,
+) {
+    val label = when {
+        isListening -> stringResource(R.string.voice_done)
+        isBusy -> stringResource(R.string.voice_status_loading)
+        !hasPermission -> stringResource(R.string.voice_permission_allow)
+        else -> stringResource(R.string.voice_speak)
+    }
+    val icon = when {
+        isListening -> Icons.Filled.Check
+        !hasPermission -> Icons.Filled.MicOff
+        else -> Icons.Filled.Mic
+    }
+    val haloAlpha = if (isListening) (0.18f + meterLevel * 0.35f).coerceIn(0.18f, 0.55f) else 0f
+
+    Box(
+        modifier = Modifier
+            .height(44.dp)
+            .clip(RoundedCornerShape(22.dp))
+            .background(
+                if (isListening) {
+                    tokens.suggestionChipSelected.copy(alpha = 0.95f)
+                } else {
+                    tokens.suggestionChipSelected
+                },
+            )
+            .clickable(onClick = onClick)
+            .semantics {
+                role = Role.Button
+                contentDescription = label
+            }
+            .padding(horizontal = 20.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = tokens.suggestionChipSelectedText,
+                modifier = Modifier.size(20.dp),
+            )
+            Text(
+                text = label,
+                style = latinStyle(13.sp, FontWeight.SemiBold),
+                color = tokens.suggestionChipSelectedText,
+                maxLines = 1,
+            )
+            if (haloAlpha > 0f) {
+                Spacer(Modifier.width(2.dp))
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(tokens.suggestionChipSelectedText.copy(alpha = haloAlpha + 0.4f)),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VoiceCircleButton(
+    icon: ImageVector,
+    description: String,
+    primary: Boolean,
+    tokens: KeyboardTokens,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .size(42.dp)
+            .clip(CircleShape)
+            .background(if (primary) tokens.suggestionChipSelected else tokens.functionKeyBackground)
+            .clickable(onClick = onClick)
+            .semantics {
+                role = Role.Button
+                contentDescription = description
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (primary) tokens.suggestionChipSelectedText else tokens.functionKeyLabel,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+@Composable
+private fun VoiceActionChip(
+    label: String,
+    primary: Boolean,
+    tokens: KeyboardTokens,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .height(tokens.toolbarHeight - 6.dp)
+            .clip(RoundedCornerShape(tokens.functionCornerRadius))
+            .background(if (primary) tokens.suggestionChipSelected else tokens.functionKeyBackground)
+            .clickable(onClick = onClick)
+            .semantics { role = Role.Button }
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = latinStyle(12.sp, FontWeight.SemiBold),
+            color = if (primary) tokens.suggestionChipSelectedText else tokens.functionKeyLabel,
+            maxLines = 1,
+        )
+    }
+}

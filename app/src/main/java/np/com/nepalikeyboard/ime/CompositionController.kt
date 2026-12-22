@@ -34,6 +34,12 @@ interface ImeHost {
 
     /** Switches directly to an enabled system voice IME subtype, falling back to the picker. */
     fun switchToVoiceInputMethod() = Unit
+
+    /** True when the app holds `android.permission.RECORD_AUDIO` for on-device voice typing. */
+    fun hasRecordAudioPermission(): Boolean = false
+
+    /** Launches the transparent runtime permission prompt and reports the result to [onResult]. */
+    fun requestRecordAudioPermission(onResult: (Boolean) -> Unit) = onResult(false)
 }
 
 /**
