@@ -10,6 +10,9 @@ import kotlinx.serialization.json.Json
 import java.io.File
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 import kotlin.math.max
 import kotlin.math.min
 
@@ -47,9 +50,10 @@ data class StreamChunkResult(
 /**
  * On-device ONNX Runtime streaming engine for Shrota Swara (`model.stream.int8.onnx`).
  *
- * Uses memory-mapped model loading (extracting the asset once to `filesDir/asr/<version>/`),
- * XNNPACK when available with automatic CPU fallback, ALL_OPT graph optimization, and
- * strict native tensor lifecycle management so long voice dictations stay flat in RAM.
+ * Uses memory-mapped model loading from `filesDir/asr/<version>/` (downloaded on demand
+ * via [AsrModelStore] or extracted once if bundled in assets), XNNPACK when available with
+ * automatic CPU fallback, ALL_OPT graph optimization, and strict native tensor lifecycle
+ * management so long voice dictations stay flat in RAM.
  */
 class ShrotaAsrEngine private constructor(
     private val env: OrtEnvironment,
@@ -60,26 +64,34 @@ class ShrotaAsrEngine private constructor(
     private val boundaryRules: CompiledBoundaryRules,
 ) : AutoCloseable {
 
+    private val sessionLock = ReentrantReadWriteLock()
+
     @Volatile
     private var closed = false
 
     fun openStreamingSession(enableWhisperAgc: Boolean = true): StreamingSession {
-        check(!closed) { "ShrotaAsrEngine has been closed" }
-        return StreamingSession(
-            env = env,
-            session = session,
-            meta = meta,
-            cmvn = cmvn,
-            tokenizer = tokenizer,
-            boundaryRules = boundaryRules,
-            enableWhisperAgc = enableWhisperAgc,
-        )
+        sessionLock.read {
+            check(!closed) { "ShrotaAsrEngine has been closed" }
+            return StreamingSession(
+                env = env,
+                session = session,
+                sessionLock = sessionLock,
+                isEngineClosed = { closed },
+                meta = meta,
+                cmvn = cmvn,
+                tokenizer = tokenizer,
+                boundaryRules = boundaryRules,
+                enableWhisperAgc = enableWhisperAgc,
+            )
+        }
     }
 
     override fun close() {
-        if (closed) return
-        closed = true
-        runCatching { session.close() }
+        sessionLock.write {
+            if (closed) return
+            closed = true
+            runCatching { session.close() }
+        }
     }
 
     /**
@@ -89,6 +101,8 @@ class ShrotaAsrEngine private constructor(
     class StreamingSession internal constructor(
         private val env: OrtEnvironment,
         private val session: OrtSession,
+        private val sessionLock: ReentrantReadWriteLock,
+        private val isEngineClosed: () -> Boolean,
         private val meta: AsrModelMeta,
         cmvn: CmvnStats,
         tokenizer: AsrTokenizerConfig,
@@ -261,28 +275,31 @@ class ShrotaAsrEngine private constructor(
             )
 
             var emitted = false
-            session.run(inputs).use { results ->
-                val logpTensor = results.get("logp").get() as OnnxTensor
-                val shape = logpTensor.info.shape
-                val tFrames = shape[1].toInt()
-                val logpBuf = logpTensor.floatBuffer
-                emitted = decoder.decodeLogProbs(logpBuf, tFrames)
+            sessionLock.read {
+                check(!isEngineClosed()) { "ShrotaAsrEngine has been closed" }
+                session.run(inputs).use { results ->
+                    val logpTensor = results.get("logp").get() as OnnxTensor
+                    val shape = logpTensor.info.shape
+                    val tFrames = shape[1].toInt()
+                    val logpBuf = logpTensor.floatBuffer
+                    emitted = decoder.decodeLogProbs(logpBuf, tFrames)
 
-                // Copy updated cache tensors out of OrtSession.Result before `results.use` closes them.
-                val nextOffset = copyLongTensor(results.get("new_offset").get() as OnnxTensor)
-                val nextK = copyFloatTensor(results.get("new_cache_k").get() as OnnxTensor)
-                val nextV = copyFloatTensor(results.get("new_cache_v").get() as OnnxTensor)
-                val nextConv = copyFloatTensor(results.get("new_cache_conv").get() as OnnxTensor)
-                val nextSub1 = copyFloatTensor(results.get("new_cache_sub1").get() as OnnxTensor)
-                val nextSub2 = copyFloatTensor(results.get("new_cache_sub2").get() as OnnxTensor)
+                    // Copy updated cache tensors out of OrtSession.Result before `results.use` closes them.
+                    val nextOffset = copyLongTensor(results.get("new_offset").get() as OnnxTensor)
+                    val nextK = copyFloatTensor(results.get("new_cache_k").get() as OnnxTensor)
+                    val nextV = copyFloatTensor(results.get("new_cache_v").get() as OnnxTensor)
+                    val nextConv = copyFloatTensor(results.get("new_cache_conv").get() as OnnxTensor)
+                    val nextSub1 = copyFloatTensor(results.get("new_cache_sub1").get() as OnnxTensor)
+                    val nextSub2 = copyFloatTensor(results.get("new_cache_sub2").get() as OnnxTensor)
 
-                closeCaches()
-                offsetTensor = nextOffset
-                cacheK = nextK
-                cacheV = nextV
-                cacheConv = nextConv
-                cacheSub1 = nextSub1
-                cacheSub2 = nextSub2
+                    closeCaches()
+                    offsetTensor = nextOffset
+                    cacheK = nextK
+                    cacheV = nextV
+                    cacheConv = nextConv
+                    cacheSub1 = nextSub1
+                    cacheSub2 = nextSub2
+                }
             }
             featsTensor.close()
             val computeMs = (System.nanoTime() - t0) / 1_000_000.0
@@ -332,17 +349,15 @@ class ShrotaAsrEngine private constructor(
         private val json = Json { ignoreUnknownKeys = true }
 
         /**
-         * Fast check whether the bundled Shrota Swara model asset is present in the APK.
+         * Fast check whether the Shrota Swara metadata + weights are ready (downloaded or bundled).
          */
-        fun isBundledInAssets(context: Context): Boolean = runCatching {
-            val entries = context.assets.list(ASSET_DIR) ?: return false
-            MODEL_FILE in entries && TOKENIZER_FILE in entries && CMVN_FILE in entries
-        }.getOrDefault(false)
+        fun isBundledInAssets(context: Context): Boolean =
+            AsrModelStore.hasMetadataAssets(context) && AsrModelStore.isModelReady(context)
 
         /**
-         * Loads Shrota Swara from Android assets.
-         * Extracts `model.stream.int8.onnx` once to `filesDir/asr/<version>/` so ONNX Runtime
-         * can memory-map the weights directly from disk instead of holding a 30 MB duplicate ByteArray.
+         * Loads Shrota Swara using metadata from Android assets and weights from
+         * `filesDir/asr/<version>/model.stream.int8.onnx` (downloaded on demand via [AsrModelStore],
+         * or extracted once if bundled in APK assets).
          */
         fun loadFromAssets(context: Context): ShrotaAsrEngine {
             val assets = context.assets
@@ -364,8 +379,10 @@ class ShrotaAsrEngine private constructor(
 
         /**
          * Loads Shrota Swara directly from a filesystem directory (used by JVM unit tests).
+         * [modelFile] defaults to `File(dir, MODEL_FILE)` and can be overridden when the ONNX
+         * weights are stored outside the APK assets directory.
          */
-        fun loadFromDirectory(dir: File): ShrotaAsrEngine {
+        fun loadFromDirectory(dir: File, modelFile: File = File(dir, MODEL_FILE)): ShrotaAsrEngine {
             val meta = json.decodeFromString(AsrModelMeta.serializer(), File(dir, META_FILE).readText())
             val cmvnRaw = json.decodeFromString(CmvnJson.serializer(), File(dir, CMVN_FILE).readText())
             val cmvn = CmvnStats.fromMeanAndStd(cmvnRaw.mean.toFloatArray(), cmvnRaw.std.toFloatArray())
@@ -376,15 +393,18 @@ class ShrotaAsrEngine private constructor(
             } else {
                 CompiledBoundaryRules.EMPTY
             }
-            return createEngine(File(dir, MODEL_FILE), meta, cmvn, tokenizer, boundaryRules)
+            return createEngine(modelFile, meta, cmvn, tokenizer, boundaryRules)
         }
 
         private fun ensureExtractedModel(context: Context, version: String): File {
-            val targetDir = File(context.filesDir, "asr/$version")
-            val targetFile = File(targetDir, MODEL_FILE)
-            val markerFile = File(targetDir, ".ready")
+            val targetDir = AsrModelStore.modelDir(context, version)
+            val targetFile = AsrModelStore.modelFile(context, version)
+            val markerFile = AsrModelStore.readyMarker(context, version)
             if (targetFile.isFile && markerFile.isFile && targetFile.length() > 0L) {
                 return targetFile
+            }
+            check(AsrModelStore.isWeightBundledInAssets(context)) {
+                "Shrota Swara model ($version) is not downloaded yet"
             }
             targetDir.mkdirs()
             val tmpFile = File(targetDir, "$MODEL_FILE.tmp")

@@ -19,6 +19,10 @@ android {
         versionName = "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
     }
 
     // Public demo keystore, committed on purpose so that the GitHub Actions
@@ -72,6 +76,10 @@ android {
     }
 
     packaging {
+        jniLibs {
+            // Compress native .so libraries inside the APK (shrinks libonnxruntime.so from ~17.4 MB to ~6.3 MB).
+            useLegacyPackaging = true
+        }
         resources {
             excludes += setOf(
                 "/META-INF/{AL2.0,LGPL2.1}",
