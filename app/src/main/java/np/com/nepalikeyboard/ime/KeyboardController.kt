@@ -121,6 +121,20 @@ internal class KeyboardController(
     private var writeTarget: CompositionController.ToolTarget? = null
     private var writeJob: Job? = null
 
+    private var voice = VoiceTypingState()
+    private var closeVoiceOnFinalCommit = false
+    private val voiceManager = np.com.nepalikeyboard.asr.VoiceTypingManager(
+        scope = scope,
+        loadEngine = { runtime.getOrLoadAsr() },
+        onStateChanged = { next ->
+            voice = next
+            publish()
+        },
+        onFinalTranscript = { text ->
+            commitVoiceTranscript(text)
+        },
+    )
+
     private var undo: UndoSnapshot? = null
     private var swipeDeleteGestureActive = false
 
@@ -233,6 +247,8 @@ internal class KeyboardController(
     /** Input view became visible: a fresh session starts here while preserving the active script mode. */
     fun onInputViewShown() {
         cancelPendingSpace()
+        voiceManager.cancel()
+        closeVoiceOnFinalCommit = false
         inputViewVisible = true
         panel = ImePanel.NONE
         clearWrite()
@@ -246,7 +262,7 @@ internal class KeyboardController(
         composingPreview = ""
         justInsertedDanda = false
         composer.reset(host.inputConnection)
-        voiceInputAvailable = host.hasVoiceInputMethod()
+        voiceInputAvailable = runtime.hasBundledAsr || host.hasVoiceInputMethod()
         shift = initialShift()
         syncClipboardObservation()
         publish(layout = layoutForCurrentState())
@@ -256,6 +272,8 @@ internal class KeyboardController(
     /** Input view hidden: nothing may keep writing into the editor. */
     fun onInputViewHidden() {
         cancelPendingSpace()
+        voiceManager.cancel()
+        closeVoiceOnFinalCommit = false
         inputViewVisible = false
         composer.reset(host.inputConnection)
         panel = ImePanel.NONE
@@ -280,6 +298,9 @@ internal class KeyboardController(
      */
     fun editorChanged() {
         cancelPendingSpace()
+        voiceManager.cancel()
+        closeVoiceOnFinalCommit = false
+        if (panel == ImePanel.VOICE) panel = ImePanel.NONE
         composer.reset(host.inputConnection)
         clearUndo()
         candidates = emptyList()
@@ -299,6 +320,9 @@ internal class KeyboardController(
     /** The editor went away with no successor. */
     fun editorFinished() {
         cancelPendingSpace()
+        voiceManager.cancel()
+        closeVoiceOnFinalCommit = false
+        if (panel == ImePanel.VOICE) panel = ImePanel.NONE
         inputViewVisible = false
         composer.reset(host.inputConnection)
         composer.clearBuffer()
@@ -315,6 +339,7 @@ internal class KeyboardController(
     /** Service is being torn down: release any external listeners immediately. */
     fun onDestroy() {
         cancelPendingSpace()
+        voiceManager.destroy()
         inputViewVisible = false
         clipboardObserving = false
         runtime.clipboard.stopObservation()
@@ -1264,7 +1289,12 @@ internal class KeyboardController(
     }
 
     private fun togglePanel(target: ImePanel) {
-        panel = if (panel == target) ImePanel.NONE else target
+        val next = if (panel == target) ImePanel.NONE else target
+        if (panel == ImePanel.VOICE && next != ImePanel.VOICE) {
+            voiceManager.cancel()
+            closeVoiceOnFinalCommit = false
+        }
+        panel = next
         if (panel != ImePanel.WRITE) clearWrite()
         if (panel == ImePanel.EMOJI) emojiQuery = ""
         publish()
@@ -1470,16 +1500,132 @@ internal class KeyboardController(
     override fun onVoiceInputRequested() {
         flushPendingSpace()
         if (host.editorDescriptor.sensitive) return
+        if (panel == ImePanel.VOICE) {
+            if (voice.status == VoiceStatus.LISTENING) {
+                onVoiceStopRequested()
+            } else {
+                onVoiceCancelRequested()
+            }
+            return
+        }
         host.inputConnection?.let { ic ->
             if (composer.hasRomanInput) {
                 commitRoman(ic, correctedWord = bestCommitForm())
                 candidates = emptyList()
             }
         }
-        panel = ImePanel.NONE
         clearWrite()
+        if (!runtime.hasBundledAsr) {
+            panel = ImePanel.NONE
+            publish()
+            host.switchToVoiceInputMethod()
+            return
+        }
+        panel = ImePanel.VOICE
+        closeVoiceOnFinalCommit = false
+        publish()
+        startBuiltInVoice()
+    }
+
+    override fun onVoiceStopRequested() {
+        if (voice.status == VoiceStatus.LOADING_MODEL) {
+            onVoiceCancelRequested()
+            return
+        }
+        closeVoiceOnFinalCommit = true
+        if (voice.status == VoiceStatus.LISTENING || voice.status == VoiceStatus.PROCESSING) {
+            voiceManager.stopAndCommit()
+        } else {
+            panel = ImePanel.NONE
+            closeVoiceOnFinalCommit = false
+            publish()
+        }
+    }
+
+    override fun onVoiceCancelRequested() {
+        closeVoiceOnFinalCommit = false
+        voiceManager.cancel()
+        if (panel == ImePanel.VOICE) {
+            panel = ImePanel.NONE
+        }
+        publish()
+    }
+
+    override fun onVoiceRestartRequested() {
+        if (host.editorDescriptor.sensitive) return
+        closeVoiceOnFinalCommit = false
+        panel = ImePanel.VOICE
+        publish()
+        startBuiltInVoice()
+    }
+
+    override fun onVoiceBackspaceRequested() {
+        handleBackspace()
+    }
+
+    override fun onVoicePermissionRequested() {
+        requestVoicePermission()
+    }
+
+    override fun onVoiceSystemFallbackRequested() {
+        closeVoiceOnFinalCommit = false
+        voiceManager.cancel()
+        panel = ImePanel.NONE
         publish()
         host.switchToVoiceInputMethod()
+    }
+
+    private fun startBuiltInVoice() {
+        val fallbackAvailable = host.hasVoiceInputMethod()
+        if (host.hasRecordAudioPermission()) {
+            voiceManager.start(systemFallbackAvailable = fallbackAvailable)
+        } else {
+            voiceManager.showPermissionRequired(systemFallbackAvailable = fallbackAvailable)
+            requestVoicePermission()
+        }
+    }
+
+    private fun requestVoicePermission() {
+        val fallbackAvailable = host.hasVoiceInputMethod()
+        host.requestRecordAudioPermission { granted ->
+            if (panel != ImePanel.VOICE) return@requestRecordAudioPermission
+            if (granted) {
+                voiceManager.start(systemFallbackAvailable = fallbackAvailable)
+            } else {
+                voiceManager.showPermissionRequired(systemFallbackAvailable = fallbackAvailable)
+            }
+        }
+    }
+
+    private fun commitVoiceTranscript(text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) {
+            if (closeVoiceOnFinalCommit) {
+                closeVoiceOnFinalCommit = false
+                panel = ImePanel.NONE
+                publish()
+            }
+            return
+        }
+        if (host.editorDescriptor.sensitive) return
+        val ic = host.inputConnection ?: return
+        clearUndo()
+        val before = composer.leftContextText(ic, 2)
+        val needsLeadingSpace = before.isNotEmpty() &&
+            !before.last().isWhitespace() &&
+            before.last() !in "([\"'\n"
+        val payload = if (needsLeadingSpace) " $trimmed" else trimmed
+        composer.commitText(
+            ic = ic,
+            text = payload,
+            addSpaceAfter = true,
+            devanagariDigits = usesDevanagariNumerals(),
+        )
+        if (closeVoiceOnFinalCommit) {
+            closeVoiceOnFinalCommit = false
+            panel = ImePanel.NONE
+        }
+        afterLiteralCommit(trimmed)
     }
 
     override fun onOneHandedChanged(side: OneHandedSide) {
@@ -1644,6 +1790,7 @@ internal class KeyboardController(
             emojiQuery = emojiQuery,
             emojiCategory = emojiCategory,
             write = write,
+            voice = voice,
             undo = if (host.editorDescriptor.sensitive) null else undo,
             theme = snapshot,
         )

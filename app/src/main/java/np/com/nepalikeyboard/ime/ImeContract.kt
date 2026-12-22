@@ -42,7 +42,31 @@ enum class ImePanel {
 
     /** Writing tools: Fix on the selected text or the whole field. */
     WRITE,
+
+    /** On-device Shrota Swara Nepali voice typing panel. */
+    VOICE,
 }
+
+/** Lifecycle status of the built-in Shrota Swara voice typing session. */
+enum class VoiceStatus {
+    IDLE,
+    LOADING_MODEL,
+    LISTENING,
+    PROCESSING,
+    PERMISSION_REQUIRED,
+    ERROR,
+}
+
+/** UI state rendered by the in-window VoicePanel. */
+@Immutable
+data class VoiceTypingState(
+    val status: VoiceStatus = VoiceStatus.IDLE,
+    val partialText: String = "",
+    val meterLevel: Float = 0f,
+    val isSpeaking: Boolean = false,
+    val errorMessage: String? = null,
+    val systemFallbackAvailable: Boolean = false,
+)
 
 /** The on-device writing tools (see `tlm/TextTools.kt`). */
 enum class WriteTool { FIX }
@@ -167,6 +191,7 @@ data class ImeUiState(
     val emojiCategory: EmojiCategory = EmojiCategory.SMILEYS,
 
     val write: WriteToolsState = WriteToolsState(),
+    val voice: VoiceTypingState = VoiceTypingState(),
     val undo: UndoSnapshot? = null,
 
     /** Full settings snapshot, forwarded so the keyboard window can theme itself. */
@@ -266,8 +291,26 @@ interface KeyboardActionSink : ImeKeySink {
     /** Opens the system input-method picker. */
     fun onSwitchInputMethod()
 
-    /** Switches to an enabled system voice input method subtype. */
+    /** Starts built-in Shrota Swara voice typing (or falls back to system voice IME). */
     fun onVoiceInputRequested()
+
+    /** Stops recording and commits the transcribed text. */
+    fun onVoiceStopRequested() = Unit
+
+    /** Cancels voice typing and returns to the key grid without committing. */
+    fun onVoiceCancelRequested() = Unit
+
+    /** Starts or restarts listening from inside the voice panel. */
+    fun onVoiceRestartRequested() = Unit
+
+    /** Deletes the last committed word/character from inside the voice panel. */
+    fun onVoiceBackspaceRequested() = Unit
+
+    /** Requests RECORD_AUDIO permission from inside the voice panel. */
+    fun onVoicePermissionRequested() = Unit
+
+    /** Hands off to an enabled system voice IME subtype as a fallback. */
+    fun onVoiceSystemFallbackRequested() = Unit
 
     /** Runs a writing tool on the selection, or on the whole field when nothing is selected. */
     fun onWriteToolRequested(tool: WriteTool) = Unit

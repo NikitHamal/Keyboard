@@ -22,6 +22,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import np.com.nepalikeyboard.keyboard.KeyboardHost
 import np.com.nepalikeyboard.settings.SettingsActivity
 import np.com.nepalikeyboard.ui.theme.NepaliKeyboardTheme
@@ -201,6 +202,10 @@ class NepaliImeService : InputMethodService(), ImeHost {
         if (::keyboardController.isInitialized) {
             keyboardController.onDestroy()
         }
+        if (::runtime.isInitialized) {
+            runtime.releaseAsr()
+        }
+        np.com.nepalikeyboard.asr.VoicePermissionBridge.setListener(null)
         bridge?.destroy()
         bridge = null
         inputRoot = null
@@ -329,6 +334,28 @@ class NepaliImeService : InputMethodService(), ImeHost {
     }
 
     override fun hasVoiceInputMethod(): Boolean = findEnabledVoiceSubtype() != null
+
+    override fun hasRecordAudioPermission(): Boolean =
+        np.com.nepalikeyboard.asr.VoicePermissionActivity.hasRecordAudioPermission(this)
+
+    override fun requestRecordAudioPermission(onResult: (Boolean) -> Unit) {
+        if (hasRecordAudioPermission()) {
+            onResult(true)
+            return
+        }
+        np.com.nepalikeyboard.asr.VoicePermissionBridge.setListener { granted ->
+            serviceScope.launch {
+                onResult(granted)
+            }
+        }
+        try {
+            np.com.nepalikeyboard.asr.VoicePermissionActivity.launch(this)
+        } catch (error: RuntimeException) {
+            KeyboardLog.w("VoicePermissionActivity launch failed: ${error.message}")
+            np.com.nepalikeyboard.asr.VoicePermissionBridge.setListener(null)
+            onResult(false)
+        }
+    }
 
     override fun switchToVoiceInputMethod() {
         val manager = try {

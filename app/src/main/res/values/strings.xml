@@ -30,6 +30,22 @@
     <string name="key_write_tools">Writing tools</string>
     <string name="key_voice">Voice typing</string>
 
+    <string name="voice_title">Shrota Swara</string>
+    <string name="voice_status_loading">Loading Shrota Swara…</string>
+    <string name="voice_status_listening">Listening…</string>
+    <string name="voice_status_processing">Finishing…</string>
+    <string name="voice_status_ready">Tap mic to speak</string>
+    <string name="voice_status_permission">Microphone access needed</string>
+    <string name="voice_status_error">Voice typing error</string>
+    <string name="voice_hint_speak">नेपालीमा बोल्नुहोस्… (On-device, private)</string>
+    <string name="voice_permission_body">Allow microphone access for fast, offline Nepali voice typing with Shrota Swara. Audio never leaves your phone.</string>
+    <string name="voice_permission_allow">Allow mic</string>
+    <string name="voice_done">Done</string>
+    <string name="voice_speak">Speak</string>
+    <string name="voice_retry">Try again</string>
+    <string name="voice_cancel">Cancel</string>
+    <string name="voice_system_fallback">System voice</string>
+
     <string name="write_fix">Fix</string>
     <string name="write_replace">Replace</string>
     <string name="write_hint">Tap Fix to check the selected text, or the whole field. Nothing leaves your phone.</string>

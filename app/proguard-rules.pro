@@ -81,3 +81,8 @@
 
 # ---- TinyLM engine (pure Kotlin, no native code) ---------------------------
 -keep class np.com.nepalikeyboard.tlm.** { *; }
+
+# ---- Shrota Swara on-device ASR & ONNX Runtime -----------------------------
+-keep class np.com.nepalikeyboard.asr.** { *; }
+-keep class ai.onnxruntime.** { *; }
+-dontwarn ai.onnxruntime.**

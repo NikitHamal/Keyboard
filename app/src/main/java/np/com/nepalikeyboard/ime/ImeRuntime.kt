@@ -178,6 +178,48 @@ class ImeRuntime private constructor(
         }
     }
 
+    @Volatile
+    private var asrEngine: np.com.nepalikeyboard.asr.ShrotaAsrEngine? = null
+    private val asrLock = Any()
+
+    /** True when the bundled Shrota Swara model assets are packaged in the APK. */
+    val hasBundledAsr: Boolean by lazy {
+        np.com.nepalikeyboard.asr.ShrotaAsrEngine.isBundledInAssets(context)
+    }
+
+    /**
+     * Loads the on-device Shrota Swara ONNX streaming engine once, off the main thread.
+     * Safe to call concurrently; returns null if assets are missing or initialization fails.
+     */
+    fun getOrLoadAsr(): np.com.nepalikeyboard.asr.ShrotaAsrEngine? {
+        asrEngine?.let { return it }
+        if (!hasBundledAsr) return null
+        return synchronized(asrLock) {
+            asrEngine ?: try {
+                val started = android.os.SystemClock.elapsedRealtime()
+                np.com.nepalikeyboard.asr.ShrotaAsrEngine.loadFromAssets(context).also { loaded ->
+                    asrEngine = loaded
+                    KeyboardLog.d(
+                        "Shrota Swara (${loaded.meta.version}) ready in " +
+                            "${android.os.SystemClock.elapsedRealtime() - started} ms",
+                    )
+                }
+            } catch (error: Throwable) {
+                KeyboardLog.e("Shrota Swara load failed", error)
+                np.com.nepalikeyboard.util.CrashLog.note(context, "Shrota Swara load failed", error)
+                null
+            }
+        }
+    }
+
+    /** Releases the ONNX Runtime ASR session to reclaim native memory when idle or destroyed. */
+    fun releaseAsr() {
+        synchronized(asrLock) {
+            asrEngine?.close()
+            asrEngine = null
+        }
+    }
+
     companion object {
         @Volatile
         private var instance: ImeRuntime? = null
