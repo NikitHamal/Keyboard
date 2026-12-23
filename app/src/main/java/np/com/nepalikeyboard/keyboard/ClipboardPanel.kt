@@ -71,7 +71,7 @@ fun ClipboardPanel(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            PanelChip(
+            PanelActionChip(
                 label = stringResource(R.string.key_letters),
                 tokens = tokens,
                 onClick = { sink.onPanelRequested(ImePanel.CLIPBOARD) },
@@ -85,7 +85,7 @@ fun ClipboardPanel(
             )
 
             if (!state.isSecure && state.clipboardEnabled && entries.isNotEmpty()) {
-                PanelChip(
+                PanelActionChip(
                     label = stringResource(R.string.clipboard_clear_all),
                     tokens = tokens,
                     onClick = { sink.onClipboardCleared() },
@@ -197,30 +197,6 @@ private fun RowAction(
             contentDescription = null,
             tint = if (highlighted) tokens.iconTintActive else tokens.iconTint,
             modifier = Modifier.size(20.dp),
-        )
-    }
-}
-
-@Composable
-private fun PanelChip(
-    label: String,
-    tokens: KeyboardTokens,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .height(tokens.toolbarHeight - 4.dp)
-            .clip(RoundedCornerShape(tokens.functionCornerRadius))
-            .background(tokens.functionKeyBackground)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            style = latinStyle(13.sp, FontWeight.Medium),
-            color = tokens.functionKeyLabel,
-            maxLines = 1,
         )
     }
 }

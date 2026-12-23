@@ -1,7 +1,6 @@
 package np.com.nepalikeyboard.keyboard
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Arrangement
@@ -85,10 +84,12 @@ fun LayoutPanel(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            PanelAction(
+            PanelActionChip(
                 label = stringResource(R.string.key_letters),
                 tokens = tokens,
                 onClick = { sink.onPanelRequested(ImePanel.LAYOUT) },
+                height = null,
+                minHeight = tokens.toolbarHeight,
             )
             Text(
                 text = stringResource(R.string.layout_sheet_title),
@@ -156,15 +157,19 @@ fun LayoutPanel(
 
             Spacer(Modifier.height(2.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                PanelAction(
+                PanelActionChip(
                     label = stringResource(R.string.key_language_switch),
                     tokens = tokens,
                     onClick = { sink.onSwitchInputMethod() },
+                    height = null,
+                    minHeight = tokens.toolbarHeight,
                 )
-                PanelAction(
+                PanelActionChip(
                     label = stringResource(R.string.settings_title),
                     tokens = tokens,
                     onClick = { sink.onOpenSettings() },
+                    height = null,
+                    minHeight = tokens.toolbarHeight,
                 )
             }
             Spacer(Modifier.height(4.dp))
@@ -310,30 +315,6 @@ private fun LabeledSlider(
             onValueChangeFinished = { onValueChangeFinished(current.floatValue) },
             valueRange = valueRange,
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-        )
-    }
-}
-
-@Composable
-private fun PanelAction(
-    label: String,
-    tokens: KeyboardTokens,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .heightIn(min = tokens.toolbarHeight)
-            .clip(RoundedCornerShape(tokens.functionCornerRadius))
-            .background(tokens.functionKeyBackground)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            style = latinStyle(13.sp, FontWeight.Medium),
-            color = tokens.functionKeyLabel,
-            maxLines = 1,
         )
     }
 }
