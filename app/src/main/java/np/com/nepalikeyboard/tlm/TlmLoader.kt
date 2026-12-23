@@ -44,14 +44,59 @@ object TlmLoader {
         throw e.cause ?: e
     }
 
-    private fun loadLexicon(read: (String) -> ByteArray): Pair<ByteArray, TlmLexicon> {
+    internal var cacheWriteExecutor: (Runnable) -> Unit = { task ->
+        Thread(task, "tlm-lex-cache").apply { isDaemon = true }.start()
+    }
+
+    private fun scheduleLexiconCacheWrite(
+        lex: TlmLexicon,
+        sourceSize: Int,
+        sourceCrc32: Int,
+        writeLexiconCache: (ByteArray) -> Unit,
+    ) {
+        try {
+            cacheWriteExecutor(
+                Runnable {
+                    try {
+                        val encoded = lex.encodeTlx1(sourceSize, sourceCrc32)
+                        writeLexiconCache(encoded)
+                    } catch (error: Throwable) {
+                        notes.add("Binary lexicon cache write failed: $error")
+                    }
+                },
+            )
+        } catch (error: Throwable) {
+            notes.add("Binary lexicon cache scheduling failed: $error")
+        }
+    }
+
+    internal fun loadLexicon(
+        read: (String) -> ByteArray,
+        readLexiconCache: (() -> ByteArray?)? = null,
+        writeLexiconCache: ((ByteArray) -> Unit)? = null,
+    ): Pair<ByteArray, TlmLexicon> {
         val tsvBytes = read("lex_ne.tsv")
         val sourceCrc = CRC32().apply { update(tsvBytes) }.value.toInt()
-        val lex = try {
-            TlmLexicon(read("lex_ne.tlx"), tsvBytes.size, sourceCrc)
+        var cacheError: Exception? = null
+        if (readLexiconCache != null) {
+            try {
+                val cachedBytes = readLexiconCache()
+                if (cachedBytes != null) {
+                    return tsvBytes to TlmLexicon(cachedBytes, tsvBytes.size, sourceCrc)
+                }
+            } catch (error: Exception) {
+                cacheError = error
+            }
+        }
+        try {
+            return tsvBytes to TlmLexicon(read("lex_ne.tlx"), tsvBytes.size, sourceCrc)
         } catch (error: Exception) {
-            notes.add("Binary lexicon unavailable, using TSV fallback: $error")
-            TlmLexicon(tsvBytes.decodeToString())
+            val reason = cacheError ?: error
+            notes.add("Binary lexicon unavailable, using TSV fallback: $reason")
+        }
+        val lex = TlmLexicon(tsvBytes.decodeToString())
+        if (writeLexiconCache != null) {
+            scheduleLexiconCacheWrite(lex, tsvBytes.size, sourceCrc, writeLexiconCache)
         }
         return tsvBytes to lex
     }
@@ -78,8 +123,15 @@ object TlmLoader {
      * [read] returns the bytes of a file under `assets/tlm/` (Android assets in the app, plain files in the JVM harness).
      * [full] also loads any optional ensemble or stem LM from older model configurations.
      * Disable [usePrefixes] when regenerating the table so every score comes from the current model.
+     * Optional [readLexiconCache] and [writeLexiconCache] hooks enable on-device `TLX1` caching without blocking startup.
      */
-    fun load(read: (String) -> ByteArray, full: Boolean = true, usePrefixes: Boolean = true): HybridEngine {
+    fun load(
+        read: (String) -> ByteArray,
+        full: Boolean = true,
+        usePrefixes: Boolean = true,
+        readLexiconCache: (() -> ByteArray?)? = null,
+        writeLexiconCache: ((ByteArray) -> Unit)? = null,
+    ): HybridEngine {
         val threadCounter = AtomicInteger(1)
         val pool = Executors.newFixedThreadPool(3) { r ->
             Thread(r, "tlm-load-${threadCounter.getAndIncrement()}").apply { isDaemon = true }
@@ -99,7 +151,7 @@ object TlmLoader {
         var prefixesReadError: Exception? = null
         try {
             // Start the lexicon immediately so its I/O and map population overlap with JSON/neural/ctx setup.
-            val lexFuture = pool.submit(Callable { loadLexicon(read) })
+            val lexFuture = pool.submit(Callable { loadLexicon(read, readLexiconCache, writeLexiconCache) })
 
             cfgBytes = read("config.json")
             vocabBytes = read("vocab.json")

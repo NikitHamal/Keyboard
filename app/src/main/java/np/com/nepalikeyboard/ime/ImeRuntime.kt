@@ -120,8 +120,22 @@ class ImeRuntime private constructor(
                 // Helper threads that split candidate scoring run at display priority, like the inference worker.
                 TlmTuning.threadInit = Runnable { WorkerThreads.boost() }
                 val reader: (String) -> ByteArray = { name -> context.assets.open("tlm/$name").use { it.readBytes() } }
+                val lexiconCacheFile = runCatching {
+                    context.noBackupFilesDir?.let { dir ->
+                        java.io.File(java.io.File(dir, "tlm"), np.com.nepalikeyboard.tlm.TlmLexiconCache.CACHE_FILE_NAME)
+                    }
+                }.getOrNull()
                 // Phase 1: main model only, so the keyboard answers as soon as possible.
-                val engine = TlmLoader.load(reader, full = false)
+                val engine = TlmLoader.load(
+                    read = reader,
+                    full = false,
+                    readLexiconCache = lexiconCacheFile?.let { file ->
+                        { np.com.nepalikeyboard.tlm.TlmLexiconCache.read(file) }
+                    },
+                    writeLexiconCache = lexiconCacheFile?.let { file ->
+                        { bytes -> np.com.nepalikeyboard.tlm.TlmLexiconCache.writeAtomically(file, bytes) }
+                    },
+                )
                 engine.chatKeepEnabled = settings.current.nepanglishChatKeep
                 tlm = engine
                 _tlmReady.value = true
