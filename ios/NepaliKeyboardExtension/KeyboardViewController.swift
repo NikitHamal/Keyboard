@@ -20,6 +20,34 @@ private final class ProxyDocumentSink: TextDocumentSink {
     func deleteBackward() {
         provider().deleteBackward()
     }
+
+    func adjustTextPosition(byCharacterOffset offset: Int) {
+        provider().adjustTextPosition(byCharacterOffset: offset)
+    }
+}
+
+@MainActor
+private final class KeyboardHaptics {
+    private let impactGenerator: UIImpactFeedbackGenerator
+
+    init() {
+        self.impactGenerator = UIImpactFeedbackGenerator(style: .light)
+        self.impactGenerator.prepare()
+    }
+
+    func prepare() {
+        impactGenerator.prepare()
+    }
+
+    func keyPressed() {
+        impactGenerator.impactOccurred()
+        impactGenerator.prepare()
+    }
+
+    func trackpadActivated() {
+        impactGenerator.impactOccurred(intensity: 1.0)
+        impactGenerator.prepare()
+    }
 }
 
 @MainActor
@@ -31,11 +59,16 @@ final class KeyboardExtensionViewModel: ObservableObject {
     @Published var engineReady: Bool = false
     @Published var showGlobeKey: Bool = true
     @Published var theme: KeyboardTheme = .system
+    @Published var isTrackpadMode: Bool = false
 
     private let composer = RomanComposer()
     private let inference = TlmInferenceActor()
     private let preferences = KeyboardPreferences()
+    private let haptics = KeyboardHaptics()
+    private var trackpadStepper = TrackpadCursorStepper(pointsPerCharacter: 10.0)
     private var activeTask: Task<Void, Never>?
+    private var backspaceRepeatTask: Task<Void, Never>?
+    private var didBackspaceRepeat = false
     private var ignoreNextTextChange = false
 
     private weak var controller: KeyboardViewController?
@@ -74,6 +107,85 @@ final class KeyboardExtensionViewModel: ObservableObject {
                 // Keep keyboard responsive even if model assets fail to load.
             }
         }
+    }
+
+    func prepareHaptics() {
+        haptics.prepare()
+    }
+
+    func triggerKeyPressHaptic() {
+        haptics.keyPressed()
+    }
+
+    func handleInputModeList(from view: UIView, with event: UIEvent) {
+        guard let controller = controller else { return }
+        if composer.isComposing {
+            commitCurrent(trailing: "")
+        }
+        controller.handleInputModeList(from: view, with: event)
+    }
+
+    func beginBackspacePress() {
+        guard controller != nil else { return }
+        stopBackspaceRepeat(refreshSuggestion: false)
+        didBackspaceRepeat = false
+        haptics.keyPressed()
+        handleBackspace()
+
+        backspaceRepeatTask = Task { [weak self] in
+            // Initial hold delay before repeat starts (~400ms).
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            var tick = 0
+            while !Task.isCancelled {
+                guard let self = self, self.controller != nil else { return }
+                self.didBackspaceRepeat = true
+                self.performBackspaceRepeatTick()
+                tick += 1
+                // Smoothly accelerate from 100ms down to 45ms per tick.
+                let intervalMs = max(45, 100 - tick * 5)
+                try? await Task.sleep(nanoseconds: UInt64(intervalMs) * 1_000_000)
+            }
+        }
+    }
+
+    func endBackspacePress() {
+        stopBackspaceRepeat(refreshSuggestion: didBackspaceRepeat)
+        didBackspaceRepeat = false
+    }
+
+    func beginTrackpadMode() {
+        guard controller != nil else { return }
+        if composer.isComposing {
+            commitCurrent(trailing: "")
+        } else {
+            activeTask?.cancel()
+            _ = inference.beginKeystrokeGeneration()
+        }
+        trackpadStepper.reset()
+        isTrackpadMode = true
+        haptics.trackpadActivated()
+    }
+
+    func updateTrackpadDrag(deltaX: CGFloat) {
+        guard controller != nil, isTrackpadMode else { return }
+        let offset = trackpadStepper.consume(deltaX: Double(deltaX))
+        guard offset != 0 else { return }
+        ignoreNextTextChange = true
+        composer.moveCursor(byCharacterOffset: offset, in: proxySink)
+        chips = composer.chips
+    }
+
+    func endTrackpadMode() {
+        trackpadStepper.reset()
+        if isTrackpadMode {
+            isTrackpadMode = false
+        }
+    }
+
+    func cancelTransientInteractions() {
+        stopBackspaceRepeat(refreshSuggestion: false)
+        didBackspaceRepeat = false
+        endTrackpadMode()
     }
 
     func handleExternalTextChange() {
@@ -166,6 +278,23 @@ final class KeyboardExtensionViewModel: ObservableObject {
             scheduleSuggestion()
         } else {
             activeTask?.cancel()
+            _ = inference.beginKeystrokeGeneration()
+        }
+    }
+
+    private func performBackspaceRepeatTick() {
+        activeTask?.cancel()
+        _ = inference.beginKeystrokeGeneration()
+        ignoreNextTextChange = true
+        _ = composer.handleBackspace(in: proxySink)
+        chips = composer.chips
+    }
+
+    private func stopBackspaceRepeat(refreshSuggestion: Bool) {
+        backspaceRepeatTask?.cancel()
+        backspaceRepeatTask = nil
+        if refreshSuggestion && composer.isComposing {
+            scheduleSuggestion()
         }
     }
 
@@ -243,6 +372,16 @@ public final class KeyboardViewController: UIInputViewController {
         ])
         host.didMove(toParent: self)
         hostingController = host
+    }
+
+    public override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        viewModel?.prepareHaptics()
+    }
+
+    public override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        viewModel?.cancelTransientInteractions()
     }
 
     public override func textDidChange(_ textInput: UITextInput?) {

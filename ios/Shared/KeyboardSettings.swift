@@ -21,7 +21,9 @@ public enum KeyboardTheme: String, CaseIterable, Identifiable, Sendable {
         public let background: Color
         public let stripBackground: Color
         public let keyFace: Color
+        public let keyFacePressed: Color
         public let actionKeyFace: Color
+        public let actionKeyFacePressed: Color
         public let keyText: Color
         public let chipBackground: Color
         public let primaryChipBackground: Color
@@ -37,7 +39,9 @@ public enum KeyboardTheme: String, CaseIterable, Identifiable, Sendable {
                 background: Color(red: 0.82, green: 0.84, blue: 0.87),
                 stripBackground: Color(red: 0.87, green: 0.89, blue: 0.91),
                 keyFace: .white,
+                keyFacePressed: Color(red: 0.78, green: 0.80, blue: 0.84),
                 actionKeyFace: Color(red: 0.68, green: 0.71, blue: 0.76),
+                actionKeyFacePressed: Color(red: 0.56, green: 0.60, blue: 0.66),
                 keyText: Color(red: 0.10, green: 0.11, blue: 0.13),
                 chipBackground: Color(red: 0.95, green: 0.96, blue: 0.98),
                 primaryChipBackground: Color(red: 0.08, green: 0.45, blue: 0.43),
@@ -49,7 +53,9 @@ public enum KeyboardTheme: String, CaseIterable, Identifiable, Sendable {
                 background: Color(red: 0.11, green: 0.12, blue: 0.14),
                 stripBackground: Color(red: 0.14, green: 0.15, blue: 0.18),
                 keyFace: Color(red: 0.24, green: 0.25, blue: 0.28),
+                keyFacePressed: Color(red: 0.38, green: 0.40, blue: 0.45),
                 actionKeyFace: Color(red: 0.18, green: 0.19, blue: 0.22),
+                actionKeyFacePressed: Color(red: 0.30, green: 0.32, blue: 0.36),
                 keyText: .white,
                 chipBackground: Color(red: 0.21, green: 0.22, blue: 0.25),
                 primaryChipBackground: Color(red: 0.13, green: 0.58, blue: 0.55),
@@ -61,7 +67,9 @@ public enum KeyboardTheme: String, CaseIterable, Identifiable, Sendable {
                 background: Color(red: 0.91, green: 0.88, blue: 0.82),
                 stripBackground: Color(red: 0.94, green: 0.91, blue: 0.86),
                 keyFace: Color(red: 0.99, green: 0.98, blue: 0.95),
+                keyFacePressed: Color(red: 0.85, green: 0.81, blue: 0.74),
                 actionKeyFace: Color(red: 0.82, green: 0.77, blue: 0.70),
+                actionKeyFacePressed: Color(red: 0.71, green: 0.65, blue: 0.57),
                 keyText: Color(red: 0.17, green: 0.14, blue: 0.11),
                 chipBackground: Color(red: 0.97, green: 0.95, blue: 0.90),
                 primaryChipBackground: Color(red: 0.72, green: 0.24, blue: 0.20),
