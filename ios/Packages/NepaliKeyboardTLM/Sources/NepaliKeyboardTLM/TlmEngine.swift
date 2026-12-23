@@ -94,11 +94,25 @@ public enum TlmKeys {
     }
 
     public static func rkey(_ r: String) -> String {
-        var s = ""
-        s.reserveCapacity(r.utf8.count)
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(r.utf8.count)
+        var runByte: UInt8 = 0
+        var runLen = 0
         for b in r.lowercased().utf8 where b >= UInt8(ascii: "a") && b <= UInt8(ascii: "z") {
-            s.append(Character(UnicodeScalar(b)))
+            if b == runByte {
+                runLen += 1
+                if runLen == 3 {
+                    bytes.removeLast()
+                } else if runLen < 3 {
+                    bytes.append(b)
+                }
+            } else {
+                runByte = b
+                runLen = 1
+                bytes.append(b)
+            }
         }
+        var s = String(decoding: bytes, as: UTF8.self)
         for (a, b) in rcl {
             s = s.scalarReplacing(a, with: b)
         }
@@ -403,8 +417,7 @@ private let IRAHE_ROMAN = compileRegex("irahe(chh|x)")
 private let SAK_RE = compileRegex("^सक(ेको|ेका|्यो|ियो|ेँ|्यौं|ेछ|्छ|्छु|ेन)")
 private let PAR_TAIL_RE = compileRegex("(्न|ान|उन)$")
 private let PARA_RE = compileRegex("^paraa?$")
-private let NORM_VOWEL_RE = compileRegex("([aeiou])\\1{3,}")
-private let NORM_CONS_RE = compileRegex("([^aeiou])\\1{3,}")
+private let NORM_RUN_RE = compileRegex("([a-zA-Z])\\1{2,}")
 private let ALT_YE_RE = compileRegex("^ye(?=[a-z]{2})")
 private let ALT_TE_RE = compileRegex("^te(?=[sht])")
 private let ALT_IRAKHE_RE = compileRegex("irakhe")
@@ -437,8 +450,7 @@ private func isDevl(_ c: UnicodeScalar) -> Bool {
 }
 
 public func normRoman(_ w: String) -> String {
-    let step1 = regexReplace(NORM_VOWEL_RE, w, "$1$1")
-    return regexReplace(NORM_CONS_RE, step1, "$1")
+    regexReplace(NORM_RUN_RE, w, "$1")
 }
 
 public func altRoman(_ w: String) -> String {

@@ -266,4 +266,44 @@ final class TlmParityTests: XCTestCase {
         XCTAssertEqual(try engine.transliterate("'ghar'"), "'घर'")
         XCTAssertEqual(try engine.transliterate("\u{2018}ghar\u{2019}"), "\u{2018}घर\u{2019}")
     }
+
+    func testNormRomanAndRkeyCollapseThreePlusLetterRuns() {
+        let normCases: [(String, String)] = [
+            ("merooo", "mero"),
+            ("thyooo", "thyo"),
+            ("parneeeee", "parne"),
+            ("ayoooo", "ayo"),
+            ("lathiii", "lathi"),
+            ("haruuu", "haru"),
+            ("dhanyabaadddd", "dhanyabaad"),
+            ("paraaaaa", "para"),
+            ("hellooo", "hello"),
+            ("phool", "phool"),
+            ("geet", "geet"),
+            ("shree", "shree"),
+            ("paraa", "paraa"),
+            ("1000", "1000"),
+            ("...", "..."),
+        ]
+        for (inp, want) in normCases {
+            XCTAssertEqual(normRoman(inp), want, "normRoman(\(inp))")
+        }
+
+        let rkeyCases: [(String, String)] = [
+            ("merooo", TlmKeys.dkey("मेरो")),
+            ("thyooo", TlmKeys.dkey("थ्यो")),
+            ("parneeeee", TlmKeys.dkey("पर्ने")),
+            ("ayoooo", TlmKeys.dkey("आयो")),
+            ("lathiii", TlmKeys.dkey("लाठी")),
+            ("haruuu", TlmKeys.dkey("हरू")),
+            ("dhanyabaadddd", TlmKeys.dkey("धन्यवाद")),
+            ("phool", TlmKeys.dkey("फूल")),
+            ("geet", TlmKeys.dkey("गीत")),
+            ("shree", TlmKeys.dkey("श्री")),
+            ("paraa", TlmKeys.dkey("पारा")),
+        ]
+        for (inp, want) in rkeyCases {
+            XCTAssertEqual(TlmKeys.rkey(inp), want, "TlmKeys.rkey(\(inp))")
+        }
+    }
 }
