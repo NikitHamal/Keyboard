@@ -39,6 +39,7 @@ data class SettingsSnapshot(
     val cursorGlideSpeed: Float = 1.0f,
     val longPressSymbols: Boolean = true,
     val clipboardEnabled: Boolean = true,
+    val voiceDownloadWifiOnly: Boolean = false,
     val onboardingCompleted: Boolean = false,
     val schemaVersion: Int = SETTINGS_SCHEMA_VERSION,
 ) {

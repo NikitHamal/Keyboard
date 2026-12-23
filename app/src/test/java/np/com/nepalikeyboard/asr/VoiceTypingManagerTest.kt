@@ -100,6 +100,11 @@ class VoiceTypingManagerTest {
             manager.showPermissionRequired(systemFallbackAvailable = false)
             assertEquals(VoiceStatus.PERMISSION_REQUIRED, manager.state.status)
             assertFalse(manager.state.systemFallbackAvailable)
+            assertFalse(manager.state.permissionPermanentlyDenied)
+
+            manager.showPermissionRequired(systemFallbackAvailable = true, permanentlyDenied = true)
+            assertEquals(VoiceStatus.PERMISSION_REQUIRED, manager.state.status)
+            assertTrue(manager.state.permissionPermanentlyDenied)
         } finally {
             manager.destroy()
             scope.cancel()
