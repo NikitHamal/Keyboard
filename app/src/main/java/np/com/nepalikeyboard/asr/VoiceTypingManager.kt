@@ -30,12 +30,19 @@ internal class VoiceTypingManager(
     private val onFinalTranscript: (String) -> Unit,
     private val recorderFactory: () -> VoiceAudioCapture = { VoiceAudioRecorder() },
     private val inferenceDispatcher: CoroutineDispatcher? = null,
+    private val isAedReady: () -> Boolean = { false },
 ) {
-    private data class AudioPacket(
-        val pcm: FloatArray,
-        val length: Int,
-        val meterLevel: Float,
-    )
+    private sealed interface LoopEvent {
+        class Audio(
+            val pcm: FloatArray,
+            val length: Int,
+            val meterLevel: Float,
+        ) : LoopEvent
+
+        class FlushUtterance(
+            val trailingPunctuation: String?,
+        ) : LoopEvent
+    }
 
     private val ownedExecutor = if (inferenceDispatcher == null) {
         Executors.newSingleThreadExecutor { r ->
@@ -50,7 +57,7 @@ internal class VoiceTypingManager(
 
     private var activeRecorder: VoiceAudioCapture? = null
     private var sessionJob: Job? = null
-    private var audioChannel: Channel<AudioPacket>? = null
+    private var audioChannel: Channel<LoopEvent>? = null
     private var currentState: VoiceTypingState = VoiceTypingState()
     private var generation: Long = 0L
 
@@ -59,7 +66,7 @@ internal class VoiceTypingManager(
     fun start(systemFallbackAvailable: Boolean) {
         stopInternal(commitFinal = false, nextStatus = VoiceStatus.LOADING_MODEL, systemFallbackAvailable = systemFallbackAvailable)
         val runGen = ++generation
-        val channel = Channel<AudioPacket>(capacity = 48, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        val channel = Channel<LoopEvent>(capacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         audioChannel = channel
 
         emit(
@@ -70,6 +77,8 @@ internal class VoiceTypingManager(
                 isSpeaking = false,
                 errorMessage = null,
                 systemFallbackAvailable = systemFallbackAvailable,
+                aedRescorerReady = isAedReady(),
+                aedDownloading = currentState.aedDownloading,
             ),
         )
 
@@ -89,6 +98,7 @@ internal class VoiceTypingManager(
                         meterLevel = 0f,
                         isSpeaking = false,
                         errorMessage = "Voice model unavailable on this device",
+                        aedRescorerReady = isAedReady(),
                     ),
                 )
                 return@launch
@@ -101,7 +111,7 @@ internal class VoiceTypingManager(
                     override fun onAudioChunk(pcm: FloatArray, length: Int, meterLevel: Float) {
                         // Copy slice so the audio thread can immediately reuse its read buffer.
                         val copy = pcm.copyOf(length)
-                        channel.trySend(AudioPacket(copy, length, meterLevel))
+                        channel.trySend(LoopEvent.Audio(copy, length, meterLevel))
                     }
 
                     override fun onError(message: String, cause: Throwable?) {
@@ -133,6 +143,7 @@ internal class VoiceTypingManager(
                     meterLevel = 0f,
                     isSpeaking = false,
                     errorMessage = null,
+                    aedRescorerReady = engine.hasAedRescorer || isAedReady(),
                 ),
             )
 
@@ -141,8 +152,32 @@ internal class VoiceTypingManager(
     }
 
     /**
+     * Flushes the current partial utterance on the inference loop (optionally appending
+     * [trailingPunctuation] such as `।`, `,`, `?`, or `\n`) and keeps listening for
+     * subsequent sentences without stopping the microphone.
+     */
+    fun flushCurrentUtterance(trailingPunctuation: String? = null) {
+        if (currentState.status == VoiceStatus.LISTENING) {
+            audioChannel?.trySend(LoopEvent.FlushUtterance(trailingPunctuation))
+        }
+    }
+
+    /**
+     * Updates optional AED rescorer availability / download state shown in the VoicePanel.
+     */
+    fun setAedStatus(ready: Boolean, downloading: Boolean) {
+        emit(
+            currentState.copy(
+                aedRescorerReady = ready,
+                aedDownloading = downloading,
+            ),
+        )
+    }
+
+    /**
      * Stops microphone capture, flushes any remaining buffered audio through the final
-     * streaming chunk, and delivers the final transcript via [onFinalTranscript].
+     * streaming chunk, runs CTC beam search + AED rescoring, and delivers the final
+     * transcript via [onFinalTranscript].
      */
     fun stopAndCommit() {
         val runGen = generation
@@ -153,10 +188,12 @@ internal class VoiceTypingManager(
         if (currentState.status == VoiceStatus.LISTENING) {
             emit(currentState.copy(status = VoiceStatus.PROCESSING, meterLevel = 0f, isSpeaking = false))
         } else if (currentState.status != VoiceStatus.PROCESSING && currentState.partialText.isNotBlank()) {
-            val text = currentState.partialText.trim()
+            val text = SpokenPunctuationMapper.apply(currentState.partialText.trim())
             if (runGen == generation) {
                 emit(currentState.copy(status = VoiceStatus.IDLE, partialText = "", meterLevel = 0f, isSpeaking = false))
-                onFinalTranscript(text)
+                if (text.isNotEmpty()) {
+                    onFinalTranscript(text)
+                }
             }
         }
     }
@@ -219,46 +256,99 @@ internal class VoiceTypingManager(
 
     private suspend fun runStreamingLoop(
         engine: ShrotaAsrEngine,
-        channel: Channel<AudioPacket>,
+        channel: Channel<LoopEvent>,
         runGen: Long,
     ) {
         val vad = VoiceActivityTracker()
         var streamSession: ShrotaAsrEngine.StreamingSession? = null
         var lastPartial = ""
-        var autoStopped = false
         var timedOutSilent = false
 
         try {
             streamSession = withContext(inferDispatcher) { engine.openStreamingSession(enableWhisperAgc = true) }
 
-            for (packet in channel) {
+            for (event in channel) {
                 if (runGen != generation) break
-                val vadSnap = vad.update(packet.pcm, packet.length)
-                val result = withContext(inferDispatcher) {
-                    streamSession.feedPcm(packet.pcm, packet.length)
-                }
-                if (runGen != generation) break
+                when (event) {
+                    is LoopEvent.FlushUtterance -> {
+                        val finalized = withContext(inferDispatcher) {
+                            streamSession.finalizeUtterance()
+                        }
+                        if (runGen != generation) break
+                        val baseText = finalized.text.trimEnd(' ', '\t').trimStart(' ', '\t')
+                        val punct = event.trailingPunctuation
+                        val combined = when {
+                            baseText.isEmpty() && !punct.isNullOrEmpty() -> punct
+                            baseText.isNotEmpty() && !punct.isNullOrEmpty() -> {
+                                if (baseText.endsWith(punct)) baseText else "$baseText$punct"
+                            }
+                            else -> baseText
+                        }
+                        vad.reset()
+                        lastPartial = ""
+                        emit(
+                            currentState.copy(
+                                status = VoiceStatus.LISTENING,
+                                partialText = "",
+                                meterLevel = 0f,
+                                isSpeaking = false,
+                                errorMessage = null,
+                            ),
+                        )
+                        if (combined.isNotEmpty()) {
+                            onFinalTranscript(combined)
+                        }
+                    }
 
-                val textChanged = result.text != lastPartial
-                if (textChanged) lastPartial = result.text
+                    is LoopEvent.Audio -> {
+                        val vadSnap = vad.update(event.pcm, event.length)
+                        val result = withContext(inferDispatcher) {
+                            streamSession.feedPcm(event.pcm, event.length)
+                        }
+                        if (runGen != generation) break
 
-                emit(
-                    currentState.copy(
-                        status = VoiceStatus.LISTENING,
-                        partialText = lastPartial,
-                        meterLevel = packet.meterLevel,
-                        isSpeaking = vadSnap.isSpeaking,
-                        errorMessage = null,
-                    ),
-                )
+                        val textChanged = result.text != lastPartial
+                        if (textChanged) lastPartial = result.text
 
-                if (vadSnap.shouldAutoStop && lastPartial.isNotBlank()) {
-                    autoStopped = true
-                    break
-                }
-                if (vadSnap.timedOutWithoutSpeech && lastPartial.isBlank()) {
-                    timedOutSilent = true
-                    break
+                        emit(
+                            currentState.copy(
+                                status = VoiceStatus.LISTENING,
+                                partialText = lastPartial,
+                                meterLevel = event.meterLevel,
+                                isSpeaking = vadSnap.isSpeaking,
+                                errorMessage = null,
+                            ),
+                        )
+
+                        if (vadSnap.shouldAutoStop && lastPartial.isNotBlank()) {
+                            // Continuous multi-sentence commit: finalize this utterance with
+                            // CTC beam search + AED rescoring + spoken punctuation and keep listening.
+                            val finalized = withContext(inferDispatcher) {
+                                streamSession.finalizeUtterance()
+                            }
+                            if (runGen != generation) break
+                            val committed = finalized.text.trimEnd(' ', '\t').trimStart(' ', '\t')
+                            vad.reset()
+                            lastPartial = ""
+                            emit(
+                                currentState.copy(
+                                    status = VoiceStatus.LISTENING,
+                                    partialText = "",
+                                    meterLevel = 0f,
+                                    isSpeaking = false,
+                                    errorMessage = null,
+                                ),
+                            )
+                            if (committed.isNotEmpty()) {
+                                onFinalTranscript(committed)
+                            }
+                            continue
+                        }
+                        if (vadSnap.timedOutWithoutSpeech && lastPartial.isBlank()) {
+                            timedOutSilent = true
+                            break
+                        }
+                    }
                 }
             }
 
@@ -288,7 +378,7 @@ internal class VoiceTypingManager(
             }
             if (runGen != generation) return
 
-            val finalText = finalResult.text.trim()
+            val finalText = finalResult.text.trimEnd(' ', '\t').trimStart(' ', '\t')
             emit(
                 currentState.copy(
                     status = VoiceStatus.IDLE,
@@ -300,8 +390,6 @@ internal class VoiceTypingManager(
             )
             if (finalText.isNotEmpty()) {
                 onFinalTranscript(finalText)
-            } else if (!autoStopped) {
-                // Keep panel open in IDLE so user can tap mic again cleanly.
             }
         } catch (error: Throwable) {
             if (runGen == generation) {
@@ -350,6 +438,8 @@ internal class VoiceTypingManager(
                 isSpeaking = false,
                 errorMessage = null,
                 systemFallbackAvailable = systemFallbackAvailable,
+                aedRescorerReady = isAedReady(),
+                aedDownloading = currentState.aedDownloading,
             ),
         )
     }

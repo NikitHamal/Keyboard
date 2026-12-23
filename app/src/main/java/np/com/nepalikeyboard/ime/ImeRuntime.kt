@@ -191,11 +191,25 @@ class ImeRuntime private constructor(
     fun isAsrModelReady(): Boolean =
         np.com.nepalikeyboard.asr.AsrModelStore.isModelReady(context)
 
+    /** True when the optional Shrota Swara AED rescorer (`aed_rescorer.int8.onnx`) is cached on disk. */
+    fun isAedRescorerReady(): Boolean =
+        np.com.nepalikeyboard.asr.AsrModelStore.isAedReady(context)
+
     /** Downloads and verifies the Shrota Swara ONNX weights (~30 MB) into app internal storage. */
     fun downloadAsrModel(
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
         isCancelled: () -> Boolean,
     ): java.io.File = np.com.nepalikeyboard.asr.AsrModelStore.downloadModel(
+        context = context,
+        onProgress = onProgress,
+        isCancelled = isCancelled,
+    )
+
+    /** Downloads and verifies the optional Shrota Swara AED rescorer (~5.49 MB) into app internal storage. */
+    fun downloadAedRescorer(
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+        isCancelled: () -> Boolean = { false },
+    ): java.io.File = np.com.nepalikeyboard.asr.AsrModelStore.downloadAedRescorer(
         context = context,
         onProgress = onProgress,
         isCancelled = isCancelled,
@@ -211,10 +225,18 @@ class ImeRuntime private constructor(
         return synchronized(asrLock) {
             asrEngine ?: try {
                 val started = android.os.SystemClock.elapsedRealtime()
-                np.com.nepalikeyboard.asr.ShrotaAsrEngine.loadFromAssets(context).also { loaded ->
+                val vocabBooster = np.com.nepalikeyboard.asr.LocalVocabularyBooster(
+                    isPersonalWord = { word -> learning.isPersonal(word) },
+                    isKeptLatinWord = { word -> learning.keepsLatin(word) },
+                    learnedHitCount = { word -> learning.hitCount(word) },
+                )
+                np.com.nepalikeyboard.asr.ShrotaAsrEngine.loadFromAssets(
+                    context = context,
+                    userVocabularyBoost = vocabBooster::score,
+                ).also { loaded ->
                     asrEngine = loaded
                     KeyboardLog.d(
-                        "Shrota Swara (${loaded.meta.version}) ready in " +
+                        "Shrota Swara (${loaded.meta.version}, aed=${loaded.hasAedRescorer}) ready in " +
                             "${android.os.SystemClock.elapsedRealtime() - started} ms",
                     )
                 }
@@ -226,7 +248,7 @@ class ImeRuntime private constructor(
         }
     }
 
-    /** Releases the ONNX Runtime ASR session to reclaim native memory when idle or destroyed. */
+    /** Releases both the streaming ONNX ASR session and the AED rescorer session to reclaim native memory. */
     fun releaseAsr() {
         synchronized(asrLock) {
             asrEngine?.close()
