@@ -562,11 +562,22 @@ public final class HybridEngine {
     private let neural: TlmNeuralProtocol
     public let lexicon: TlmLexiconProtocol
     private let direct: [String: [String]]
-    private let keep: Set<String>
+    private let baseKeep: Set<String>
+    private let chatKeepWords: Set<String>
+    private let combinedKeep: Set<String>
+    private var activeKeep: Set<String>
     private let suffixes: [(String, String)]
     private let join: Set<String>
     private let p: TlmParams
     private let ctx: TlmCtxScorerProtocol?
+
+    /// When enabled, Nepanglish chat slang tokens (`keep_tiers.chat`) stay in Latin by default.
+    public var chatKeepEnabled: Bool {
+        didSet {
+            if oldValue == chatKeepEnabled { return }
+            activeKeep = chatKeepEnabled ? combinedKeep : baseKeep
+        }
+    }
 
     public var definitive: Set<String> = []
     public var modelFingerprint: UInt64 = 0
@@ -612,12 +623,19 @@ public final class HybridEngine {
         suffixes: [(String, String)],
         join: Set<String>,
         params: TlmParams = TlmParams(),
-        ctx: TlmCtxScorerProtocol? = nil
+        ctx: TlmCtxScorerProtocol? = nil,
+        keepTiers: [String: Set<String>] = [:],
+        chatKeepEnabled: Bool = true
     ) {
         self.neural = neural
         self.lexicon = lexicon
         self.direct = direct
-        self.keep = keep
+        self.baseKeep = keep
+        let chatWords = keepTiers["chat"] ?? []
+        self.chatKeepWords = chatWords
+        self.combinedKeep = chatWords.isEmpty ? keep : keep.union(chatWords)
+        self.chatKeepEnabled = chatKeepEnabled
+        self.activeKeep = chatKeepEnabled ? self.combinedKeep : self.baseKeep
         self.suffixes = suffixes
         self.join = join
         self.p = params
@@ -884,7 +902,8 @@ public final class HybridEngine {
         }
         let thr = (sent && !p.shBeam.isNaN) ? max(p.beamThr, p.shBeam) : p.beamThr
         let forceBeam = lang != "ne" || pool.isEmpty
-        let needsBeam = forceBeam || mx < thr
+        let needMinPool = !sent && pool.count < 3
+        let needsBeam = forceBeam || needMinPool || mx < thr
         if needsBeam {
             if lang == "ne" {
                 var c2Names: [String] = []
@@ -937,7 +956,8 @@ public final class HybridEngine {
 
         if lang == "ne" {
             let otherThr = (!sent && !p.shBeam.isNaN) ? max(p.beamThr, p.shBeam) : p.beamThr
-            if needsBeam == (forceBeam || mx < otherThr) {
+            let otherNeedMinPool = sent && pool.count < 3
+            if needsBeam == (forceBeam || otherNeedMinPool || mx < otherThr) {
                 cache.set(cacheKey(lang: lang, sent: !sent, w: w) + "|s", value: rankPool(w: w, lang: lang, sent: !sent, pool: pool))
             }
         }
@@ -994,6 +1014,27 @@ public final class HybridEngine {
                 if sc > cur.0 { best[m] = (sc, x.kind) }
             } else {
                 best[m] = (sc, x.kind)
+            }
+            if m != n {
+                if let curN = best[n] {
+                    if sc - 0.15 > curN.0 { best[n] = (sc - 0.15, x.kind) }
+                } else {
+                    best[n] = (sc - 0.15, x.kind)
+                }
+            }
+        }
+        if lang == "ne" && !sent && !best.isEmpty {
+            var tw: String? = nil
+            var ts = -1e9
+            for (k, v) in best where v.0 > ts {
+                ts = v.0
+                tw = k
+            }
+            if let tw = tw, tw.scalarContains("\u{0901}") {
+                let altNas = tw.scalarReplacing("\u{0901}", with: "\u{0902}")
+                if !best.contains(altNas) {
+                    best[altNas] = (ts - 0.85, "alt")
+                }
             }
         }
         let entries = best.map { TlmRankedEntry(word: $0.0, score: $0.1.0, kind: $0.1.1) }
@@ -1496,7 +1537,7 @@ public final class HybridEngine {
 
     public func keepsLatin(_ t: String) -> Bool {
         let k = normalizeKeepKey(t)
-        return keep.contains(k)
+        return activeKeep.contains(k)
             || (k.contains("'") && regexMatchesWhole(EN_CONTRACTION_RE, k))
             || (t.scalarCount >= 2 && t == t.uppercased())
     }

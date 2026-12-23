@@ -22,8 +22,23 @@ public enum TlmLoader {
         public let notes: [String]
     }
 
+    private static func parseKeepTiers(_ cfg: [String: Any]) -> [String: Set<String>] {
+        guard let tiersObj = cfg["keep_tiers"] as? [String: Any] else { return [:] }
+        var out: [String: Set<String>] = [:]
+        for (tier, value) in tiersObj {
+            if let list = value as? [String] {
+                out[tier] = Set(list)
+            }
+        }
+        return out
+    }
+
     /// Loads the engine from a directory containing the packed `assets/tlm/` files.
-    public static func load(from directoryURL: URL, usePrefixes: Bool = true) throws -> LoadResult {
+    public static func load(
+        from directoryURL: URL,
+        usePrefixes: Bool = true,
+        chatKeepEnabled: Bool = true
+    ) throws -> LoadResult {
         try load(
             readData: { name in
                 let url = directoryURL.appendingPathComponent(name)
@@ -32,12 +47,17 @@ public enum TlmLoader {
                 }
                 return try Data(contentsOf: url, options: .mappedIfSafe)
             },
-            usePrefixes: usePrefixes
+            usePrefixes: usePrefixes,
+            chatKeepEnabled: chatKeepEnabled
         )
     }
 
     /// Loads the engine using a custom asset data provider (useful for tests, bundle lookups, or corrupt-table fallback checks).
-    public static func load(readData: (String) throws -> Data, usePrefixes: Bool = true) throws -> LoadResult {
+    public static func load(
+        readData: (String) throws -> Data,
+        usePrefixes: Bool = true,
+        chatKeepEnabled: Bool = true
+    ) throws -> LoadResult {
         var notes: [String] = []
         var fingerprint = TlmPrefixTable.Fingerprint()
 
@@ -122,6 +142,7 @@ public enum TlmLoader {
         }
         let join = Set((cfg["join"] as? [String]) ?? [])
         let keep = Set((cfg["keep"] as? [String]) ?? [])
+        let keepTiers = parseKeepTiers(cfg)
         let params = TlmParams.fromConfig((cfg["hybrid"] as? [String: Any]) ?? [:])
 
         var ctx: TlmCtxScorerProtocol? = nil
@@ -148,7 +169,9 @@ public enum TlmLoader {
             suffixes: suffixes,
             join: join,
             params: params,
-            ctx: ctx
+            ctx: ctx,
+            keepTiers: keepTiers,
+            chatKeepEnabled: chatKeepEnabled
         )
         engine.modelFingerprint = fingerprint.value
         engine.definitive = definitive
