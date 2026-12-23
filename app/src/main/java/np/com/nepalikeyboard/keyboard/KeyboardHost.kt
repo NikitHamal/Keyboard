@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.GridView
@@ -232,6 +233,12 @@ fun KeyboardHost(
                     modifier = Modifier.fillMaxSize(),
                 )
 
+                ImePanel.HANDWRITING -> HandwritingPanel(
+                    state = state,
+                    sink = sink,
+                    modifier = Modifier.fillMaxSize(),
+                )
+
                 ImePanel.NONE -> OneHandedFrame(
                     side = state.oneHanded,
                     widthFraction = state.oneHandedWidthFraction,
@@ -333,7 +340,8 @@ private fun TopBar(
 ) {
     val tokens = LocalKeyboardTokens.current
     val hasUndo = state.undo != null && !state.isSecure
-    val hasSuggestions = state.suggestionsVisible && (state.candidates.isNotEmpty() || state.romanBuffer.isNotEmpty())
+    val hasSuggestions = (state.suggestionsVisible || state.panel == ImePanel.HANDWRITING) &&
+        (state.candidates.isNotEmpty() || state.romanBuffer.isNotEmpty())
     val showStrip = hasSuggestions || hasUndo || state.isSecure
     var expanded by remember(state.panel, state.undo) { mutableStateOf(false) }
     val toolsShown = state.toolbarVisible && (expanded || !showStrip)
@@ -423,6 +431,15 @@ private fun KeyboardToolbar(
                     tokens = tokens,
                     selected = state.panel == ImePanel.WRITE,
                     onClick = { onDismissMore(); sink.onPanelRequested(ImePanel.WRITE) },
+                )
+            }
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                ToolbarIconButton(
+                    icon = Icons.Filled.Draw,
+                    description = stringResource(R.string.key_handwriting),
+                    tokens = tokens,
+                    selected = state.panel == ImePanel.HANDWRITING,
+                    onClick = { onDismissMore(); sink.onPanelRequested(ImePanel.HANDWRITING) },
                 )
             }
         }

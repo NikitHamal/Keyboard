@@ -27,7 +27,33 @@
     <string name="key_change_mode">Change input mode. Current: %1$s</string>
     <string name="key_more_actions">More keyboard actions</string>
     <string name="key_write_tools">Writing tools</string>
+    <string name="key_handwriting">Handwriting</string>
     <string name="key_voice">Voice typing</string>
+
+    <string name="handwriting_title">Handwriting</string>
+    <string name="handwriting_status_download_needed">Model not downloaded</string>
+    <string name="handwriting_status_downloading">Downloading %1$d%%</string>
+    <string name="handwriting_status_loading">Loading handwriting…</string>
+    <string name="handwriting_status_ready">Draw in Devanagari</string>
+    <string name="handwriting_status_basic_mode">Basic offline mode</string>
+    <string name="handwriting_status_error">Handwriting error</string>
+    <string name="handwriting_download_chip">Get model</string>
+    <string name="handwriting_download_body">Download the Nepali handwriting model (~4 MB) once for accurate, offline Devanagari handwriting recognition.</string>
+    <string name="handwriting_download_action">Download (~4 MB)</string>
+    <string name="handwriting_basic_mode_action">Basic mode</string>
+    <string name="handwriting_downloading_progress">Downloading handwriting model… %1$d / %2$d MB</string>
+    <string name="handwriting_downloading_hint">You can switch back to ABC while this finishes.</string>
+    <string name="handwriting_cancel_download">Cancel download</string>
+    <string name="handwriting_retry">Try again</string>
+    <string name="handwriting_canvas_description">Devanagari handwriting pad</string>
+    <string name="handwriting_hint_draw">Draw Devanagari letters here…</string>
+    <string name="handwriting_undo">Undo stroke</string>
+    <string name="handwriting_clear">Clear pad</string>
+    <string name="handwriting_error_model_load">Could not load the handwriting model. Try downloading it again or use basic mode.</string>
+    <string name="handwriting_error_recognition">Could not recognize the strokes. Clear the pad and try drawing again.</string>
+    <string name="handwriting_error_download_network">Could not download the handwriting model. Check your internet connection and try again.</string>
+    <string name="handwriting_error_download_server">The handwriting model server could not be reached right now. Please try again later.</string>
+    <string name="handwriting_error_download_integrity">The downloaded handwriting model was incomplete. Tap Try again to download it cleanly.</string>
 
     <string name="voice_title">Voice typing</string>
     <string name="voice_status_download_needed">Model not downloaded</string>
