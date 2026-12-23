@@ -909,6 +909,437 @@ int TlmEngine::beam(
     return len;
 }
 
+// ---- Stage-2 bidirectional context reranker (TlmCtx) ----
+
+TlmCtx* TlmCtx::create(const uint8_t* bytes, size_t byteLen, int heads) {
+    if (bytes == nullptr || byteLen < 8 || heads <= 0) {
+        return nullptr;
+    }
+
+    ByteReader r{bytes, byteLen, 0};
+    if (bytes[0] != 'T' || bytes[1] != 'L' || bytes[2] != 'W' || bytes[3] != '1') {
+        return nullptr;
+    }
+    r.pos = 4;
+
+    int32_t nTensors = 0;
+    if (!r.readI32LE(nTensors) || nTensors <= 0) {
+        return nullptr;
+    }
+
+    std::unordered_map<std::string, ParsedTensor> meta;
+    meta.reserve(static_cast<size_t>(nTensors));
+    size_t totalSlabFloats = 0;
+
+    for (int32_t ti = 0; ti < nTensors; ++ti) {
+        uint16_t nameLen = 0;
+        if (!r.readU16LE(nameLen) || !r.has(nameLen)) {
+            return nullptr;
+        }
+        std::string name(reinterpret_cast<const char*>(r.data + r.pos), nameLen);
+        r.pos += nameLen;
+
+        ParsedTensor pt;
+        uint8_t ndU8 = 0;
+        if (!r.readU8(pt.kind) || !r.readU8(ndU8) || ndU8 == 0 || ndU8 > 4) {
+            return nullptr;
+        }
+        pt.nd = static_cast<int>(ndU8);
+        size_t cnt = 1;
+        for (int di = 0; di < pt.nd; ++di) {
+            int32_t dimVal = 0;
+            if (!r.readI32LE(dimVal) || dimVal <= 0) {
+                return nullptr;
+            }
+            pt.dims[di] = dimVal;
+            cnt *= static_cast<size_t>(dimVal);
+        }
+        pt.count = cnt;
+        pt.dataOffset = r.pos;
+
+        // Keep row-quantized "emb" (kind == 2) out of the float slab to save ~9.4 MB RAM.
+        const bool keepRowQuantized = (name == "emb" && pt.kind == 2);
+        if (!keepRowQuantized) {
+            pt.slabOffset = totalSlabFloats;
+            totalSlabFloats += round_up_8(cnt);
+        } else {
+            pt.slabOffset = 0;
+        }
+
+        if (pt.kind == 0) {
+            if (!r.skip(cnt * 4)) return nullptr;
+        } else if (pt.kind == 1) {
+            if (!r.skip(4 + cnt)) return nullptr;
+        } else {
+            if (!r.skip(static_cast<size_t>(pt.dims[0]) * 4 + cnt)) return nullptr;
+        }
+        meta.emplace(std::move(name), pt);
+    }
+
+    auto embIt = meta.find("emb");
+    if (embIt == meta.end() || embIt->second.nd < 2) {
+        return nullptr;
+    }
+    const ParsedTensor& embPt = embIt->second;
+    const int vocabSize = embPt.dims[0];
+    const int d = embPt.dims[1];
+    if (vocabSize <= 0 || d <= 0 || (d % heads) != 0) {
+        return nullptr;
+    }
+
+    float* slab = static_cast<float*>(aligned_alloc_32(totalSlabFloats * sizeof(float)));
+    if (slab == nullptr) {
+        return nullptr;
+    }
+
+    for (const auto& kv : meta) {
+        const ParsedTensor& pt = kv.second;
+        if (kv.first == "emb" && pt.kind == 2) {
+            continue;
+        }
+        float* dst = slab + pt.slabOffset;
+        ByteReader tr{bytes, byteLen, pt.dataOffset};
+        if (pt.kind == 0) {
+            std::memcpy(dst, tr.data + tr.pos, pt.count * sizeof(float));
+        } else if (pt.kind == 1) {
+            float scale = 0.0f;
+            tr.readF32LE(scale);
+            const int8_t* q = reinterpret_cast<const int8_t*>(tr.data + tr.pos);
+            for (size_t i = 0; i < pt.count; ++i) {
+                dst[i] = static_cast<float>(q[i]) * scale;
+            }
+        } else {
+            const int rows = pt.dims[0];
+            const size_t rowLen = pt.count / static_cast<size_t>(rows);
+            const uint8_t* scaleBytes = tr.data + tr.pos;
+            const int8_t* q = reinterpret_cast<const int8_t*>(tr.data + tr.pos + static_cast<size_t>(rows) * 4);
+            for (int row = 0; row < rows; ++row) {
+                float sc = 0.0f;
+                std::memcpy(&sc, scaleBytes + static_cast<size_t>(row) * 4, 4);
+                const size_t base = static_cast<size_t>(row) * rowLen;
+                for (size_t j = 0; j < rowLen; ++j) {
+                    dst[base + j] = static_cast<float>(q[base + j]) * sc;
+                }
+            }
+        }
+    }
+
+    TlmCtx* ctx = new (std::nothrow) TlmCtx();
+    if (ctx == nullptr) {
+        std::free(slab);
+        return nullptr;
+    }
+
+    ctx->weightSlab_ = slab;
+    ctx->vocabSize_ = vocabSize;
+    ctx->d_ = d;
+    ctx->heads_ = heads;
+
+    if (embPt.kind == 2) {
+        const size_t scaleBytesLen = static_cast<size_t>(vocabSize) * sizeof(float);
+        ctx->embRowScale_.resize(static_cast<size_t>(vocabSize));
+        std::memcpy(ctx->embRowScale_.data(), bytes + embPt.dataOffset, scaleBytesLen);
+        ctx->embQ_.resize(embPt.count);
+        std::memcpy(ctx->embQ_.data(), bytes + embPt.dataOffset + scaleBytesLen, embPt.count);
+    } else {
+        ctx->embF_ = slab + embPt.slabOffset;
+    }
+
+    auto getTensor = [&](const std::string& name, const ParsedTensor** outPt) -> const float* {
+        auto it = meta.find(name);
+        if (it == meta.end()) return nullptr;
+        if (outPt != nullptr) *outPt = &it->second;
+        return slab + it->second.slabOffset;
+    };
+
+    auto getLin = [&](const std::string& prefix, LinWeights& out) -> bool {
+        const ParsedTensor* wp = nullptr;
+        const ParsedTensor* bp = nullptr;
+        out.w = getTensor(prefix + ".weight", &wp);
+        out.b = getTensor(prefix + ".bias", &bp);
+        if (out.w == nullptr || out.b == nullptr || wp->nd < 2) return false;
+        out.nOut = wp->dims[0];
+        out.nIn = wp->dims[1];
+        if (bp->count < static_cast<size_t>(out.nOut)) return false;
+        return true;
+    };
+
+    auto getNorm = [&](const std::string& prefix, NormWeights& out) -> bool {
+        const ParsedTensor* gp = nullptr;
+        const ParsedTensor* bp = nullptr;
+        out.g = getTensor(prefix + ".weight", &gp);
+        out.b = getTensor(prefix + ".bias", &bp);
+        if (out.g == nullptr || out.b == nullptr) return false;
+        out.n = static_cast<int>(gp->count);
+        if (bp->count < static_cast<size_t>(out.n)) return false;
+        return true;
+    };
+
+    const ParsedTensor* posPt = nullptr;
+    const ParsedTensor* cbiasPt = nullptr;
+    ctx->pos_ = getTensor("pos", &posPt);
+    ctx->cbias_ = getTensor("cbias", &cbiasPt);
+    if (ctx->pos_ == nullptr || ctx->cbias_ == nullptr) {
+        delete ctx;
+        return nullptr;
+    }
+    if (posPt->count == 0 || (posPt->count % static_cast<size_t>(d)) != 0 ||
+        cbiasPt->count < static_cast<size_t>(vocabSize)) {
+        delete ctx;
+        return nullptr;
+    }
+    ctx->W_ = static_cast<int>(posPt->count / static_cast<size_t>(d));
+    ctx->centre_ = ctx->W_ / 2;
+
+    int nL = 0;
+    while (nL < 16 && meta.find("blocks." + std::to_string(nL) + ".qkv.weight") != meta.end()) {
+        nL++;
+    }
+    if (nL <= 0) {
+        delete ctx;
+        return nullptr;
+    }
+    ctx->nL_ = nL;
+    ctx->blocks_.resize(static_cast<size_t>(nL));
+    int maxFf = 0;
+    for (int l = 0; l < nL; ++l) {
+        const std::string p = "blocks." + std::to_string(l);
+        CtxBlock& blk = ctx->blocks_[static_cast<size_t>(l)];
+        if (!getNorm(p + ".ln1", blk.ln1) ||
+            !getLin(p + ".qkv", blk.qkv) ||
+            !getLin(p + ".o", blk.o) ||
+            !getNorm(p + ".ln2", blk.ln2) ||
+            !getLin(p + ".f1", blk.f1) ||
+            !getLin(p + ".f2", blk.f2)) {
+            delete ctx;
+            return nullptr;
+        }
+        if (blk.ln1.n != d || blk.ln2.n != d ||
+            blk.qkv.nOut != 3 * d || blk.qkv.nIn != d ||
+            blk.o.nOut != d || blk.o.nIn != d ||
+            blk.f1.nIn != d || blk.f1.nOut <= 0 ||
+            blk.f2.nOut != d || blk.f2.nIn != blk.f1.nOut) {
+            delete ctx;
+            return nullptr;
+        }
+        if (blk.f1.nOut > maxFf) maxFf = blk.f1.nOut;
+    }
+    ctx->ffDim_ = maxFf;
+
+    if (!getNorm("ln", ctx->lnF_) || !getLin("proj", ctx->proj_)) {
+        delete ctx;
+        return nullptr;
+    }
+    if (ctx->lnF_.n != d || ctx->proj_.nOut != d || ctx->proj_.nIn != d) {
+        delete ctx;
+        return nullptr;
+    }
+
+    const size_t wd = static_cast<size_t>(ctx->W_) * static_cast<size_t>(d);
+    ctx->x_.assign(wd, 0.0f);
+    ctx->y_.assign(wd, 0.0f);
+    ctx->qkv_.assign(wd * 3, 0.0f);
+    ctx->k_.assign(wd, 0.0f);
+    ctx->v_.assign(wd, 0.0f);
+    ctx->a_.assign(static_cast<size_t>(d), 0.0f);
+    ctx->tmp_.assign(static_cast<size_t>(d), 0.0f);
+    ctx->sc_.assign(static_cast<size_t>(ctx->W_ + 1), 0.0f);
+    ctx->ff_.assign(static_cast<size_t>(ctx->ffDim_), 0.0f);
+    ctx->hn_.assign(static_cast<size_t>(d), 0.0f);
+    ctx->h_.assign(static_cast<size_t>(d), 0.0f);
+    ctx->e_.assign(static_cast<size_t>(d), 0.0f);
+    ctx->skip_.assign(static_cast<size_t>(ctx->W_), 0);
+
+    ctx->cacheKeys_.assign(static_cast<size_t>(kCacheCap) * static_cast<size_t>(ctx->W_), 0);
+    ctx->cacheVals_.assign(static_cast<size_t>(kCacheCap) * static_cast<size_t>(d), 0.0f);
+
+    (void)gelu_table();
+    return ctx;
+}
+
+TlmCtx::~TlmCtx() {
+    if (weightSlab_ != nullptr) {
+        std::free(weightSlab_);
+        weightSlab_ = nullptr;
+    }
+}
+
+void TlmCtx::dequantRow(int id, float* out) const {
+    const size_t base = static_cast<size_t>(id) * static_cast<size_t>(d_);
+    if (embF_ != nullptr) {
+        std::memcpy(out, embF_ + base, static_cast<size_t>(d_) * sizeof(float));
+        return;
+    }
+    const float s = embRowScale_[static_cast<size_t>(id)];
+    const int8_t* q = embQ_.data() + base;
+    for (int j = 0; j < d_; ++j) {
+        out[j] = static_cast<float>(q[j]) * s;
+    }
+}
+
+uint64_t TlmCtx::hashWin(const int* win, int len) {
+    uint64_t h = 14695981039346656037ULL;
+    for (int i = 0; i < len; ++i) {
+        h ^= static_cast<uint64_t>(static_cast<uint32_t>(win[i]));
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+void TlmCtx::cacheMoveToFront(int slot) {
+    if (slot == cacheHead_) return;
+    CacheSlot& cs = cacheSlots_[slot];
+    if (cs.prev >= 0) cacheSlots_[cs.prev].next = cs.next;
+    if (cs.next >= 0) cacheSlots_[cs.next].prev = cs.prev;
+    if (slot == cacheTail_) cacheTail_ = cs.prev;
+
+    cs.prev = -1;
+    cs.next = cacheHead_;
+    if (cacheHead_ >= 0) cacheSlots_[cacheHead_].prev = slot;
+    cacheHead_ = slot;
+    if (cacheTail_ < 0) cacheTail_ = slot;
+}
+
+const float* TlmCtx::cacheLookup(const int* win) {
+    if (cacheSize_ == 0) return nullptr;
+    const uint64_t h = hashWin(win, W_);
+    const size_t keyBytes = static_cast<size_t>(W_) * sizeof(int);
+    for (int slot = cacheHead_; slot >= 0; slot = cacheSlots_[slot].next) {
+        if (cacheSlots_[slot].hash == h) {
+            const int* kptr = cacheKeys_.data() + static_cast<size_t>(slot) * static_cast<size_t>(W_);
+            if (std::memcmp(kptr, win, keyBytes) == 0) {
+                cacheMoveToFront(slot);
+                return cacheVals_.data() + static_cast<size_t>(slot) * static_cast<size_t>(d_);
+            }
+        }
+    }
+    return nullptr;
+}
+
+const float* TlmCtx::cacheInsert(const int* win, const float* hVec) {
+    int slot = -1;
+    if (cacheSize_ < kCacheCap) {
+        slot = cacheSize_++;
+        CacheSlot& cs = cacheSlots_[slot];
+        cs.used = true;
+        cs.prev = -1;
+        cs.next = cacheHead_;
+        if (cacheHead_ >= 0) cacheSlots_[cacheHead_].prev = slot;
+        cacheHead_ = slot;
+        if (cacheTail_ < 0) cacheTail_ = slot;
+    } else {
+        slot = cacheTail_;
+        cacheMoveToFront(slot);
+    }
+    cacheSlots_[slot].hash = hashWin(win, W_);
+    std::memcpy(
+        cacheKeys_.data() + static_cast<size_t>(slot) * static_cast<size_t>(W_),
+        win,
+        static_cast<size_t>(W_) * sizeof(int)
+    );
+    float* dst = cacheVals_.data() + static_cast<size_t>(slot) * static_cast<size_t>(d_);
+    std::memcpy(dst, hVec, static_cast<size_t>(d_) * sizeof(float));
+    return dst;
+}
+
+int TlmCtx::encodeWindow(const int* win, const std::atomic<int64_t>* cancelFlag, int64_t expectedGen) {
+    if (isCancelled(cancelFlag, expectedGen)) return kStatusCancelled;
+
+    const int n = W_;
+    const int d = d_;
+    const size_t dBytes = static_cast<size_t>(d) * sizeof(float);
+
+    for (int i = 0; i < n; ++i) {
+        skip_[static_cast<size_t>(i)] = (win[i] == 0) ? 1 : 0;
+    }
+    for (int i = 0; i < n; ++i) {
+        if (skip_[static_cast<size_t>(i)]) continue;
+        float* xi = x_.data() + static_cast<size_t>(i) * d;
+        dequantRow(win[i], xi);
+        add_inplace_f32(xi, pos_ + static_cast<size_t>(i) * d, d);
+    }
+
+    for (int bi = 0; bi < nL_; ++bi) {
+        if (isCancelled(cancelFlag, expectedGen)) return kStatusCancelled;
+        const CtxBlock& b = blocks_[static_cast<size_t>(bi)];
+        const bool last = (bi == nL_ - 1);
+
+        for (int i = 0; i < n; ++i) {
+            if (skip_[static_cast<size_t>(i)]) continue;
+            if (isCancelled(cancelFlag, expectedGen)) return kStatusCancelled;
+            const float* xi = x_.data() + static_cast<size_t>(i) * d;
+            float* yi = y_.data() + static_cast<size_t>(i) * d;
+            float* qkvi = qkv_.data() + static_cast<size_t>(i) * 3 * d;
+            lnorm_f32(b.ln1.g, b.ln1.b, xi, yi, d);
+            matvec_f32(b.qkv.w, b.qkv.b, yi, qkvi, 3 * d, d);
+            std::memcpy(k_.data() + static_cast<size_t>(i) * d, qkvi + d, dBytes);
+            std::memcpy(v_.data() + static_cast<size_t>(i) * d, qkvi + 2 * d, dBytes);
+        }
+
+        for (int i = 0; i < n; ++i) {
+            if (last && i != centre_) continue;
+            if (skip_[static_cast<size_t>(i)]) continue;
+            if (isCancelled(cancelFlag, expectedGen)) return kStatusCancelled;
+            float* xi = x_.data() + static_cast<size_t>(i) * d;
+            float* yi = y_.data() + static_cast<size_t>(i) * d;
+            const float* qi = qkv_.data() + static_cast<size_t>(i) * 3 * d;
+            attend_f32(qi, k_.data(), v_.data(), n, a_.data(), heads_, d, sc_.data(), skip_.data());
+            matvec_f32(b.o.w, b.o.b, a_.data(), tmp_.data(), d, d);
+            add_inplace_f32(xi, tmp_.data(), d);
+            lnorm_f32(b.ln2.g, b.ln2.b, xi, yi, d);
+            matvec_f32(b.f1.w, b.f1.b, yi, ff_.data(), b.f1.nOut, d);
+            gelu_inplace_f32(ff_.data(), b.f1.nOut);
+            matvec_f32(b.f2.w, b.f2.b, ff_.data(), tmp_.data(), d, b.f1.nOut);
+            add_inplace_f32(xi, tmp_.data(), d);
+        }
+    }
+
+    if (isCancelled(cancelFlag, expectedGen)) return kStatusCancelled;
+    lnorm_f32(lnF_.g, lnF_.b, x_.data() + static_cast<size_t>(centre_) * d, hn_.data(), d);
+    matvec_f32(proj_.w, proj_.b, hn_.data(), h_.data(), d, d);
+    return kStatusOk;
+}
+
+int TlmCtx::score(
+    const int* win, int winLen,
+    const int* cand, int nCand,
+    float* outLogits,
+    const std::atomic<int64_t>* cancelFlag, int64_t expectedGen
+) {
+    if (win == nullptr || winLen != W_ || nCand < 0) {
+        return kStatusError;
+    }
+    if (nCand > 0 && (cand == nullptr || outLogits == nullptr)) {
+        return kStatusError;
+    }
+    for (int i = 0; i < W_; ++i) {
+        if (win[i] < 0 || win[i] >= vocabSize_) {
+            return kStatusError;
+        }
+    }
+    for (int i = 0; i < nCand; ++i) {
+        if (cand[i] < 0 || cand[i] >= vocabSize_) {
+            return kStatusError;
+        }
+    }
+
+    if (isCancelled(cancelFlag, expectedGen)) return kStatusCancelled;
+
+    const float* hv = cacheLookup(win);
+    if (hv == nullptr) {
+        const int st = encodeWindow(win, cancelFlag, expectedGen);
+        if (st != kStatusOk) return st;
+        hv = cacheInsert(win, h_.data());
+    }
+
+    for (int ci = 0; ci < nCand; ++ci) {
+        const int cid = cand[ci];
+        dequantRow(cid, e_.data());
+        outLogits[ci] = cbias_[cid] + dot_f32(hv, e_.data(), d_);
+    }
+    return kStatusOk;
+}
+
 }  // namespace tlm
 
 namespace {
@@ -1089,6 +1520,76 @@ JNIEXPORT void JNICALL
 Java_np_com_nepalikeyboard_tlm_TlmNative_freeCancelFlag(JNIEnv*, jclass, jlong flagPtr) {
     auto* flag = jlongToPtr<std::atomic<int64_t>>(flagPtr);
     delete flag;
+}
+
+JNIEXPORT jlong JNICALL
+Java_np_com_nepalikeyboard_tlm_TlmNative_loadCtx(
+    JNIEnv* env, jclass,
+    jbyteArray bytesArr, jint heads
+) {
+    if (bytesArr == nullptr) return 0;
+    const jsize len = env->GetArrayLength(bytesArr);
+    if (len <= 0) return 0;
+    jbyte* raw = env->GetByteArrayElements(bytesArr, nullptr);
+    if (raw == nullptr) return 0;
+    tlm::TlmCtx* ctx = tlm::TlmCtx::create(
+        reinterpret_cast<const uint8_t*>(raw), static_cast<size_t>(len), heads
+    );
+    env->ReleaseByteArrayElements(bytesArr, raw, JNI_ABORT);
+    return ptrToJlong(ctx);
+}
+
+JNIEXPORT void JNICALL
+Java_np_com_nepalikeyboard_tlm_TlmNative_freeCtx(JNIEnv*, jclass, jlong ctxPtr) {
+    tlm::TlmCtx* ctx = jlongToPtr<tlm::TlmCtx>(ctxPtr);
+    delete ctx;
+}
+
+JNIEXPORT jint JNICALL
+Java_np_com_nepalikeyboard_tlm_TlmNative_nativeCtxScore(
+    JNIEnv* env, jclass,
+    jlong ctxPtr, jintArray winArr, jintArray candArr, jfloatArray outLogitsArr,
+    jlong cancelFlagPtr, jlong expectedGen
+) {
+    tlm::TlmCtx* ctx = jlongToPtr<tlm::TlmCtx>(ctxPtr);
+    if (ctx == nullptr || winArr == nullptr || candArr == nullptr || outLogitsArr == nullptr) {
+        return tlm::kStatusError;
+    }
+
+    const jsize winLen = env->GetArrayLength(winArr);
+    const jsize nCand = env->GetArrayLength(candArr);
+    const jsize outLen = env->GetArrayLength(outLogitsArr);
+    if (winLen <= 0 || nCand < 0 || outLen < nCand) {
+        return tlm::kStatusError;
+    }
+
+    int winStack[32];
+    int candStack[64];
+    float outStack[64];
+    std::vector<int> winHeap, candHeap;
+    std::vector<float> outHeap;
+
+    int* win = (winLen <= 32) ? winStack : (winHeap.resize(static_cast<size_t>(winLen)), winHeap.data());
+    int* cand = (nCand <= 64) ? candStack : (candHeap.resize(static_cast<size_t>(nCand)), candHeap.data());
+    float* out = (nCand <= 64) ? outStack : (outHeap.resize(static_cast<size_t>(nCand)), outHeap.data());
+
+    static_assert(sizeof(jint) == sizeof(int), "jint must be 32-bit int");
+    env->GetIntArrayRegion(winArr, 0, winLen, reinterpret_cast<jint*>(win));
+    if (nCand > 0) {
+        env->GetIntArrayRegion(candArr, 0, nCand, reinterpret_cast<jint*>(cand));
+    }
+
+    const auto* cancelFlag = jlongToPtr<std::atomic<int64_t>>(cancelFlagPtr);
+    const int st = ctx->score(
+        win, static_cast<int>(winLen),
+        cand, static_cast<int>(nCand),
+        out,
+        cancelFlag, static_cast<int64_t>(expectedGen)
+    );
+    if (st == tlm::kStatusOk && nCand > 0) {
+        env->SetFloatArrayRegion(outLogitsArr, 0, nCand, out);
+    }
+    return st;
 }
 
 }  // extern "C"
