@@ -126,33 +126,155 @@ object BoundaryPostprocessor {
 }
 
 /**
- * Stateful streaming greedy CTC decoder with Nepali word-boundary post-processing.
- * Matches `js/asr-worker.js` `feedStreamChunk` + `piecesToText` + `postprocessBoundaries`.
+ * Deterministic spoken punctuation mapper applied after [BoundaryPostprocessor] at
+ * utterance finalization. Converts spoken Nepali and English punctuation commands into
+ * Devanagari punctuation (`।`, `,`, `?`) or newlines (`\n`) with clean surrounding spacing.
+ */
+object SpokenPunctuationMapper {
+    private val WHITESPACE_REGEX = Regex("\\s+")
+
+    private val TWO_WORD_COMMANDS: Map<String, String> = mapOf(
+        "पूर्ण विराम" to "।",
+        "पुर्ण विराम" to "।",
+        "अल्प विराम" to ",",
+        "प्रश्न चिन्ह" to "?",
+        "प्रश्नवाचक चिन्ह" to "?",
+        "नयाँ लाइन" to "\n",
+        "नया लाइन" to "\n",
+        "अर्को लाइन" to "\n",
+        "full stop" to "।",
+        "question mark" to "?",
+        "new line" to "\n",
+    )
+
+    private val ONE_WORD_COMMANDS: Map<String, String> = mapOf(
+        "पूर्णविराम" to "।",
+        "पुर्णविराम" to "।",
+        "अल्पविराम" to ",",
+        "कमा" to ",",
+        "प्रश्नचिन्ह" to "?",
+        "प्रश्नवाचक" to "?",
+        "नयाँलाइन" to "\n",
+        "fullstop" to "।",
+        "period" to "।",
+        "comma" to ",",
+        "newline" to "\n",
+    )
+
+    fun apply(text: String): String {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return ""
+        val words = trimmed.split(WHITESPACE_REGEX)
+        val sb = StringBuilder(trimmed.length)
+        var i = 0
+        while (i < words.size) {
+            val w1 = words[i]
+            val norm1 = normalizeToken(w1)
+            val twoWordSymbol = if (i + 1 < words.size) {
+                TWO_WORD_COMMANDS["$norm1 ${normalizeToken(words[i + 1])}"]
+            } else {
+                null
+            }
+            if (twoWordSymbol != null) {
+                appendPunctuation(sb, twoWordSymbol)
+                i += 2
+                continue
+            }
+            val oneWordSymbol = ONE_WORD_COMMANDS[norm1]
+            if (oneWordSymbol != null) {
+                appendPunctuation(sb, oneWordSymbol)
+                i += 1
+                continue
+            }
+            if (sb.isNotEmpty() && sb[sb.length - 1] != '\n') {
+                sb.append(' ')
+            }
+            sb.append(w1)
+            i += 1
+        }
+        return sb.toString()
+    }
+
+    private fun appendPunctuation(sb: StringBuilder, symbol: String) {
+        while (sb.isNotEmpty() && sb[sb.length - 1] == ' ') {
+            sb.setLength(sb.length - 1)
+        }
+        sb.append(symbol)
+    }
+
+    private fun normalizeToken(token: String): String {
+        var hasUpperAscii = false
+        for (idx in token.indices) {
+            val c = token[idx]
+            if (c in 'A'..'Z') {
+                hasUpperAscii = true
+                break
+            }
+        }
+        return if (hasUpperAscii) token.lowercase() else token
+    }
+}
+
+/**
+ * Single CTC prefix beam search hypothesis produced at utterance end.
+ */
+data class CtcHypothesis(
+    val tokenIds: List<Int>,
+    val rawText: String,
+    val text: String,
+    val ctcScore: Float,
+)
+
+/**
+ * Stateful streaming CTC decoder with Nepali word-boundary post-processing.
+ *
+ * Uses fast greedy argmax decoding on every 320 ms chunk for live partials, while
+ * recording sparse top-K per-frame log-probabilities so [beamSearch] can produce
+ * top-N (`aed_nbest = 8`) CTC prefix beam hypotheses at utterance end.
  */
 class StreamingCtcDecoder(
     private val pieces: List<String>,
     private val blankId: Int = 0,
     private val boundaryRules: CompiledBoundaryRules = CompiledBoundaryRules.EMPTY,
 ) {
+    private class SparseFrame(
+        val blankLogP: Float,
+        val tokenIds: IntArray,
+        val tokenLogPs: FloatArray,
+        val count: Int,
+    )
+
+    private class BeamScores(
+        var pBlank: Double = Double.NEGATIVE_INFINITY,
+        var pNonBlank: Double = Double.NEGATIVE_INFINITY,
+    ) {
+        fun total(): Double = logSumExp(pBlank, pNonBlank)
+    }
+
     private val vocabSize: Int = pieces.size
     private val emittedTokens = ArrayList<Int>(128)
+    private val sparseFrames = ArrayList<SparseFrame>(256)
     private var prevTok: Int = -1
     private var cachedText: String = ""
 
     fun reset() {
         emittedTokens.clear()
+        sparseFrames.clear()
         prevTok = -1
         cachedText = ""
     }
 
     /**
      * Decodes [frames] x [vocabSize] log-probabilities from a contiguous [FloatBuffer].
-     * Returns true if at least one new non-blank token was emitted.
+     * Updates greedy live partial text immediately and records sparse top-K frame scores
+     * for utterance-end CTC prefix beam search.
+     * Returns true if at least one new non-blank token was emitted greedily.
      */
     fun decodeLogProbs(logProbs: FloatBuffer, frames: Int): Boolean {
         if (frames <= 0 || vocabSize <= 0) return false
         val basePos = logProbs.position()
         var emittedNew = false
+        val maxK = minOf(FRAME_TOP_K, vocabSize)
         for (t in 0 until frames) {
             val rowOffset = basePos + t * vocabSize
             var bestIdx = 0
@@ -169,6 +291,10 @@ class StreamingCtcDecoder(
                 emittedNew = true
             }
             prevTok = bestIdx
+
+            if (sparseFrames.size < MAX_RECORDED_FRAMES) {
+                recordSparseFrame(logProbs, rowOffset, maxK)
+            }
         }
         if (emittedNew) {
             cachedText = renderCurrentText()
@@ -186,12 +312,149 @@ class StreamingCtcDecoder(
 
     fun rawText(): String = piecesToText(emittedTokens, pieces)
 
+    /**
+     * Runs log-domain CTC prefix beam search over all recorded frames and returns up to
+     * [nbest] hypotheses sorted by descending [CtcHypothesis.ctcScore].
+     */
+    fun beamSearch(nbest: Int = DEFAULT_NBEST, beamWidth: Int = maxOf(DEFAULT_BEAM_WIDTH, nbest * 2)): List<CtcHypothesis> {
+        if (nbest <= 0 || sparseFrames.isEmpty()) return emptyList()
+        val effectiveBeamWidth = maxOf(beamWidth, nbest)
+
+        var beam = HashMap<List<Int>, BeamScores>(effectiveBeamWidth * 2)
+        beam[emptyList()] = BeamScores(pBlank = 0.0, pNonBlank = Double.NEGATIVE_INFINITY)
+
+        for (frame in sparseFrames) {
+            val nextBeam = HashMap<List<Int>, BeamScores>(effectiveBeamWidth * 4)
+            val blankLogP = frame.blankLogP.toDouble()
+
+            for ((prefix, scores) in beam) {
+                val totalP = scores.total()
+
+                // 1. Blank transition keeps the same prefix.
+                val sameBlank = nextBeam.getOrPut(prefix) { BeamScores() }
+                sameBlank.pBlank = logSumExp(sameBlank.pBlank, totalP + blankLogP)
+
+                // 2. Non-blank transitions over top-K candidate tokens for this frame.
+                for (k in 0 until frame.count) {
+                    val tok = frame.tokenIds[k]
+                    val tokLogP = frame.tokenLogPs[k].toDouble()
+                    if (prefix.isNotEmpty() && prefix[prefix.size - 1] == tok) {
+                        // Repeat same token without intervening blank collapses onto same prefix.
+                        if (scores.pNonBlank > Double.NEGATIVE_INFINITY) {
+                            val sameNb = nextBeam.getOrPut(prefix) { BeamScores() }
+                            sameNb.pNonBlank = logSumExp(sameNb.pNonBlank, scores.pNonBlank + tokLogP)
+                        }
+                        // Same token after a blank extends the prefix.
+                        if (scores.pBlank > Double.NEGATIVE_INFINITY) {
+                            val extended = ArrayList<Int>(prefix.size + 1).apply {
+                                addAll(prefix)
+                                add(tok)
+                            }
+                            val extScores = nextBeam.getOrPut(extended) { BeamScores() }
+                            extScores.pNonBlank = logSumExp(extScores.pNonBlank, scores.pBlank + tokLogP)
+                        }
+                    } else {
+                        val extended = ArrayList<Int>(prefix.size + 1).apply {
+                            addAll(prefix)
+                            add(tok)
+                        }
+                        val extScores = nextBeam.getOrPut(extended) { BeamScores() }
+                        extScores.pNonBlank = logSumExp(extScores.pNonBlank, totalP + tokLogP)
+                    }
+                }
+            }
+
+            beam = if (nextBeam.size <= effectiveBeamWidth) {
+                nextBeam
+            } else {
+                val pruned = HashMap<List<Int>, BeamScores>(effectiveBeamWidth * 2)
+                nextBeam.entries
+                    .sortedByDescending { it.value.total() }
+                    .take(effectiveBeamWidth)
+                    .forEach { (k, v) -> pruned[k] = v }
+                pruned
+            }
+        }
+
+        return beam.entries
+            .sortedByDescending { it.value.total() }
+            .take(nbest)
+            .map { (tokens, scores) ->
+                val raw = piecesToText(tokens, pieces)
+                val post = BoundaryPostprocessor.postprocess(raw, boundaryRules)
+                CtcHypothesis(
+                    tokenIds = tokens,
+                    rawText = raw,
+                    text = post,
+                    ctcScore = scores.total().toFloat(),
+                )
+            }
+    }
+
+    /**
+     * Convenience finalizer returning the top CTC beam hypothesis with spoken punctuation applied.
+     */
+    fun finalizeText(nbest: Int = DEFAULT_NBEST, beamWidth: Int = maxOf(DEFAULT_BEAM_WIDTH, nbest * 2)): String {
+        val top = beamSearch(nbest = nbest, beamWidth = beamWidth).firstOrNull()?.text ?: cachedText
+        return SpokenPunctuationMapper.apply(top)
+    }
+
+    private fun recordSparseFrame(logProbs: FloatBuffer, rowOffset: Int, maxK: Int) {
+        val blankLogP = if (blankId in 0 until vocabSize) {
+            logProbs.get(rowOffset + blankId)
+        } else {
+            Float.NEGATIVE_INFINITY
+        }
+        val topIds = IntArray(maxK)
+        val topVals = FloatArray(maxK) { Float.NEGATIVE_INFINITY }
+        var count = 0
+        for (v in 0 until vocabSize) {
+            if (v == blankId) continue
+            val value = logProbs.get(rowOffset + v)
+            if (count < maxK) {
+                var pos = count
+                while (pos > 0 && value > topVals[pos - 1]) {
+                    topVals[pos] = topVals[pos - 1]
+                    topIds[pos] = topIds[pos - 1]
+                    pos--
+                }
+                topVals[pos] = value
+                topIds[pos] = v
+                count++
+            } else if (value > topVals[maxK - 1]) {
+                var pos = maxK - 1
+                while (pos > 0 && value > topVals[pos - 1]) {
+                    topVals[pos] = topVals[pos - 1]
+                    topIds[pos] = topIds[pos - 1]
+                    pos--
+                }
+                topVals[pos] = value
+                topIds[pos] = v
+            }
+        }
+        sparseFrames.add(SparseFrame(blankLogP, topIds, topVals, count))
+    }
+
     private fun renderCurrentText(): String =
         BoundaryPostprocessor.postprocess(piecesToText(emittedTokens, pieces), boundaryRules)
 
     companion object {
         private const val SENTENCEPIECE_SPACE = '\u2581'
         private val MULTI_SPACE_REGEX = Regex("\\s+")
+        private const val FRAME_TOP_K = 12
+        private const val DEFAULT_NBEST = 8
+        private const val DEFAULT_BEAM_WIDTH = 16
+        private const val MAX_RECORDED_FRAMES = 2000 // ~80 seconds per utterance
+
+        internal fun logSumExp(a: Double, b: Double): Double {
+            if (a == Double.NEGATIVE_INFINITY) return b
+            if (b == Double.NEGATIVE_INFINITY) return a
+            return if (a >= b) {
+                a + kotlin.math.ln(1.0 + kotlin.math.exp(b - a))
+            } else {
+                b + kotlin.math.ln(1.0 + kotlin.math.exp(a - b))
+            }
+        }
 
         fun piecesToText(tokenIds: List<Int>, pieces: List<String>): String {
             if (tokenIds.isEmpty()) return ""

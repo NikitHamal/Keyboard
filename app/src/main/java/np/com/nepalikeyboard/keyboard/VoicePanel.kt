@@ -125,6 +125,27 @@ fun VoicePanel(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            val showAedChip = !voice.aedRescorerReady &&
+                (voice.status == VoiceStatus.LISTENING || voice.status == VoiceStatus.IDLE)
+            if (showAedChip) {
+                PanelActionChip(
+                    label = if (voice.aedDownloading) {
+                        stringResource(R.string.voice_aed_downloading)
+                    } else {
+                        stringResource(R.string.voice_aed_download_chip)
+                    },
+                    tokens = tokens,
+                    onClick = {
+                        if (!voice.aedDownloading) {
+                            sink.onVoiceAedDownloadRequested()
+                        }
+                    },
+                    primary = false,
+                    height = tokens.toolbarHeight - 6.dp,
+                    horizontalPadding = 14.dp,
+                    textStyle = latinStyle(12.sp, FontWeight.SemiBold),
+                )
+            }
             PanelActionChip(
                 label = stringResource(R.string.key_letters),
                 tokens = tokens,
@@ -359,6 +380,17 @@ fun VoicePanel(
             }
         }
 
+        val showQuickPunctuation = voice.status == VoiceStatus.LISTENING ||
+            voice.status == VoiceStatus.IDLE ||
+            voice.status == VoiceStatus.PROCESSING ||
+            voice.status == VoiceStatus.LOADING_MODEL
+        if (showQuickPunctuation) {
+            VoiceQuickPunctuationStrip(
+                tokens = tokens,
+                onPunctuationSelected = { symbol -> sink.onVoicePunctuationRequested(symbol) },
+            )
+        }
+
         // Bottom control bar: Cancel (hidden during download so only one Cancel exists) | Center Mic/Done | Backspace
         Row(
             modifier = Modifier
@@ -579,6 +611,82 @@ private fun VoiceCircleButton(
             contentDescription = null,
             tint = if (primary) tokens.suggestionChipSelectedText else tokens.functionKeyLabel,
             modifier = Modifier.size(20.dp),
+        )
+    }
+}
+@Composable
+private fun VoiceQuickPunctuationStrip(
+    tokens: KeyboardTokens,
+    onPunctuationSelected: (String) -> Unit,
+) {
+    val dandaDesc = stringResource(R.string.voice_punct_danda)
+    val commaDesc = stringResource(R.string.voice_punct_comma)
+    val questionDesc = stringResource(R.string.voice_punct_question)
+    val newlineDesc = stringResource(R.string.voice_punct_newline)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        VoicePunctuationKey(
+            label = "।",
+            description = dandaDesc,
+            tokens = tokens,
+            modifier = Modifier.weight(1f),
+            onClick = { onPunctuationSelected("।") },
+        )
+        VoicePunctuationKey(
+            label = ",",
+            description = commaDesc,
+            tokens = tokens,
+            modifier = Modifier.weight(1f),
+            onClick = { onPunctuationSelected(",") },
+        )
+        VoicePunctuationKey(
+            label = "?",
+            description = questionDesc,
+            tokens = tokens,
+            modifier = Modifier.weight(1f),
+            onClick = { onPunctuationSelected("?") },
+        )
+        VoicePunctuationKey(
+            label = "↵",
+            description = newlineDesc,
+            tokens = tokens,
+            modifier = Modifier.weight(1f),
+            onClick = { onPunctuationSelected("\n") },
+        )
+    }
+}
+
+@Composable
+private fun VoicePunctuationKey(
+    label: String,
+    description: String,
+    tokens: KeyboardTokens,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .height(34.dp)
+            .clip(RoundedCornerShape(tokens.functionCornerRadius))
+            .background(tokens.functionKeyBackground)
+            .clickable(onClick = onClick)
+            .semantics {
+                role = Role.Button
+                contentDescription = description
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = devanagariStyle(16.sp, FontWeight.Medium),
+            color = tokens.functionKeyLabel,
+            maxLines = 1,
         )
     }
 }
