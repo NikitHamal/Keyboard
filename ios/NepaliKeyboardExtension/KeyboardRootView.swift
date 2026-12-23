@@ -18,12 +18,45 @@ struct KeyboardRootView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 if viewModel.chips.isEmpty {
-                    Text(viewModel.isRomanizedNepali
-                         ? (viewModel.engineReady ? "नेपाली · Offline" : "Loading Nepali engine…")
-                         : "English")
-                        .font(.footnote)
-                        .foregroundStyle(palette.subtleText)
-                        .padding(.horizontal, 10)
+                    if !viewModel.isRomanizedNepali {
+                        Text("English")
+                            .font(.footnote)
+                            .foregroundStyle(palette.subtleText)
+                            .padding(.horizontal, 10)
+                    } else {
+                        switch viewModel.engineState {
+                        case .loading:
+                            Text("Loading Nepali engine…")
+                                .font(.footnote)
+                                .foregroundStyle(palette.subtleText)
+                                .padding(.horizontal, 10)
+                        case .ready:
+                            Text("नेपाली · Offline")
+                                .font(.footnote)
+                                .foregroundStyle(palette.subtleText)
+                                .padding(.horizontal, 10)
+                        case .failed(let message):
+                            HStack(spacing: 8) {
+                                Text(message)
+                                    .font(.footnote)
+                                    .foregroundStyle(palette.subtleText)
+                                    .lineLimit(1)
+                                Button("Retry") {
+                                    viewModel.retryLoadEngine()
+                                }
+                                .font(.footnote.weight(.semibold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .foregroundStyle(palette.primaryChipText)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                        .fill(palette.primaryChipBackground)
+                                )
+                                .buttonStyle(.plain)
+                            }
+                            .padding(.horizontal, 10)
+                        }
+                    }
                 } else {
                     ForEach(viewModel.chips) { chip in
                         Button {

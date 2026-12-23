@@ -154,8 +154,17 @@ public enum TlmKeys {
     }
 }
 
+/// Abstract lexicon interface decoupling `HybridEngine` from eager heap dictionaries.
+public protocol TlmLexiconProtocol: AnyObject {
+    func frequency(of word: String) -> Int?
+    func fullWords(for key: String, limit: Int) -> [String]
+    func nnWords(for key: String, limit: Int) -> [String]
+    func snapWord(for key: String) -> String?
+    func completions(key: String, n: Int) -> [String]
+}
+
 /// Word frequency lexicon indexed by phonetic skeletons (port of `TlmLexicon`).
-public final class TlmLexicon {
+public final class TlmLexicon: TlmLexiconProtocol {
     public private(set) var freq: [String: Int] = [:]
     public private(set) var full: [String: [String]] = [:]
     public private(set) var nn: [String: [String]] = [:]
@@ -201,6 +210,24 @@ public final class TlmLexicon {
         }
 
         self.sortedKeys = full.keys.sorted { $0.utf16LessThan($1) }
+    }
+
+    public func frequency(of word: String) -> Int? {
+        freq[word]
+    }
+
+    public func fullWords(for key: String, limit: Int) -> [String] {
+        guard limit > 0, let words = full[key] else { return [] }
+        return Array(words.prefix(limit))
+    }
+
+    public func nnWords(for key: String, limit: Int) -> [String] {
+        guard limit > 0, let words = nn[key] else { return [] }
+        return Array(words.prefix(limit))
+    }
+
+    public func snapWord(for key: String) -> String? {
+        snap[key]
     }
 
     public func completions(key: String, n: Int) -> [String] {
@@ -485,7 +512,7 @@ public func fsmOk(_ w: String) -> Bool {
 /// Pure-Swift hybrid Romanized Nepali transliteration engine (1:1 port of `HybridEngine` in `TlmEngine.kt`).
 public final class HybridEngine {
     private let neural: TlmNeuralProtocol
-    public let lexicon: TlmLexicon
+    public let lexicon: TlmLexiconProtocol
     private let direct: [String: [String]]
     private let keep: Set<String>
     private let suffixes: [(String, String)]
@@ -531,7 +558,7 @@ public final class HybridEngine {
 
     public init(
         neural: TlmNeuralProtocol,
-        lexicon: TlmLexicon,
+        lexicon: TlmLexiconProtocol,
         direct: [String: [String]],
         keep: Set<String>,
         suffixes: [(String, String)],
@@ -563,15 +590,11 @@ public final class HybridEngine {
     private func lexCands(_ roman: String) -> OrderedMap<String, (String, Int)> {
         var out = OrderedMap<String, (String, Int)>()
         let k = TlmKeys.rkey(roman)
-        if let list = lexicon.full[k] {
-            for w in list.prefix(p.nFull) {
-                out[w] = ("lex", lexicon.freq[w]!)
-            }
+        for w in lexicon.fullWords(for: k, limit: p.nFull) {
+            out[w] = ("lex", lexicon.frequency(of: w) ?? 0)
         }
-        if let list = lexicon.nn[TlmKeys.nokey(k)] {
-            for w in list.prefix(p.nNn) where !out.contains(w) {
-                out[w] = ("lex_nn", lexicon.freq[w]!)
-            }
+        for w in lexicon.nnWords(for: TlmKeys.nokey(k), limit: p.nNn) where !out.contains(w) {
+            out[w] = ("lex_nn", lexicon.frequency(of: w) ?? 0)
         }
         let rl = asciiLower(roman)
         for (sr, sd) in suffixes {
@@ -579,8 +602,8 @@ public final class HybridEngine {
                 let stemR = rl.dropLastScalars(sr.scalarCount)
                 let sk = TlmKeys.rkey(stemR)
                 if sk.isEmpty { continue }
-                var stems: [String] = Array((lexicon.full[sk] ?? []).prefix(p.nStem))
-                for w in (lexicon.nn[TlmKeys.nokey(sk)] ?? []).prefix(2) where !stems.contains(w) {
+                var stems: [String] = lexicon.fullWords(for: sk, limit: p.nStem)
+                for w in lexicon.nnWords(for: TlmKeys.nokey(sk), limit: 2) where !stems.contains(w) {
                     stems.append(w)
                 }
                 for w in (direct[stemR] ?? []) where !stems.contains(w) {
@@ -589,9 +612,9 @@ public final class HybridEngine {
                 for st in stems {
                     if join.contains(st) { continue }
                     let w = st + sd
-                    let sf = lexicon.freq[st] ?? 500
+                    let sf = lexicon.frequency(of: st) ?? 500
                     if !out.contains(w) {
-                        let eff = lexicon.freq[w].map { max($0, sf) } ?? sf
+                        let eff = lexicon.frequency(of: w).map { max($0, sf) } ?? sf
                         out[w] = ("comp", eff)
                     }
                 }
@@ -608,13 +631,13 @@ public final class HybridEngine {
         for i in 3..<(len - 2) {
             let left = rl.scalarSubstring(0, i)
             let right = rl.scalarSubstring(from: i)
-            let xs = (lexicon.full[TlmKeys.rkey(left)] ?? []).prefix(2)
-            let ys = (lexicon.full[TlmKeys.rkey(right)] ?? []).prefix(2)
+            let xs = lexicon.fullWords(for: TlmKeys.rkey(left), limit: 2)
+            let ys = lexicon.fullWords(for: TlmKeys.rkey(right), limit: 2)
             for x in xs where x.scalarCount >= 2 {
                 for y in ys where y.scalarCount >= 2 {
                     let xy = x + y
                     if !out.contains(xy) {
-                        out[xy] = ("comp2", min(lexicon.freq[x]!, lexicon.freq[y]!))
+                        out[xy] = ("comp2", min(lexicon.frequency(of: x) ?? 0, lexicon.frequency(of: y) ?? 0))
                     }
                 }
             }
@@ -640,14 +663,14 @@ public final class HybridEngine {
         let nsn = n as NSString
         if let mye = MYE_RE.firstMatch(in: n, options: [], range: NSRange(location: 0, length: nsn.length)) {
             let alt = nsn.substring(with: mye.range(at: 1)) + "ए" + nsn.substring(with: mye.range(at: 2))
-            if (lexicon.freq[alt] ?? 0) >= (lexicon.freq[n] ?? 0) {
+            if (lexicon.frequency(of: alt) ?? 0) >= (lexicon.frequency(of: n) ?? 0) {
                 n = alt
             }
         }
         if n.scalarEnds(with: "द्") {
             let trimmed = n.dropLastScalars(1)
-            let tf = lexicon.freq[trimmed] ?? 0
-            if tf >= 2 * (lexicon.freq[n] ?? 0) && tf >= 200 {
+            let tf = lexicon.frequency(of: trimmed) ?? 0
+            if tf >= 2 * (lexicon.frequency(of: n) ?? 0) && tf >= 200 {
                 n = trimmed
             }
         }
@@ -660,9 +683,9 @@ public final class HybridEngine {
         if wl.scalarContains("sh") && (n.scalarContains("श") || n.scalarContains("ष")) && lp > -1.2 {
             return n
         }
-        if let alt = lexicon.snap[TlmKeys.hdkey(n)], alt != n,
-           let af = lexicon.freq[alt], af >= p.snapMin,
-           Double(lexicon.freq[n] ?? 0) < p.snapRatio * Double(af) {
+        if let alt = lexicon.snapWord(for: TlmKeys.hdkey(n)), alt != n,
+           let af = lexicon.frequency(of: alt), af >= p.snapMin,
+           Double(lexicon.frequency(of: n) ?? 0) < p.snapRatio * Double(af) {
             return alt
         }
         return n
@@ -681,7 +704,7 @@ public final class HybridEngine {
             g = p.gateK * max(0.0, (mx - lp) - p.gateD)
             if let bk = bk, TlmKeys.hdkey(n) == bk { g *= p.gateHm }
         }
-        if kind == "beam", let rkW = rkW, lexicon.freq[n] != nil,
+        if kind == "beam", let rkW = rkW, lexicon.frequency(of: n) != nil,
            !(hasStrongLex && TlmKeys.dkey(n) != rkW), TlmKeys.dkey(n) != rkW {
             g += 1.2 * max(0.0, (mx - lp) - 2.4)
         }
@@ -690,10 +713,10 @@ public final class HybridEngine {
 
     private func shield(_ n: String, _ kind: String, _ f: Int, _ pr: Double, _ lp: Double, _ mx: Double, _ sent: Bool) -> Double {
         if !sent || p.shTau.isNaN || kind == "direct" || pr <= 0.0 || (mx - lp) <= p.shTau { return pr }
-        let inLex = lexicon.freq[n] != nil
+        let inLex = lexicon.frequency(of: n) != nil
         let lock = p.shLock.isNaN ? 15.0 : p.shLock
         if (!inLex && (kind == "comp" || kind == "comp2")) ||
-            (f < 15 && (mx - lp) > max(p.shTau, 2.2) && !(inLex && Double(lexicon.freq[n] ?? 0) >= lock)) {
+            (f < 15 && (mx - lp) > max(p.shTau, 2.2) && !(inLex && Double(lexicon.frequency(of: n) ?? 0) >= lock)) {
             return pr * p.shAtt
         }
         return pr
@@ -702,7 +725,7 @@ public final class HybridEngine {
     private func prior(_ w: String, _ kind: String, _ f: Int, _ lp: Double, _ rkW: String?, _ hasStrongLex: Bool) -> Double {
         switch kind {
         case "beam":
-            if let wf = lexicon.freq[w], !(hasStrongLex && rkW != nil && TlmKeys.dkey(w) != rkW!) {
+            if let wf = lexicon.frequency(of: w), !(hasStrongLex && rkW != nil && TlmKeys.dkey(w) != rkW!) {
                 return b(wf)
             }
             return p.oov + (lp >= p.confLp ? p.oovConf : 0.0)
@@ -715,7 +738,7 @@ public final class HybridEngine {
         case "lex_nn":
             return b(f) - p.nnPen
         case "comp":
-            return lexicon.freq[w].map { b($0) } ?? (b(f) - p.compPen)
+            return lexicon.frequency(of: w).map { b($0) } ?? (b(f) - p.compPen)
         default:
             return 0.0
         }
@@ -971,7 +994,7 @@ public final class HybridEngine {
                 ranked[segs.count] = r
                 let o = r.first?.word ?? t
                 let alts = [o] + r.map { $0.word }.filter { $0 != o }
-                segs.append(TlmSeg(src: t, out: o, word: true, alts: alts, low: lexicon.freq[o] == nil))
+                segs.append(TlmSeg(src: t, out: o, word: true, alts: alts, low: lexicon.frequency(of: o) == nil))
             } else if regexMatchesWhole(NUM_RE, t) && lang == "ne" {
                 var out = ""
                 for sc in t.unicodeScalars {
@@ -1203,7 +1226,7 @@ public final class HybridEngine {
                 let newOut = cs[bestIdx].word
                 segs[i].out = newOut
                 segs[i].alts = [newOut] + cands.map { $0.word }.filter { $0 != newOut }
-                segs[i].low = lexicon.freq[newOut] == nil
+                segs[i].low = lexicon.frequency(of: newOut) == nil
                 cClone = nil
                 cJn = nil
                 cSeq = nil
@@ -1252,7 +1275,6 @@ public final class HybridEngine {
     }
 
     private func agree(_ segs: inout [TlmSeg]) {
-        let F = lexicon.freq
         var subj: String? = nil
         var teach = false
         var lastSubj = -9
@@ -1321,14 +1343,14 @@ public final class HybridEngine {
                 segs[i].out = t + "ँ"
             } else if subj == "2" && (t.scalarEnds(with: "छौं") || t.scalarEnds(with: "यौं") || t.scalarEnds(with: "ेनौं") || t.scalarEnds(with: "छौँ") || t.scalarEnds(with: "यौँ") || t.scalarEnds(with: "ेनौँ")) {
                 segs[i].out = t.dropLastScalars(1)
-            } else if subj == "1s" && t.scalarEnds(with: "ए") && (F[t] ?? 0) >= 3 && (F[t + "ँ"] ?? 0) >= 1 {
+            } else if subj == "1s" && t.scalarEnds(with: "ए") && (lexicon.frequency(of: t) ?? 0) >= 3 && (lexicon.frequency(of: t + "ँ") ?? 0) >= 1 {
                 segs[i].out = t + "ँ"
-            } else if (subj == "1s" || nextMa(segs, i)) && t.scalarCount >= 3 && t.scalarEnds(with: "े") && t != "ले" && (F[t + "ँ"] ?? 0) >= 1 &&
-                (!t.scalarEnds(with: "ने") || (t.scalar(at: t.scalarCount - 3) != "्" && (F[t] ?? 0) < 50)) {
+            } else if (subj == "1s" || nextMa(segs, i)) && t.scalarCount >= 3 && t.scalarEnds(with: "े") && t != "ले" && (lexicon.frequency(of: t + "ँ") ?? 0) >= 1 &&
+                (!t.scalarEnds(with: "ने") || (t.scalar(at: t.scalarCount - 3) != "्" && (lexicon.frequency(of: t) ?? 0) < 50)) {
                 segs[i].out = t + "ँ"
             } else if subj == "1s" && t.scalarCount >= 3 && t.scalarEnds(with: "थे") {
                 segs[i].out = t + "ँ"
-            } else if subj == "1s" && t.scalarEnds(with: "ये") && (F[t.dropLastScalars(2) + "एँ"] ?? 0) >= 20 {
+            } else if subj == "1s" && t.scalarEnds(with: "ये") && (lexicon.frequency(of: t.dropLastScalars(2) + "एँ") ?? 0) >= 20 {
                 segs[i].out = t.dropLastScalars(2) + "एँ"
             }
             if t == "की" || t == "कि" {
@@ -1387,7 +1409,7 @@ public final class HybridEngine {
         let sent = segs.contains { $0.word }
         let first = try rankWord(roman, topn: 12, lang: "ne", sent: sent, deep: deep)
         if first.isEmpty { return TlmSuggestion(words: [], joins: []) }
-        segs.append(TlmSeg(src: roman, out: first[0].word, word: true, alts: first.map { $0.word }, low: lexicon.freq[first[0].word] == nil))
+        segs.append(TlmSeg(src: roman, out: first[0].word, word: true, alts: first.map { $0.word }, low: lexicon.frequency(of: first[0].word) == nil))
         let rk: [Int: TlmRanked] = [i: first]
         if byakaran {
             if ctx != nil && first.count >= 2 {

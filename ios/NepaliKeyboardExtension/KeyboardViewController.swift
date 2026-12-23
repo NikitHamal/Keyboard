@@ -3,22 +3,39 @@ import UIKit
 import NepaliKeyboardTLM
 
 private final class ProxyDocumentSink: TextDocumentSink {
-    private let provider: () -> UITextDocumentProxy
+    private let provider: () -> UITextDocumentProxy?
 
-    init(_ provider: @escaping () -> UITextDocumentProxy) {
+    init(_ provider: @escaping () -> UITextDocumentProxy?) {
         self.provider = provider
     }
 
     var documentContextBeforeInput: String? {
-        provider().documentContextBeforeInput
+        provider()?.documentContextBeforeInput
     }
 
     func insertText(_ text: String) {
-        provider().insertText(text)
+        provider()?.insertText(text)
     }
 
     func deleteBackward() {
-        provider().deleteBackward()
+        provider()?.deleteBackward()
+    }
+}
+
+fileprivate final class TaskBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: Task<Void, Never>?
+
+    func replace(with newTask: Task<Void, Never>?) {
+        lock.lock()
+        let old = task
+        task = newTask
+        lock.unlock()
+        old?.cancel()
+    }
+
+    func cancel() {
+        replace(with: nil)
     }
 }
 
@@ -28,33 +45,48 @@ final class KeyboardExtensionViewModel: ObservableObject {
     @Published var shift: ShiftState = .lower
     @Published var isRomanizedNepali: Bool = true
     @Published var chips: [CandidateChip] = []
-    @Published var engineReady: Bool = false
+    @Published var engineState: EngineLoadState = .loading
     @Published var showGlobeKey: Bool = true
     @Published var theme: KeyboardTheme = .system
 
     private let composer = RomanComposer()
     private let inference = TlmInferenceActor()
     private let preferences = KeyboardPreferences()
-    private var activeTask: Task<Void, Never>?
+    private let activeTask: TaskBox
+    private let loadTask: TaskBox
+    private var loadGeneration: UInt64 = 0
     private var ignoreNextTextChange = false
 
     private weak var controller: KeyboardViewController?
     private lazy var proxySink = ProxyDocumentSink { [weak self] in
-        guard let ctrl = self?.controller else {
-            fatalError("KeyboardViewController deallocated")
-        }
-        return ctrl.textDocumentProxy
+        self?.controller?.textDocumentProxy
     }
 
-    init(controller: KeyboardViewController) {
+    fileprivate init(controller: KeyboardViewController, activeTask: TaskBox = TaskBox(), loadTask: TaskBox = TaskBox()) {
         self.controller = controller
+        self.activeTask = activeTask
+        self.loadTask = loadTask
         self.theme = preferences.theme
         self.composer.joinPadayog = preferences.joinPadayog
         self.composer.isRomanizedNepali = true
         loadEngineInBackground()
     }
 
+    deinit {
+        activeTask.cancel()
+        loadTask.cancel()
+    }
+
+    func retryLoadEngine() {
+        loadTask.cancel()
+        loadEngineInBackground()
+    }
+
     private func loadEngineInBackground() {
+        loadGeneration &+= 1
+        let generation = loadGeneration
+        engineState = .loading
+
         let bundle = Bundle(for: KeyboardViewController.self)
         let dirURL: URL? = {
             if let tlmDir = bundle.url(forResource: "tlm", withExtension: nil) {
@@ -62,18 +94,39 @@ final class KeyboardExtensionViewModel: ObservableObject {
             }
             return bundle.resourceURL
         }()
-        guard let url = dirURL else { return }
+        guard let url = dirURL else {
+            engineState = .failed("Model assets unavailable")
+            return
+        }
 
-        Task.detached(priority: .userInitiated) { [inference] in
+        let task = Task.detached(priority: .userInitiated) { [weak self, inference] in
             do {
                 _ = try await inference.load(from: url, usePrefixes: true)
-                await MainActor.run { [weak self] in
-                    self?.engineReady = true
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    guard let self = self, self.loadGeneration == generation, !Task.isCancelled else { return }
+                    self.engineState = .ready
                 }
+            } catch is CancellationError {
+                // Cancelled by retry or controller teardown.
             } catch {
-                // Keep keyboard responsive even if model assets fail to load.
+                guard !Task.isCancelled else { return }
+                let message = Self.conciseErrorMessage(error)
+                await MainActor.run {
+                    guard let self = self, self.loadGeneration == generation, !Task.isCancelled else { return }
+                    self.engineState = .failed(message)
+                }
             }
         }
+        loadTask.replace(with: task)
+    }
+
+    private nonisolated static func conciseErrorMessage(_ error: Error) -> String {
+        if let loaderError = error as? TlmLoaderError {
+            return loaderError.description
+        }
+        let desc = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        return desc.isEmpty ? "Nepali engine failed to load" : desc
     }
 
     func handleExternalTextChange() {
@@ -128,7 +181,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
     }
 
     func selectChip(_ chip: CandidateChip) {
-        activeTask?.cancel()
+        activeTask.cancel()
         ignoreNextTextChange = true
         composer.commitChip(chip, appendSpace: true, in: proxySink)
         chips = []
@@ -165,24 +218,25 @@ final class KeyboardExtensionViewModel: ObservableObject {
         if needsRefresh {
             scheduleSuggestion()
         } else {
-            activeTask?.cancel()
+            activeTask.cancel()
         }
     }
 
     private func commitCurrent(trailing: String) {
-        activeTask?.cancel()
+        activeTask.cancel()
         ignoreNextTextChange = true
         composer.commitPrimary(trailing: trailing, in: proxySink)
         chips = []
     }
 
     private func cancelAndResetComposition() {
-        activeTask?.cancel()
+        activeTask.cancel()
         composer.resetState()
         chips = []
     }
 
     private func scheduleSuggestion() {
+        guard controller != nil else { return }
         let roman = composer.romanBuffer
         guard !roman.isEmpty else {
             chips = []
@@ -190,8 +244,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         }
         let left = composer.leftContext(from: proxySink)
         let generation = inference.beginKeystrokeGeneration()
-        activeTask?.cancel()
-        activeTask = Task { [weak self, inference] in
+        let task = Task { [weak self, inference] in
             do {
                 guard let suggestion = try await inference.suggest(
                     left: left,
@@ -203,7 +256,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
                 let keepsLatin = await inference.keepsLatin(roman)
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
-                    guard let self = self else { return }
+                    guard let self = self, self.controller != nil, !Task.isCancelled else { return }
                     self.ignoreNextTextChange = true
                     self.composer.applySuggestion(suggestion, keepsLatin: keepsLatin, forBuffer: roman, in: self.proxySink)
                     self.chips = self.composer.chips
@@ -216,16 +269,24 @@ final class KeyboardExtensionViewModel: ObservableObject {
                 // Ignore transient errors to keep typing responsive.
             }
         }
+        activeTask.replace(with: task)
     }
 }
 
 public final class KeyboardViewController: UIInputViewController {
     private var viewModel: KeyboardExtensionViewModel!
     private var hostingController: UIHostingController<KeyboardRootView>?
+    private let activeTaskBox = TaskBox()
+    private let loadTaskBox = TaskBox()
+
+    deinit {
+        activeTaskBox.cancel()
+        loadTaskBox.cancel()
+    }
 
     public override func viewDidLoad() {
         super.viewDidLoad()
-        viewModel = KeyboardExtensionViewModel(controller: self)
+        viewModel = KeyboardExtensionViewModel(controller: self, activeTask: activeTaskBox, loadTask: loadTaskBox)
         viewModel.showGlobeKey = needsInputModeSwitchKey
 
         let rootView = KeyboardRootView(viewModel: viewModel)
