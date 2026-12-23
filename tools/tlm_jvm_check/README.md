@@ -5,9 +5,8 @@ These checks exercise the Kotlin engine with the bundled weights. Android uses d
 
 ```bash
 kotlinc -cp json-20231013.jar app/src/main/java/np/com/nepalikeyboard/tlm/Tlm*.kt \
-  tools/tlm_jvm_check/{Harness,LatencyBench,Replay,Parity,RuntimeCheck,GeneratePrefixes,GenerateLexicon,LexiconCheck}.kt -d out
+  tools/tlm_jvm_check/{Harness,LatencyBench,Replay,Parity,RuntimeCheck,GeneratePrefixes}.kt -d out
 CP="out:<kotlin-stdlib.jar>:json-20231013.jar"
-java -Dfile.encoding=UTF-8 -cp "$CP" LexiconCheckKt
 java -Dfile.encoding=UTF-8 -cp "$CP" RuntimeCheckKt
 java -Dfile.encoding=UTF-8 -cp "$CP" HarnessKt
 java -Dfile.encoding=UTF-8 -cp "$CP" LatencyBenchKt /tmp/current
@@ -22,17 +21,6 @@ or the literal for English keep words. It starts with an empty left context for 
 The timers cover `suggest()` through the final result. They exclude model loading, UI dispatch and output formatting.
 Compare the optional output files across runs to verify every ordered suggestion and join flag. `ParityKt output.txt romans.txt`
 accepts an arbitrary list with one Roman word per line.
-
-## Regenerating the binary lexicon index
-
-`app/src/main/assets/tlm/lex_ne.tlx` is a versioned (`TLX1`), CRC32-verified binary compilation of `lex_ne.tsv` that stores
-the pre-sorted word table, frequencies, `full`, `nn`, `snap`, and `sortedKeys` structures. `tools/sync_tlm.sh` regenerates
-it automatically via `tools/pack_lexicon.py`, and `GenerateLexiconKt` produces byte-identical output from the Kotlin engine:
-
-```bash
-java -Dfile.encoding=UTF-8 -cp "$CP" GenerateLexiconKt
-java -Dfile.encoding=UTF-8 -cp "$CP" LexiconCheckKt
-```
 
 ## Regenerating the prefix table
 

@@ -7,14 +7,13 @@ import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicInteger
-import java.util.zip.CRC32
 
 /**
  * Builds the on-device TinyLM [HybridEngine] from `assets/tlm/`:
  *
  *  * `s2s.tlmw` - v8 Compact character transducer for `TlmNet.kt`
  *  * `ctx.tlmw` + `ctx_vocab.txt` - stage 2 sentence-context scorer (homophones, म/मा, पनि/पानी ...)
- *  * `lex_ne.tlx` - pre-compiled binary lexicon index (falls back to `lex_ne.tsv` if missing or invalid)
+ *  * `lex_ne.tsv` - Nepali word frequency lexicon
  *  * `direct_ne.tsv` - slang / direct table
  *  * `prefixes.bin` - optional precomputed first-word and sentence rankings for common prefixes
  *
@@ -46,14 +45,7 @@ object TlmLoader {
 
     private fun loadLexicon(read: (String) -> ByteArray): Pair<ByteArray, TlmLexicon> {
         val tsvBytes = read("lex_ne.tsv")
-        val sourceCrc = CRC32().apply { update(tsvBytes) }.value.toInt()
-        val lex = try {
-            TlmLexicon(read("lex_ne.tlx"), tsvBytes.size, sourceCrc)
-        } catch (error: Exception) {
-            notes.add("Binary lexicon unavailable, using TSV fallback: $error")
-            TlmLexicon(tsvBytes.decodeToString())
-        }
-        return tsvBytes to lex
+        return tsvBytes to TlmLexicon(tsvBytes.decodeToString())
     }
 
     private fun parseDirect(bytes: ByteArray): Pair<HashMap<String, List<String>>, HashSet<String>> {
