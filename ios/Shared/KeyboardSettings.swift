@@ -22,7 +22,16 @@ public enum KeyboardTheme: String, CaseIterable, Identifiable, Sendable {
         public let stripBackground: Color
         public let keyFace: Color
         public let actionKeyFace: Color
+        public let activeModifierKeyFace: Color
+        public let activeModifierKeyText: Color
+        public let pressedKeyFace: Color
+        public let pressedActionKeyFace: Color
         public let keyText: Color
+        public let keyShadow: Color
+        public let calloutBackground: Color
+        public let calloutBorder: Color
+        public let returnAccentBackground: Color
+        public let returnAccentText: Color
         public let chipBackground: Color
         public let primaryChipBackground: Color
         public let primaryChipText: Color
@@ -38,7 +47,16 @@ public enum KeyboardTheme: String, CaseIterable, Identifiable, Sendable {
                 stripBackground: Color(red: 0.87, green: 0.89, blue: 0.91),
                 keyFace: .white,
                 actionKeyFace: Color(red: 0.68, green: 0.71, blue: 0.76),
+                activeModifierKeyFace: .white,
+                activeModifierKeyText: Color(red: 0.10, green: 0.11, blue: 0.13),
+                pressedKeyFace: Color(red: 0.85, green: 0.87, blue: 0.90),
+                pressedActionKeyFace: Color(red: 0.92, green: 0.93, blue: 0.96),
                 keyText: Color(red: 0.10, green: 0.11, blue: 0.13),
+                keyShadow: Color.black.opacity(0.28),
+                calloutBackground: .white,
+                calloutBorder: Color.black.opacity(0.14),
+                returnAccentBackground: Color(red: 0.06, green: 0.46, blue: 0.43),
+                returnAccentText: .white,
                 chipBackground: Color(red: 0.95, green: 0.96, blue: 0.98),
                 primaryChipBackground: Color(red: 0.08, green: 0.45, blue: 0.43),
                 primaryChipText: .white,
@@ -50,7 +68,16 @@ public enum KeyboardTheme: String, CaseIterable, Identifiable, Sendable {
                 stripBackground: Color(red: 0.14, green: 0.15, blue: 0.18),
                 keyFace: Color(red: 0.24, green: 0.25, blue: 0.28),
                 actionKeyFace: Color(red: 0.18, green: 0.19, blue: 0.22),
+                activeModifierKeyFace: Color(red: 0.90, green: 0.91, blue: 0.94),
+                activeModifierKeyText: Color(red: 0.10, green: 0.11, blue: 0.13),
+                pressedKeyFace: Color(red: 0.36, green: 0.38, blue: 0.42),
+                pressedActionKeyFace: Color(red: 0.30, green: 0.31, blue: 0.35),
                 keyText: .white,
+                keyShadow: Color.black.opacity(0.55),
+                calloutBackground: Color(red: 0.32, green: 0.33, blue: 0.37),
+                calloutBorder: Color.white.opacity(0.16),
+                returnAccentBackground: Color(red: 0.13, green: 0.58, blue: 0.55),
+                returnAccentText: .white,
                 chipBackground: Color(red: 0.21, green: 0.22, blue: 0.25),
                 primaryChipBackground: Color(red: 0.13, green: 0.58, blue: 0.55),
                 primaryChipText: .white,
@@ -62,7 +89,16 @@ public enum KeyboardTheme: String, CaseIterable, Identifiable, Sendable {
                 stripBackground: Color(red: 0.94, green: 0.91, blue: 0.86),
                 keyFace: Color(red: 0.99, green: 0.98, blue: 0.95),
                 actionKeyFace: Color(red: 0.82, green: 0.77, blue: 0.70),
+                activeModifierKeyFace: Color(red: 0.99, green: 0.98, blue: 0.95),
+                activeModifierKeyText: Color(red: 0.17, green: 0.14, blue: 0.11),
+                pressedKeyFace: Color(red: 0.89, green: 0.85, blue: 0.78),
+                pressedActionKeyFace: Color(red: 0.93, green: 0.90, blue: 0.84),
                 keyText: Color(red: 0.17, green: 0.14, blue: 0.11),
+                keyShadow: Color(red: 0.25, green: 0.20, blue: 0.14).opacity(0.28),
+                calloutBackground: Color(red: 1.0, green: 0.99, blue: 0.97),
+                calloutBorder: Color(red: 0.44, green: 0.39, blue: 0.34).opacity(0.24),
+                returnAccentBackground: Color(red: 0.72, green: 0.24, blue: 0.20),
+                returnAccentText: .white,
                 chipBackground: Color(red: 0.97, green: 0.95, blue: 0.90),
                 primaryChipBackground: Color(red: 0.72, green: 0.24, blue: 0.20),
                 primaryChipText: .white,

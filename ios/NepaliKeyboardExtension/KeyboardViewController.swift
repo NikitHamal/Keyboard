@@ -30,6 +30,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
     @Published var chips: [CandidateChip] = []
     @Published var engineReady: Bool = false
     @Published var showGlobeKey: Bool = true
+    @Published var returnKeyType: KeyboardReturnKeyType = .default
     @Published var theme: KeyboardTheme = .system
 
     private let composer = RomanComposer()
@@ -76,6 +77,29 @@ final class KeyboardExtensionViewModel: ObservableObject {
         }
     }
 
+    func syncInputTraits() {
+        guard let controller else { return }
+        let needsGlobe = controller.needsInputModeSwitchKey
+        if showGlobeKey != needsGlobe {
+            showGlobeKey = needsGlobe
+        }
+        let uiReturnKeyType = controller.textDocumentProxy.returnKeyType ?? .default
+        let mappedReturnKey = KeyboardReturnKeyType(uiReturnKeyType: uiReturnKeyType)
+        if returnKeyType != mappedReturnKey {
+            returnKeyType = mappedReturnKey
+        }
+    }
+
+    func commitCompositionIfNeeded() {
+        if composer.isComposing {
+            commitCurrent(trailing: "")
+        }
+    }
+
+    func attachGlobeKeyTarget(to button: UIButton) {
+        controller?.attachGlobeTarget(to: button)
+    }
+
     func handleExternalTextChange() {
         if ignoreNextTextChange {
             ignoreNextTextChange = false
@@ -116,9 +140,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
             composer.isRomanizedNepali = isRomanizedNepali
             page = .qwerty
         case .nextKeyboard:
-            if composer.isComposing {
-                commitCurrent(trailing: "")
-            }
+            commitCompositionIfNeeded()
             controller?.advanceToNextInputMode()
         case .space:
             commitCurrent(trailing: " ")
@@ -226,7 +248,7 @@ public final class KeyboardViewController: UIInputViewController {
     public override func viewDidLoad() {
         super.viewDidLoad()
         viewModel = KeyboardExtensionViewModel(controller: self)
-        viewModel.showGlobeKey = needsInputModeSwitchKey
+        viewModel.syncInputTraits()
 
         let rootView = KeyboardRootView(viewModel: viewModel)
         let host = UIHostingController(rootView: rootView)
@@ -245,9 +267,51 @@ public final class KeyboardViewController: UIInputViewController {
         hostingController = host
     }
 
+    public override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        viewModel?.syncInputTraits()
+    }
+
     public override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
-        viewModel?.showGlobeKey = needsInputModeSwitchKey
+        viewModel?.syncInputTraits()
         viewModel?.handleExternalTextChange()
+    }
+
+    func attachGlobeTarget(to button: UIButton) {
+        button.removeTarget(self, action: #selector(handleGlobeKeyTouch(_:forEvent:)), for: .allTouchEvents)
+        button.addTarget(self, action: #selector(handleGlobeKeyTouch(_:forEvent:)), for: .allTouchEvents)
+    }
+
+    @objc private func handleGlobeKeyTouch(_ sender: UIView, forEvent event: UIEvent) {
+        if let touch = event.allTouches?.first, touch.phase == .began {
+            viewModel?.commitCompositionIfNeeded()
+        }
+        handleInputModeList(from: sender, with: event)
+    }
+}
+
+private extension KeyboardReturnKeyType {
+    init(uiReturnKeyType: UIReturnKeyType) {
+        switch uiReturnKeyType {
+        case .go, .route:
+            self = .go
+        case .join:
+            self = .join
+        case .next:
+            self = .next
+        case .search, .google, .yahoo:
+            self = .search
+        case .send:
+            self = .send
+        case .done:
+            self = .done
+        case .continue:
+            self = .continue
+        case .default, .emergencyCall:
+            self = .default
+        @unknown default:
+            self = .default
+        }
     }
 }
