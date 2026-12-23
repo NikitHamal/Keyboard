@@ -1,3 +1,6 @@
+2ta	दुइटा	दुईटा
+2tai	दुइटै	दुईटै
+4jana	चारजना
 6u	छु
 aaeko	आएको
 aaena	आएन
@@ -6,6 +9,7 @@ aafai	आफैँ	आफै
 aafnai	आफ्नै
 aafno	आफ्नो
 aagan	आँगन
+aaihalxan	आइहाल्छन्
 aaila	अहिले
 aako	आएको	आको
 aama	आमा
@@ -35,6 +39,7 @@ ali	अली
 alik	अलिक
 alikati	अलिकति
 ama	आमा
+amuini	आम्मै नि
 angreji	अङ्ग्रेजी	अंग्रेजी
 ani	अनि
 ank	अङ्क	अंक
@@ -68,6 +73,7 @@ basnus	बस्नुस्
 basyo	बस्यो
 bata	बाट
 battery	ब्याट्री
+batw	बाट
 bazar	बजार
 bela	बेला
 beluka	बेलुका
@@ -88,6 +94,7 @@ bhanera	भनेर
 bhanichey	भनिछे
 bhannae	भन्ने	भन्नै
 bhannus	भन्नुस्
+bhansinna	भन्सिन्न
 bhanxu	भन्छु
 bhanyo	भन्यो
 bharkar	भर्खर
@@ -99,6 +106,7 @@ bhauju	भाउजू	भाउजु
 bhaye	भए
 bhayeko	भएको
 bhayena	भएन
+bhayepaxi	भएपछि
 bhayera	भएर
 bhayo	भयो
 bhn	भन
@@ -121,6 +129,7 @@ bujhchhu	बुझ्छु
 bujhe	बुझे
 bujhinchha	बुझिन्छ
 bujhyo	बुझ्यो
+bujnuna	बुझ्नु न
 burger	बर्गर
 bus	बस
 busy	बिजी
@@ -306,6 +315,7 @@ hamle	हामीले
 hamro	हाम्रो
 hanchha	हान्छ
 hande	हान्दे	हान्देँ
+haniraxan	हानिरहेछन्
 hano	हान्यो
 hanxa	हान्छ
 hanyo	हान्यो
@@ -334,6 +344,7 @@ hj	हजुर
 hjr	हजुर
 ho	हो
 hoina	होइन
+hoisinna	होइसिन्न
 hola	होला
 hor	हो र
 hora	हो र
@@ -362,6 +373,7 @@ jholey	झोले
 jilla	जिल्ला
 job	जब	जोब
 joro	ज्वरो
+jpt	जेपायोत्यही	जे पायो त्यही
 jsko	जसको
 juice	जुस
 k	के
@@ -434,6 +446,7 @@ la	ल
 laagchha	लाग्छ
 lae	ले	लाए	लाई
 lagchha	लाग्छ
+lagni	लाग्ने	लाग्नी
 lagxa	लाग्छ
 lagyo	लाग्यो
 lai	लाई
@@ -446,6 +459,7 @@ le	ले
 lekh	लेख
 lekhchhu	लेख्छु
 lekhnu	लेख्नु
+leyedeko	लिइदिएको
 like	लाइक
 linuhos	लिनुहोस्
 linus	लिनुस्
@@ -551,6 +565,7 @@ parchha	पर्छ
 pariksha	परीक्षा
 parikshama	परीक्षामा
 parinam	परिणाम
+parni	पर्ने	पर्नी
 parnu	पर्नु
 paro	पर्यो	पारो
 party	पार्टी
@@ -559,6 +574,7 @@ paryo	पर्यो
 paseena	पसिना
 pasina	पसिना
 pass	पास
+patay	पठाए	पठाएँ
 path	पाठ	पाथ	पथ
 patyar	पत्यार
 pauchhu	पाउँछु
@@ -596,8 +612,10 @@ raftar	रफ्तार
 rahecha	रहेछ
 rahechha	रहेछ
 rahenchha	रहेछ
+rahexas	रहेछस्
 raichha	रहेछ
 raixa	रहेछ
+raixan	रहेछन्
 rajya	राज्य
 ramailo	रमाइलो
 ramri	राम्री
@@ -625,6 +643,7 @@ saathi	साथी
 sabai	सबै
 sabailai	सबैलाई
 sabda	शब्द
+sabei	सबै
 sadak	सडक
 sae	सय
 sahar	सहर
@@ -730,6 +749,8 @@ teta	त्यता
 teti	त्यति
 tetro	त्यत्रो
 thank	थ्यांक
+thaxa	थाहा छ
+thaxaina	थाहा छैन
 thea	थिएँ
 theek	ठीक
 thena	थिएन

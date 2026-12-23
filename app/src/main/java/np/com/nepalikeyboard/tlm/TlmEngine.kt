@@ -611,13 +611,16 @@ private val ALT_YE_RE = Regex("^ye(?=[a-z]{2})")
 private val ALT_TE_RE = Regex("^te(?=[sht])")
 private val ALT_IRAKHE_RE = Regex("irakhe")
 private val ALT_EY_RE = Regex("([bcdfghjklmnpqrstvwxz])ey(?=$|[bcdfghjklmnpqrstvwxz])")
+private val ALT_CONS_W_RE = Regex("([bcdfghjklmnpqrstvxz])w$")
 private val ALT_SIX_RE = Regex("6(?=[aeiou])")
 private val NEPALI_6_RE = Regex("^[A-Za-z]*6[aeiouAEIOU][A-Za-z'\u2019]*$")
-private val WORD_RE = Regex("^(?:6(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_'\u2019]*$")
+private val NEPALI_NUM_SUF_RE = Regex("^[1-9](?:tai|ta|ota|otai|jana|janai)$", RegexOption.IGNORE_CASE)
+private val NEPALI_NUM_WORDS = mapOf('1' to "ek", '2' to "dui", '3' to "tin", '4' to "char", '5' to "panch", '6' to "chha", '7' to "sat", '8' to "aath", '9' to "nau")
+private val WORD_RE = Regex("^(?:[0-9]+(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_'\u2019]*$")
 private val EN_CONTRACTION_RE = Regex("^(?:[a-z]+n't+|[a-z]+'(?:s+|m+|re+|ve+|ll+|d+)|y'a+ll+)$")
 private val NUM_RE = Regex("^\\d+(?:[.,]\\d+)*$")
 private val TOKEN_RE = Regex(
-    """[Hh][Tt][Tt][Pp][Ss]?://\S+|[Ww][Ww][Ww]\.\S+|[\p{L}\p{M}\p{N}_.+-]+@[\p{L}\p{M}\p{N}_-]+\.[\p{L}\p{M}\p{N}_.-]+|[#@][\p{L}\p{M}\p{N}_]+|(?:6(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_]*(?:['\u2019]+[A-Za-z0-9_]+)*|\d+(?:[.,]\d+)*|\s+|[\s\S]""",
+    """[Hh][Tt][Tt][Pp][Ss]?://\S+|[Ww][Ww][Ww]\.\S+|[\p{L}\p{M}\p{N}_.+-]+@[\p{L}\p{M}\p{N}_-]+\.[\p{L}\p{M}\p{N}_.-]+|[#@][\p{L}\p{M}\p{N}_]+|(?:[0-9]+(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_]*(?:['\u2019]+[A-Za-z0-9_]+)*|\d+(?:[.,]\d+)*|\s+|[\s\S]""",
 )
 private val LEFT_TOKEN_RE = Regex("\\s+|[।?!,;:]|[^\\s।?!,;:]+")
 
@@ -633,14 +636,18 @@ private fun isDevl(c: Char) = c in '\u0900'..'\u0963' || c in '\u0971'..'\u097F'
 /** s14 informal typing: collapse 3+ repeated ASCII letter runs to one character (paraaaa -> para, merooo -> mero). */
 fun normRoman(w: String): String = NORM_RUN_RE.replace(w, "$1")
 
-/** s14 chat conventions (ye->ya, te->tya, v->bh, -ey->-e, eo->yo, 6->chh) so the model can score words typed the way people text. */
+/** s14 chat conventions (ye->ya, te->tya, v->bh, -ey->-e, eo->yo, 6->chh, -Cw->-Ca, digit-suffix) so the model can score words typed the way people text. */
 fun altRoman(w: String): String {
+    if (NEPALI_NUM_SUF_RE.matches(w)) return NEPALI_NUM_WORDS[w[0]]!! + w.substring(1)
     var a = w
     if ('6' in a && a.any { it in 'a'..'z' }) a = ALT_SIX_RE.replace(a, "chh")
     if (a.length >= 4) {
         a = ALT_IRAKHE_RE.replace(ALT_TE_RE.replace(ALT_YE_RE.replace(a, "ya"), "tya").replace("v", "bh"), "irahe").replace("eo", "yo")
     }
-    if (a.length >= 3) a = ALT_EY_RE.replace(a, "$1e")
+    if (a.length >= 3) {
+        a = ALT_EY_RE.replace(a, "$1e")
+        if (a.any { it in "aeiou" }) a = ALT_CONS_W_RE.replace(a, "$1a")
+    }
     return a
 }
 
@@ -982,7 +989,7 @@ class HybridEngine(
     private fun isWord(t: String): Boolean {
         if (!WORD_RE.matches(t)) return false
         val norm = t.replace('\u2019', '\'')
-        if (norm.any { it.isDigit() } && (!NEPALI_6_RE.matches(norm) || norm.equals("6am", ignoreCase = true))) return false
+        if (norm.any { it.isDigit() } && !((NEPALI_6_RE.matches(norm) && !norm.equals("6am", ignoreCase = true)) || NEPALI_NUM_SUF_RE.matches(norm))) return false
         if (keepsLatin(t)) return false
         return true
     }
