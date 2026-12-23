@@ -30,19 +30,34 @@ public final class TlmGenerationCounter: @unchecked Sendable {
 public actor TlmInferenceActor {
     private var engine: HybridEngine?
     private var loadError: Error?
+    private var chatKeepEnabled: Bool
     private let generationCounter = TlmGenerationCounter()
 
-    public init() {}
+    public init(chatKeepEnabled: Bool = true) {
+        self.chatKeepEnabled = chatKeepEnabled
+    }
 
     public init(engine: HybridEngine) {
         self.engine = engine
+        self.chatKeepEnabled = engine.chatKeepEnabled
     }
 
     /// Loads model assets from `directoryURL` off the main thread.
     @discardableResult
-    public func load(from directoryURL: URL, usePrefixes: Bool = true) throws -> [String] {
+    public func load(
+        from directoryURL: URL,
+        usePrefixes: Bool = true,
+        chatKeepEnabled: Bool? = nil
+    ) throws -> [String] {
+        if let chatKeepEnabled {
+            self.chatKeepEnabled = chatKeepEnabled
+        }
         do {
-            let result = try TlmLoader.load(from: directoryURL, usePrefixes: usePrefixes)
+            let result = try TlmLoader.load(
+                from: directoryURL,
+                usePrefixes: usePrefixes,
+                chatKeepEnabled: self.chatKeepEnabled
+            )
             self.engine = result.engine
             self.loadError = nil
             return result.notes
@@ -50,6 +65,11 @@ public actor TlmInferenceActor {
             self.loadError = error
             throw error
         }
+    }
+
+    public func setChatKeepEnabled(_ enabled: Bool) {
+        self.chatKeepEnabled = enabled
+        self.engine?.chatKeepEnabled = enabled
     }
 
     public var isLoaded: Bool {

@@ -103,7 +103,7 @@ struct ContentView: View {
                 Image(systemName: "gearshape")
                     .font(.subheadline)
                     .foregroundStyle(.teal)
-                Text("Tap the gear icon on the keyboard strip to change Theme & Padayog.")
+                Text("Tap the gear icon on the keyboard strip to change Theme, Padayog & Chat Slang.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
