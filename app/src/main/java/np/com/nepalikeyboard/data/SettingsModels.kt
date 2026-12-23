@@ -29,7 +29,7 @@ data class SettingsSnapshot(
     /** Padayog: glue को/मा/ले/बाट ... to the previous word automatically. */
     val joinPadayog: Boolean = true,
     /** Keep English Gen-Z chat slang and abbreviations (lmao, idk, ngl, bro, lol, msg...) in Latin script. */
-    val nepanglishChatKeep: Boolean = false,
+    val nepanglishChatKeep: Boolean = true,
     val devanagariNumerals: Boolean = false,
     val hapticsEnabled: Boolean = true,
     val hapticStrength: FeedbackStrength = FeedbackStrength.MEDIUM,
