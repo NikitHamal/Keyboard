@@ -44,6 +44,13 @@ struct DecLayer {
     LinWeights fa, fb;
 };
 
+struct CtxBlock {
+    NormWeights ln1;
+    LinWeights qkv, o;
+    NormWeights ln2;
+    LinWeights f1, f2;
+};
+
 struct TlmEnc {
     int srcLen = 0;
     int nDec = 0;
@@ -233,6 +240,82 @@ private:
     uint64_t jobGen_ = 0;
     int pendingWorkers_ = 0;
     ScoreJob activeJob_;
+};
+
+class TlmCtx {
+public:
+    static constexpr int kCacheCap = 96;
+
+    static TlmCtx* create(const uint8_t* bytes, size_t byteLen, int heads);
+    ~TlmCtx();
+
+    TlmCtx(const TlmCtx&) = delete;
+    TlmCtx& operator=(const TlmCtx&) = delete;
+
+    // Scores candidate ids for an 11-token (W_) window. Returns kStatusOk / kStatusCancelled / kStatusError.
+    int score(
+        const int* win, int winLen,
+        const int* cand, int nCand,
+        float* outLogits,
+        const std::atomic<int64_t>* cancelFlag, int64_t expectedGen
+    );
+
+private:
+    TlmCtx() = default;
+
+    static inline bool isCancelled(const std::atomic<int64_t>* flag, int64_t expectedGen) {
+        return flag != nullptr && flag->load(std::memory_order_relaxed) != expectedGen;
+    }
+
+    void dequantRow(int id, float* out) const;
+    int encodeWindow(const int* win, const std::atomic<int64_t>* cancelFlag, int64_t expectedGen);
+
+    const float* cacheLookup(const int* win);
+    const float* cacheInsert(const int* win, const float* hVec);
+    void cacheMoveToFront(int slot);
+    static uint64_t hashWin(const int* win, int len);
+
+    // Model dimensions
+    int vocabSize_ = 0;
+    int d_ = 0;
+    int heads_ = 0;
+    int nL_ = 0;
+    int W_ = 0;
+    int centre_ = 0;
+    int ffDim_ = 0;
+
+    // Single 32-byte aligned slab for dense float tensors (pos, cbias, blocks, ln, proj)
+    float* weightSlab_ = nullptr;
+
+    // Row-quantized embedding table (kind == 2): avoids ~9.4 MB float32 expansion
+    std::vector<int8_t> embQ_;
+    std::vector<float> embRowScale_;
+    // Optional dense fallback if emb was stored unquantized (kind != 2)
+    const float* embF_ = nullptr;
+
+    const float* pos_ = nullptr;
+    const float* cbias_ = nullptr;
+    std::vector<CtxBlock> blocks_;
+    NormWeights lnF_;
+    LinWeights proj_;
+
+    // Reusable scratch buffers
+    std::vector<float> x_, y_, qkv_, k_, v_, a_, tmp_, sc_, ff_, hn_, h_, e_;
+    std::vector<uint8_t> skip_;
+
+    // 96-entry LRU cache keyed by W_-int window, storing projected centre vector h_[d_]
+    struct CacheSlot {
+        uint64_t hash = 0;
+        int prev = -1;
+        int next = -1;
+        bool used = false;
+    };
+    CacheSlot cacheSlots_[kCacheCap];
+    std::vector<int> cacheKeys_;    // [kCacheCap * W_]
+    std::vector<float> cacheVals_;  // [kCacheCap * d_]
+    int cacheHead_ = -1;
+    int cacheTail_ = -1;
+    int cacheSize_ = 0;
 };
 
 }  // namespace tlm
