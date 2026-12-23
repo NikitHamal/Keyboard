@@ -445,13 +445,26 @@ private let ALT_YE_RE = compileRegex("^ye(?=[a-z]{2})")
 private let ALT_TE_RE = compileRegex("^te(?=[sht])")
 private let ALT_IRAKHE_RE = compileRegex("irakhe")
 private let ALT_EY_RE = compileRegex("([bcdfghjklmnpqrstvwxz])ey(?=$|[bcdfghjklmnpqrstvwxz])")
+private let ALT_CONS_W_RE = compileRegex("([bcdfghjklmnpqrstvxz])w$")
 private let ALT_SIX_RE = compileRegex("6(?=[aeiou])")
 private let NEPALI_6_RE = compileRegex("^[A-Za-z]*6[aeiouAEIOU][A-Za-z'\u{2019}]*$")
-private let WORD_RE = compileRegex("^(?:6(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_'\u{2019}]*$")
+private let NEPALI_NUM_SUF_RE = compileRegex("(?i)^[1-9](?:tai|ta|ota|otai|jana|janai)$")
+private let NEPALI_NUM_WORDS: [UInt8: String] = [
+    UInt8(ascii: "1"): "ek",
+    UInt8(ascii: "2"): "dui",
+    UInt8(ascii: "3"): "tin",
+    UInt8(ascii: "4"): "char",
+    UInt8(ascii: "5"): "panch",
+    UInt8(ascii: "6"): "chha",
+    UInt8(ascii: "7"): "sat",
+    UInt8(ascii: "8"): "aath",
+    UInt8(ascii: "9"): "nau",
+]
+private let WORD_RE = compileRegex("^(?:[0-9]+(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_'\u{2019}]*$")
 private let EN_CONTRACTION_RE = compileRegex("^(?:[a-z]+n't+|[a-z]+'(?:s+|m+|re+|ve+|ll+|d+)|y'a+ll+)$")
 private let NUM_RE = compileRegex("^\\d+(?:[.,]\\d+)*$")
 private let TOKEN_RE = compileRegex(
-    #"[Hh][Tt][Tt][Pp][Ss]?://\S+|[Ww][Ww][Ww]\.\S+|[\p{L}\p{M}\p{N}_.+-]+@[\p{L}\p{M}\p{N}_-]+\.[\p{L}\p{M}\p{N}_.-]+|[#@][\p{L}\p{M}\p{N}_]+|(?:6(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_]*(?:['\u2019]+[A-Za-z0-9_]+)*|\d+(?:[.,]\d+)*|\s+|[\s\S]"#
+    #"[Hh][Tt][Tt][Pp][Ss]?://\S+|[Ww][Ww][Ww]\.\S+|[\p{L}\p{M}\p{N}_.+-]+@[\p{L}\p{M}\p{N}_-]+\.[\p{L}\p{M}\p{N}_.-]+|[#@][\p{L}\p{M}\p{N}_]+|(?:[0-9]+(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_]*(?:['\u2019]+[A-Za-z0-9_]+)*|\d+(?:[.,]\d+)*|\s+|[\s\S]"#
 )
 private let LEFT_TOKEN_RE = compileRegex(#"\s+|[।?!,;:]|[^\s।?!,;:]+"#)
 
@@ -480,6 +493,9 @@ public func normRoman(_ w: String) -> String {
 }
 
 public func altRoman(_ w: String) -> String {
+    if regexMatchesWhole(NEPALI_NUM_SUF_RE, w), let first = w.utf8.first, let stem = NEPALI_NUM_WORDS[first] {
+        return stem + String(w.dropFirst())
+    }
     var a = w
     if a.scalarContains("6") && a.utf8.contains(where: { $0 >= UInt8(ascii: "a") && $0 <= UInt8(ascii: "z") }) {
         a = regexReplace(ALT_SIX_RE, a, "chh")
@@ -491,6 +507,9 @@ public func altRoman(_ w: String) -> String {
     }
     if a.scalarCount >= 3 {
         a = regexReplace(ALT_EY_RE, a, "$1e")
+        if a.utf8.contains(where: { $0 == UInt8(ascii: "a") || $0 == UInt8(ascii: "e") || $0 == UInt8(ascii: "i") || $0 == UInt8(ascii: "o") || $0 == UInt8(ascii: "u") }) {
+            a = regexReplace(ALT_CONS_W_RE, a, "$1a")
+        }
     }
     return a
 }
@@ -1000,7 +1019,7 @@ public final class HybridEngine {
     private func isWord(_ t: String) -> Bool {
         if !regexMatchesWhole(WORD_RE, t) { return false }
         let hasDigit = t.unicodeScalars.contains { $0.value >= 0x30 && $0.value <= 0x39 }
-        if hasDigit && (!regexMatchesWhole(NEPALI_6_RE, t) || t.lowercased() == "6am") { return false }
+        if hasDigit && !((regexMatchesWhole(NEPALI_6_RE, t) && t.lowercased() != "6am") || regexMatchesWhole(NEPALI_NUM_SUF_RE, t)) { return false }
         if keepsLatin(t) { return false }
         return true
     }
