@@ -31,6 +31,8 @@ final class KeyboardExtensionViewModel: ObservableObject {
     @Published var engineReady: Bool = false
     @Published var showGlobeKey: Bool = true
     @Published var theme: KeyboardTheme = .system
+    @Published var joinPadayog: Bool = true
+    @Published var isSettingsOpen: Bool = false
 
     private let composer = RomanComposer()
     private let inference = TlmInferenceActor()
@@ -49,9 +51,45 @@ final class KeyboardExtensionViewModel: ObservableObject {
     init(controller: KeyboardViewController) {
         self.controller = controller
         self.theme = preferences.theme
+        self.joinPadayog = preferences.joinPadayog
         self.composer.joinPadayog = preferences.joinPadayog
         self.composer.isRomanizedNepali = true
         loadEngineInBackground()
+    }
+
+    func setTheme(_ newTheme: KeyboardTheme) {
+        guard theme != newTheme else { return }
+        theme = newTheme
+        preferences.theme = newTheme
+    }
+
+    func setJoinPadayog(_ enabled: Bool) {
+        guard joinPadayog != enabled else { return }
+        joinPadayog = enabled
+        composer.joinPadayog = enabled
+        preferences.joinPadayog = enabled
+    }
+
+    func toggleSettings() {
+        if !isSettingsOpen && composer.isComposing && controller != nil {
+            commitCurrent(trailing: "")
+        }
+        isSettingsOpen.toggle()
+    }
+
+    func closeSettings() {
+        isSettingsOpen = false
+    }
+
+    func reloadPreferences() {
+        preferences.reload()
+        if theme != preferences.theme {
+            theme = preferences.theme
+        }
+        if joinPadayog != preferences.joinPadayog {
+            joinPadayog = preferences.joinPadayog
+            composer.joinPadayog = preferences.joinPadayog
+        }
     }
 
     private func loadEngineInBackground() {
@@ -243,6 +281,11 @@ public final class KeyboardViewController: UIInputViewController {
         ])
         host.didMove(toParent: self)
         hostingController = host
+    }
+
+    public override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        viewModel?.reloadPreferences()
     }
 
     public override func textDidChange(_ textInput: UITextInput?) {
