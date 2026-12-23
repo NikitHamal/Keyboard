@@ -121,15 +121,9 @@ class SlangAndTieredKeepTest {
         val (engine, _) = buildEngine()
         val chatTokens = listOf("gng", "unc", "pfp", "lowkey", "ngl", "idk", "lmao", "dm", "wtf", "vibe", "cringe", "bro", "lol", "msg", "fr")
 
-        // Disabled by default: bro/lol/msg retain Devanagari direct mappings
-        assertFalse(engine.chatKeepEnabled)
-        for ((rom, dev) in listOf("bro" to "ब्रो", "lol" to "लोल", "msg" to "म्यासेज")) {
-            assertFalse(engine.keepsLatin(rom))
-            assertEquals(dev, engine.transliterate(rom))
-        }
-
-        // Enable chat tier: takes effect immediately without reloading
-        engine.chatKeepEnabled = true
+        // Enabled by default: all 15 chat tokens stay in Latin script
+        assertTrue(engine.chatKeepEnabled)
+        assertTrue(np.com.nepalikeyboard.data.SettingsSnapshot.Default.nepanglishChatKeep)
         for (tok in chatTokens) {
             assertTrue("Expected chat token $tok to stay Latin when chat tier enabled", engine.keepsLatin(tok))
             assertEquals(tok, engine.transliterate(tok))
@@ -154,9 +148,16 @@ class SlangAndTieredKeepTest {
 
         // Disabling restores formal behavior immediately
         engine.chatKeepEnabled = false
-        assertEquals("ब्रो", engine.transliterate("bro"))
-        assertEquals("लोल", engine.transliterate("lol"))
-        assertEquals("म्यासेज", engine.transliterate("msg"))
+        for ((rom, dev) in listOf("bro" to "ब्रो", "lol" to "लोल", "msg" to "म्यासेज")) {
+            assertFalse(engine.keepsLatin(rom))
+            assertEquals(dev, engine.transliterate(rom))
+        }
+
+        // Re-enabling takes effect immediately without reloading
+        engine.chatKeepEnabled = true
+        assertEquals("bro", engine.transliterate("bro"))
+        assertEquals("lol", engine.transliterate("lol"))
+        assertEquals("msg", engine.transliterate("msg"))
     }
 
     @Test

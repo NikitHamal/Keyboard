@@ -529,11 +529,11 @@ class HybridEngine(
     private val combinedKeep: Set<String> = if (chatKeepWords.isEmpty()) baseKeep else baseKeep + chatKeepWords
 
     @Volatile
-    private var activeKeep: Set<String> = baseKeep
+    private var activeKeep: Set<String> = combinedKeep
 
     /** When enabled, Nepanglish chat slang tokens (keep_tiers.chat) stay in Latin by default on the next keystroke. */
     @Volatile
-    var chatKeepEnabled: Boolean = false
+    var chatKeepEnabled: Boolean = true
         set(value) {
             if (field == value) return
             field = value
