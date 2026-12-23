@@ -150,7 +150,7 @@ final class TlmParityTests: XCTestCase {
         let loadResult = try TlmLoader.load(from: dir)
         let engine = loadResult.engine
         XCTAssertNotNil(engine.prefixes, "Prefix table should load cleanly: \(loadResult.notes)")
-        XCTAssertEqual(engine.prefixes?.count, 4393)
+        XCTAssertEqual(engine.prefixes?.count, 4437)
 
         // Fingerprint & checksum validation
         var prefixBytes = try Data(contentsOf: dir.appendingPathComponent("prefixes.bin"))
@@ -820,7 +820,7 @@ final class TlmParityTests: XCTestCase {
         let directCases: [(String, String)] = [
             ("bhanichey", "भनिछे"),
             ("gardiyo", "गरिदियो"),
-            ("garye", "गरें"),
+            ("garye", "गरेँ"),
             ("garyeu", "गर्यौ"),
             ("teini", "त्यही नि"),
             ("thieyo", "थियो"),

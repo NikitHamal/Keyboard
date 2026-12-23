@@ -152,7 +152,7 @@ class TlmSuggestionParityTest {
         val engine = loadRealEngine(usePrefixes = true)
         assertNotNull("Expected prefixes.bin to match current config.json and direct_ne.tsv", engine.prefixes)
 
-        val chatTokens = listOf("bro", "lol", "coz", "esewa", "idc", "lowk", "omfg")
+        val chatTokens = listOf("bro", "lol", "coz", "esewa", "idc", "lowk", "omfg", "dont", "cant", "gonna", "khalti")
         for (tok in chatTokens) {
             assertTrue("Expected '$tok' to stay Latin by default", engine.keepsLatin(tok))
             assertEquals(tok, engine.transliterate(tok))
@@ -163,12 +163,13 @@ class TlmSuggestionParityTest {
             assertFalse("Expected '$tok' to transliterate when chatKeepEnabled=false", engine.keepsLatin(tok))
         }
         assertTrue("Expected base keep token 'pdf' to stay Latin when chatKeepEnabled=false", engine.keepsLatin("pdf"))
+        assertTrue("Expected base keep token 'ncell' to stay Latin when chatKeepEnabled=false", engine.keepsLatin("ncell"))
 
         engine.chatKeepEnabled = true
         val directCases = mapOf(
             "bhanichey" to "भनिछे",
             "gardiyo" to "गरिदियो",
-            "garye" to "गरें",
+            "garye" to "गरेँ",
             "garyeu" to "गर्यौ",
             "teini" to "त्यही नि",
             "thieyo" to "थियो",
