@@ -1,0 +1,294 @@
+import Foundation
+import XCTest
+@testable import NepaliKeyboardTLM
+
+private final class ErgonomicsMockSink: TextDocumentSink {
+    var text: String = ""
+
+    var documentContextBeforeInput: String? { text }
+
+    func insertText(_ newText: String) {
+        text.append(newText)
+    }
+
+    func deleteBackward() {
+        guard !text.isEmpty else { return }
+        text.removeLast()
+    }
+}
+
+final class InputTraitsAndErgonomicsTests: XCTestCase {
+    func testKeyboardTypeTemporaryASCIIMappings() {
+        let forcedASCII: [InputKeyboardType] = [
+            .URL,
+            .emailAddress,
+            .asciiCapable,
+            .asciiCapableNumberPad,
+            .numberPad,
+            .decimalPad,
+            .phonePad,
+        ]
+        for type in forcedASCII {
+            XCTAssertTrue(type.requiresTemporaryASCII, "\(type) should require temporary ASCII")
+            let profile = InputFieldProfile(keyboardType: type)
+            XCTAssertTrue(profile.forcesTemporaryEnglish, "\(type) profile should force temporary English")
+        }
+
+        let general: [InputKeyboardType] = [
+            .default,
+            .numbersAndPunctuation,
+            .namePhonePad,
+            .twitter,
+            .webSearch,
+        ]
+        for type in general {
+            XCTAssertFalse(type.requiresTemporaryASCII, "\(type) should not force temporary ASCII")
+            let profile = InputFieldProfile(keyboardType: type)
+            XCTAssertFalse(profile.forcesTemporaryEnglish, "\(type) profile should not force temporary English")
+        }
+
+        // URL and email suppress English auto-cap and double-space period
+        for type in [InputKeyboardType.URL, .emailAddress] {
+            let profile = InputFieldProfile(keyboardType: type, autocapitalizationType: .sentences)
+            XCTAssertFalse(profile.allowsEnglishAutoCapitalization)
+            XCTAssertFalse(profile.allowsDoubleSpacePeriod)
+        }
+
+        // Secure fields always force ASCII and disable auto-cap & double-space
+        let passwordProfile = InputFieldProfile(
+            keyboardType: .default,
+            returnKeyType: .done,
+            autocapitalizationType: .allCharacters,
+            isSecureTextEntry: true
+        )
+        XCTAssertTrue(passwordProfile.forcesTemporaryEnglish)
+        XCTAssertFalse(passwordProfile.allowsEnglishAutoCapitalization)
+        XCTAssertFalse(passwordProfile.allowsDoubleSpacePeriod)
+    }
+
+    func testReturnKeyDescriptorsForAllReturnKeyTypes() {
+        let expected: [(InputReturnKeyType, String, Bool)] = [
+            (.default, "↵", false),
+            (.go, "Go", true),
+            (.google, "Search", true),
+            (.join, "Join", true),
+            (.next, "Next", true),
+            (.route, "Route", true),
+            (.search, "Search", true),
+            (.send, "Send", true),
+            (.yahoo, "Search", true),
+            (.done, "Done", true),
+            (.emergencyCall, "Call", true),
+            (.continue, "Continue", true),
+        ]
+
+        XCTAssertEqual(expected.count, InputReturnKeyType.allCases.count)
+        for (returnType, label, isAccent) in expected {
+            let profile = InputFieldProfile(returnKeyType: returnType)
+            XCTAssertEqual(profile.returnKeyDescriptor.label, label, "Unexpected label for \(returnType)")
+            XCTAssertEqual(profile.returnKeyDescriptor.isAccent, isAccent, "Unexpected accent for \(returnType)")
+        }
+    }
+
+    func testLanguageModeTransitionsAndRestore() {
+        let controller = InputErgonomicsController(preferredRomanizedNepali: true)
+        XCTAssertTrue(controller.isRomanizedNepali)
+        XCTAssertFalse(controller.isTemporaryEnglish)
+
+        // Move to URL field -> temporary English
+        let urlProfile = InputFieldProfile(keyboardType: .URL, returnKeyType: .go)
+        XCTAssertTrue(controller.applyProfile(urlProfile, isFocusTransition: false))
+        XCTAssertFalse(controller.isRomanizedNepali)
+        XCTAssertTrue(controller.isTemporaryEnglish)
+        XCTAssertEqual(controller.returnKeyDescriptor, ReturnKeyDescriptor(label: "Go", isAccent: true))
+
+        // Manual override within URL field switches to Nepali without changing preferred language
+        controller.toggleLanguage()
+        XCTAssertTrue(controller.isRomanizedNepali)
+        XCTAssertFalse(controller.isTemporaryEnglish)
+        XCTAssertTrue(controller.preferredRomanizedNepali)
+
+        // Same-field textDidChange preserves manual override
+        XCTAssertFalse(controller.applyProfile(urlProfile, isFocusTransition: false))
+        XCTAssertTrue(controller.isRomanizedNepali)
+
+        // Explicit focus transition resets manual override back to temporary English
+        XCTAssertTrue(controller.applyProfile(urlProfile, isFocusTransition: true))
+        XCTAssertFalse(controller.isRomanizedNepali)
+        XCTAssertTrue(controller.isTemporaryEnglish)
+
+        // Returning to a general text field restores Romanized Nepali
+        XCTAssertTrue(controller.applyProfile(.default, isFocusTransition: false))
+        XCTAssertTrue(controller.isRomanizedNepali)
+        XCTAssertFalse(controller.isTemporaryEnglish)
+
+        // Secure password field forces English and rejects manual Nepali toggle
+        let secureProfile = InputFieldProfile(keyboardType: .default, returnKeyType: .done, isSecureTextEntry: true)
+        controller.applyProfile(secureProfile, isFocusTransition: false)
+        XCTAssertFalse(controller.isRomanizedNepali)
+        XCTAssertTrue(controller.isTemporaryEnglish)
+        controller.toggleLanguage()
+        XCTAssertFalse(controller.isRomanizedNepali)
+        XCTAssertTrue(controller.isTemporaryEnglish)
+
+        // Returning from password field restores Romanized Nepali
+        controller.applyProfile(.default, isFocusTransition: false)
+        XCTAssertTrue(controller.isRomanizedNepali)
+        XCTAssertFalse(controller.isTemporaryEnglish)
+
+        // User's manual English preference is preserved across forced-ASCII transitions
+        controller.toggleLanguage()
+        XCTAssertFalse(controller.isRomanizedNepali)
+        XCTAssertFalse(controller.isTemporaryEnglish)
+        XCTAssertFalse(controller.preferredRomanizedNepali)
+
+        controller.applyProfile(InputFieldProfile(keyboardType: .emailAddress, returnKeyType: .next), isFocusTransition: false)
+        XCTAssertFalse(controller.isRomanizedNepali)
+        XCTAssertTrue(controller.isTemporaryEnglish)
+
+        controller.applyProfile(.default, isFocusTransition: false)
+        XCTAssertFalse(controller.isRomanizedNepali)
+        XCTAssertFalse(controller.isTemporaryEnglish)
+    }
+
+    func testAutoCapitalizationBoundaries() {
+        let controller = InputErgonomicsController(preferredRomanizedNepali: true)
+
+        // Romanized Nepali never auto-capitalizes
+        controller.applyProfile(InputFieldProfile(autocapitalizationType: .sentences), isFocusTransition: true)
+        XCTAssertEqual(controller.recommendedShift(contextBeforeInput: ""), .lower)
+        XCTAssertEqual(controller.recommendedShift(contextBeforeInput: "Hello. "), .lower)
+
+        // Switch to manual English
+        controller.toggleLanguage()
+        XCTAssertFalse(controller.isRomanizedNepali)
+
+        // .sentences boundaries
+        XCTAssertEqual(controller.recommendedShift(contextBeforeInput: nil), .shifted)
+        XCTAssertEqual(controller.recommendedShift(contextBeforeInput: ""), .shifted)
+        XCTAssertEqual(controller.recommendedShift(contextBeforeInput: "   "), .shifted)
+        XCTAssertEqual(controller.recommendedShift(contextBeforeInput: "Hello"), .lower)
+        XCTAssertEqual(controller.recommendedShift(contextBeforeInput: "Hello "), .lower)
+        XCTAssertEqual(controller.recommendedShift(contextBeforeInput: "Hello."), .lower)
+        XCTAssertEqual(controller.recommendedShift(contextBeforeInput: "Hello. "), .shifted)
+        XCTAssertEqual(controller.recommendedShift(contextBeforeInput: "Hello! "), .shifted)
+        XCTAssertEqual(controller.recommendedShift(contextBeforeInput: "Hello? "), .shifted)
+        XCTAssertEqual(controller.recommendedShift(contextBeforeInput: "Hello.  "), .shifted)
+        XCTAssertEqual(controller.recommendedShift(contextBeforeInput: "Hello\n"), .shifted)
+        XCTAssertEqual(controller.recommendedShift(contextBeforeInput: "Hello\n "), .shifted)
+
+        // Caps lock preservation vs focus reset
+        XCTAssertEqual(
+            controller.recommendedShift(contextBeforeInput: "midword", currentShift: .capsLock, preserveCapsLock: true),
+            .capsLock
+        )
+        XCTAssertEqual(
+            controller.recommendedShift(contextBeforeInput: "midword", currentShift: .capsLock, preserveCapsLock: false),
+            .lower
+        )
+
+        // .words boundaries
+        controller.applyProfile(InputFieldProfile(autocapitalizationType: .words), isFocusTransition: false)
+        XCTAssertEqual(controller.recommendedShift(contextBeforeInput: ""), .shifted)
+        XCTAssertEqual(controller.recommendedShift(contextBeforeInput: "Hello"), .lower)
+        XCTAssertEqual(controller.recommendedShift(contextBeforeInput: "Hello "), .shifted)
+        XCTAssertEqual(controller.recommendedShift(contextBeforeInput: "Hello\n"), .shifted)
+
+        // .allCharacters
+        controller.applyProfile(InputFieldProfile(autocapitalizationType: .allCharacters), isFocusTransition: false)
+        XCTAssertEqual(controller.recommendedShift(contextBeforeInput: ""), .shifted)
+        XCTAssertEqual(controller.recommendedShift(contextBeforeInput: "ABC"), .shifted)
+
+        // .none
+        controller.applyProfile(InputFieldProfile(autocapitalizationType: .none), isFocusTransition: false)
+        XCTAssertEqual(controller.recommendedShift(contextBeforeInput: ""), .lower)
+        XCTAssertEqual(controller.recommendedShift(contextBeforeInput: "Hello. "), .lower)
+
+        // Never auto-capitalize in URL, email, or password fields
+        for suppressed in [
+            InputFieldProfile(keyboardType: .URL, autocapitalizationType: .sentences),
+            InputFieldProfile(keyboardType: .emailAddress, autocapitalizationType: .sentences),
+            InputFieldProfile(keyboardType: .default, autocapitalizationType: .allCharacters, isSecureTextEntry: true),
+        ] {
+            controller.applyProfile(suppressed, isFocusTransition: true)
+            XCTAssertEqual(controller.recommendedShift(contextBeforeInput: ""), .lower)
+            XCTAssertEqual(controller.recommendedShift(contextBeforeInput: "Hello. "), .lower)
+        }
+    }
+
+    func testDoubleSpacePeriodInEnglishMode() {
+        let controller = InputErgonomicsController(preferredRomanizedNepali: false)
+        let sink = ErgonomicsMockSink()
+        controller.applyProfile(InputFieldProfile(autocapitalizationType: .sentences), isFocusTransition: true)
+
+        // Double space within 500 ms after an alphanumeric word produces ". " and shifts next key
+        sink.text = "Hello"
+        XCTAssertFalse(controller.handleEnglishSpace(in: sink, now: 1.00))
+        XCTAssertEqual(sink.text, "Hello ")
+        XCTAssertEqual(controller.recommendedShift(contextBeforeInput: sink.documentContextBeforeInput), .lower)
+
+        XCTAssertTrue(controller.handleEnglishSpace(in: sink, now: 1.35))
+        XCTAssertEqual(sink.text, "Hello. ")
+        XCTAssertEqual(controller.recommendedShift(contextBeforeInput: sink.documentContextBeforeInput), .shifted)
+
+        // Third consecutive space inserts a plain space rather than another period
+        XCTAssertFalse(controller.handleEnglishSpace(in: sink, now: 1.50))
+        XCTAssertEqual(sink.text, "Hello.  ")
+
+        // Exact 500 ms threshold after a digit still triggers ". "
+        sink.text = "Year 2026"
+        XCTAssertFalse(controller.handleEnglishSpace(in: sink, now: 2.00))
+        XCTAssertTrue(controller.handleEnglishSpace(in: sink, now: 2.50))
+        XCTAssertEqual(sink.text, "Year 2026. ")
+
+        // > 500 ms gap does not trigger ". "
+        sink.text = "Slow"
+        XCTAssertFalse(controller.handleEnglishSpace(in: sink, now: 3.00))
+        XCTAssertFalse(controller.handleEnglishSpace(in: sink, now: 3.51))
+        XCTAssertEqual(sink.text, "Slow  ")
+
+        // Non-alphanumeric before first space (punctuation / empty) does not trigger ". "
+        sink.text = "Hello,"
+        XCTAssertFalse(controller.handleEnglishSpace(in: sink, now: 4.00))
+        XCTAssertFalse(controller.handleEnglishSpace(in: sink, now: 4.10))
+        XCTAssertEqual(sink.text, "Hello,  ")
+
+        sink.text = ""
+        XCTAssertFalse(controller.handleEnglishSpace(in: sink, now: 5.00))
+        XCTAssertFalse(controller.handleEnglishSpace(in: sink, now: 5.10))
+        XCTAssertEqual(sink.text, "  ")
+
+        // Intervening key resets space tracking
+        sink.text = "Word"
+        XCTAssertFalse(controller.handleEnglishSpace(in: sink, now: 6.00))
+        controller.resetSpaceTracking()
+        XCTAssertFalse(controller.handleEnglishSpace(in: sink, now: 6.10))
+        XCTAssertEqual(sink.text, "Word  ")
+    }
+
+    func testDoubleSpacePeriodSuppressedInTechnicalSecureAndNepaliModes() {
+        let sink = ErgonomicsMockSink()
+
+        // URL, email, and password fields suppress double-space period
+        for profile in [
+            InputFieldProfile(keyboardType: .URL),
+            InputFieldProfile(keyboardType: .emailAddress),
+            InputFieldProfile(keyboardType: .default, isSecureTextEntry: true),
+        ] {
+            let controller = InputErgonomicsController(preferredRomanizedNepali: false)
+            controller.applyProfile(profile, isFocusTransition: true)
+            sink.text = "test"
+            XCTAssertFalse(controller.handleEnglishSpace(in: sink, now: 1.00))
+            XCTAssertFalse(controller.handleEnglishSpace(in: sink, now: 1.20))
+            XCTAssertEqual(sink.text, "test  ", "Double-space should be suppressed for \(profile)")
+        }
+
+        // Romanized Nepali mode suppresses double-space period
+        let nepaliController = InputErgonomicsController(preferredRomanizedNepali: true)
+        nepaliController.applyProfile(.default, isFocusTransition: true)
+        sink.text = "namaste"
+        XCTAssertFalse(nepaliController.handleEnglishSpace(in: sink, now: 1.00))
+        XCTAssertFalse(nepaliController.handleEnglishSpace(in: sink, now: 1.20))
+        XCTAssertEqual(sink.text, "namaste  ")
+    }
+}

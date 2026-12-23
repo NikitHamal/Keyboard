@@ -17,10 +17,8 @@ struct KeyboardRootView: View {
     private func candidateStrip(palette: KeyboardTheme.Palette) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
-                if viewModel.chips.isEmpty {
-                    Text(viewModel.isRomanizedNepali
-                         ? (viewModel.engineReady ? "नेपाली · Offline" : "Loading Nepali engine…")
-                         : "English")
+                if viewModel.isSecureTextEntry || viewModel.chips.isEmpty {
+                    Text(stripStatusText)
                         .font(.footnote)
                         .foregroundStyle(palette.subtleText)
                         .padding(.horizontal, 10)
@@ -56,12 +54,23 @@ struct KeyboardRootView: View {
         .background(palette.stripBackground)
     }
 
+    private var stripStatusText: String {
+        if viewModel.isRomanizedNepali {
+            return viewModel.engineReady ? "नेपाली · Offline" : "Loading Nepali engine…"
+        }
+        if viewModel.isTemporaryEnglish {
+            return "English · Auto"
+        }
+        return "English"
+    }
+
     private func keyGrid(palette: KeyboardTheme.Palette) -> some View {
         let rows = KeyboardLayoutCatalog.rows(
             page: viewModel.page,
             shift: viewModel.shift,
             isRomanizedNepali: viewModel.isRomanizedNepali,
-            showGlobeKey: viewModel.showGlobeKey
+            showGlobeKey: viewModel.showGlobeKey,
+            returnKey: viewModel.returnKeyDescriptor
         )
         return VStack(spacing: 8) {
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
@@ -82,13 +91,15 @@ struct KeyboardRootView: View {
             viewModel.handleKey(key.action)
         } label: {
             Text(key.label)
-                .font(.system(size: key.isFunction ? 15 : 21, weight: .regular))
-                .foregroundStyle(palette.keyText)
+                .font(.system(size: key.isFunction ? 15 : 21, weight: key.isAccent ? .semibold : .regular))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .foregroundStyle(key.isAccent ? palette.primaryChipText : palette.keyText)
                 .frame(maxWidth: .infinity)
                 .frame(height: 44)
                 .background(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(key.isFunction ? palette.actionKeyFace : palette.keyFace)
+                        .fill(key.isAccent ? palette.primaryChipBackground : (key.isFunction ? palette.actionKeyFace : palette.keyFace))
                 )
         }
         .buttonStyle(.plain)

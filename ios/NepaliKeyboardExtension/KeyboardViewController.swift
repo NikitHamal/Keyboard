@@ -22,17 +22,96 @@ private final class ProxyDocumentSink: TextDocumentSink {
     }
 }
 
+private extension InputFieldProfile {
+    init(traits: UITextInputTraits) {
+        let kbType: InputKeyboardType = {
+            switch traits.keyboardType ?? .default {
+            case .default: return .default
+            case .asciiCapable: return .asciiCapable
+            case .numbersAndPunctuation: return .numbersAndPunctuation
+            case .URL: return .URL
+            case .numberPad: return .numberPad
+            case .phonePad: return .phonePad
+            case .namePhonePad: return .namePhonePad
+            case .emailAddress: return .emailAddress
+            case .decimalPad: return .decimalPad
+            case .twitter: return .twitter
+            case .webSearch: return .webSearch
+            case .asciiCapableNumberPad: return .asciiCapableNumberPad
+            @unknown default: return .default
+            }
+        }()
+
+        let retType: InputReturnKeyType = {
+            switch traits.returnKeyType ?? .default {
+            case .default: return .default
+            case .go: return .go
+            case .google: return .google
+            case .join: return .join
+            case .next: return .next
+            case .route: return .route
+            case .search: return .search
+            case .send: return .send
+            case .yahoo: return .yahoo
+            case .done: return .done
+            case .emergencyCall: return .emergencyCall
+            case .continue: return .continue
+            @unknown default: return .default
+            }
+        }()
+
+        let autoCap: InputAutocapitalizationType = {
+            switch traits.autocapitalizationType ?? .sentences {
+            case .none: return .none
+            case .words: return .words
+            case .sentences: return .sentences
+            case .allCharacters: return .allCharacters
+            @unknown default: return .sentences
+            }
+        }()
+
+        self.init(
+            keyboardType: kbType,
+            returnKeyType: retType,
+            autocapitalizationType: autoCap,
+            isSecureTextEntry: traits.isSecureTextEntry ?? false
+        )
+    }
+}
+
+private extension ShiftState {
+    var asAutoCapShift: AutoCapitalizationShift {
+        switch self {
+        case .lower: return .lower
+        case .shifted: return .shifted
+        case .capsLock: return .capsLock
+        }
+    }
+
+    init(_ autoCap: AutoCapitalizationShift) {
+        switch autoCap {
+        case .lower: self = .lower
+        case .shifted: self = .shifted
+        case .capsLock: self = .capsLock
+        }
+    }
+}
+
 @MainActor
 final class KeyboardExtensionViewModel: ObservableObject {
     @Published var page: KeyboardPage = .qwerty
     @Published var shift: ShiftState = .lower
     @Published var isRomanizedNepali: Bool = true
+    @Published var isTemporaryEnglish: Bool = false
+    @Published var isSecureTextEntry: Bool = false
+    @Published var returnKeyDescriptor: ReturnKeyDescriptor = .default
     @Published var chips: [CandidateChip] = []
     @Published var engineReady: Bool = false
     @Published var showGlobeKey: Bool = true
     @Published var theme: KeyboardTheme = .system
 
     private let composer = RomanComposer()
+    private let ergonomics = InputErgonomicsController()
     private let inference = TlmInferenceActor()
     private let preferences = KeyboardPreferences()
     private var activeTask: Task<Void, Never>?
@@ -76,17 +155,36 @@ final class KeyboardExtensionViewModel: ObservableObject {
         }
     }
 
-    func handleExternalTextChange() {
+    func handleViewWillAppear(profile: InputFieldProfile) {
+        cancelAndResetComposition()
+        ergonomics.applyProfile(profile, isFocusTransition: true)
+        syncFromErgonomics(preserveCapsLock: false)
+    }
+
+    func handleExternalTextChange(profile: InputFieldProfile) {
+        let profileChanged = ergonomics.applyProfile(profile, isFocusTransition: false)
+        if profileChanged {
+            ignoreNextTextChange = false
+            cancelAndResetComposition()
+            syncFromErgonomics(preserveCapsLock: false)
+            return
+        }
+
         if ignoreNextTextChange {
             ignoreNextTextChange = false
             return
         }
+
         guard let proxy = controller?.textDocumentProxy else { return }
+        ergonomics.resetSpaceTracking()
         if composer.isComposing {
             let before = proxy.documentContextBeforeInput ?? ""
             if !before.hasSuffix(composer.displayedText) {
                 cancelAndResetComposition()
             }
+        }
+        if !isRomanizedNepali {
+            refreshEnglishAutoCapShift(preserveCapsLock: true)
         }
     }
 
@@ -94,45 +192,71 @@ final class KeyboardExtensionViewModel: ObservableObject {
         guard controller != nil else { return }
         switch action {
         case .character(let ch):
+            ergonomics.resetSpaceTracking()
             handleCharacter(ch)
         case .shift:
+            ergonomics.resetSpaceTracking()
             switch shift {
             case .lower: shift = .shifted
             case .shifted: shift = .capsLock
             case .capsLock: shift = .lower
             }
         case .backspace:
+            ergonomics.resetSpaceTracking()
             handleBackspace()
         case .switchPage(let target):
+            ergonomics.resetSpaceTracking()
             if composer.isComposing {
                 commitCurrent(trailing: "")
             }
             page = target
         case .toggleLanguage:
+            ergonomics.resetSpaceTracking()
             if composer.isComposing {
                 commitCurrent(trailing: "")
             }
-            isRomanizedNepali.toggle()
-            composer.isRomanizedNepali = isRomanizedNepali
+            ergonomics.toggleLanguage()
+            syncFromErgonomics(preserveCapsLock: false)
             page = .qwerty
         case .nextKeyboard:
+            ergonomics.resetSpaceTracking()
             if composer.isComposing {
                 commitCurrent(trailing: "")
             }
             controller?.advanceToNextInputMode()
         case .space:
-            commitCurrent(trailing: " ")
+            handleSpace()
         case .returnKey:
+            ergonomics.resetSpaceTracking()
             commitCurrent(trailing: "\n")
+            if !isRomanizedNepali {
+                refreshEnglishAutoCapShift(preserveCapsLock: true)
+            }
         }
     }
 
     func selectChip(_ chip: CandidateChip) {
+        guard !isSecureTextEntry else { return }
+        ergonomics.resetSpaceTracking()
         activeTask?.cancel()
         ignoreNextTextChange = true
         composer.commitChip(chip, appendSpace: true, in: proxySink)
         chips = []
         if shift == .shifted { shift = .lower }
+    }
+
+    private func handleSpace() {
+        if isRomanizedNepali {
+            ergonomics.resetSpaceTracking()
+            commitCurrent(trailing: " ")
+            return
+        }
+        if composer.isComposing {
+            commitCurrent(trailing: "")
+        }
+        ignoreNextTextChange = true
+        _ = ergonomics.handleEnglishSpace(in: proxySink)
+        refreshEnglishAutoCapShift(preserveCapsLock: true)
     }
 
     private func handleCharacter(_ ch: String) {
@@ -141,7 +265,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
             return (v >= 0x41 && v <= 0x5A) || (v >= 0x61 && v <= 0x7A)
         }()
 
-        if isRomanizedNepali && page == .qwerty && isAsciiLetter {
+        if isRomanizedNepali && !isSecureTextEntry && page == .qwerty && isAsciiLetter {
             ignoreNextTextChange = true
             composer.typeRomanLetter(ch, into: proxySink)
             chips = composer.chips
@@ -154,18 +278,25 @@ final class KeyboardExtensionViewModel: ObservableObject {
                 ignoreNextTextChange = true
                 proxySink.insertText(ch)
             }
-            if shift == .shifted { shift = .lower }
+            if isRomanizedNepali {
+                if shift == .shifted { shift = .lower }
+            } else {
+                refreshEnglishAutoCapShift(preserveCapsLock: true)
+            }
         }
     }
 
     private func handleBackspace() {
         ignoreNextTextChange = true
         let needsRefresh = composer.handleBackspace(in: proxySink)
-        chips = composer.chips
-        if needsRefresh {
+        chips = isSecureTextEntry ? [] : composer.chips
+        if needsRefresh && !isSecureTextEntry {
             scheduleSuggestion()
         } else {
             activeTask?.cancel()
+        }
+        if !isRomanizedNepali {
+            refreshEnglishAutoCapShift(preserveCapsLock: true)
         }
     }
 
@@ -182,7 +313,39 @@ final class KeyboardExtensionViewModel: ObservableObject {
         chips = []
     }
 
+    private func syncFromErgonomics(preserveCapsLock: Bool) {
+        isRomanizedNepali = ergonomics.isRomanizedNepali
+        isTemporaryEnglish = ergonomics.isTemporaryEnglish
+        isSecureTextEntry = ergonomics.fieldProfile.isSecureTextEntry
+        returnKeyDescriptor = ergonomics.returnKeyDescriptor
+        composer.isRomanizedNepali = isRomanizedNepali
+        if isSecureTextEntry {
+            cancelAndResetComposition()
+        }
+        if isRomanizedNepali {
+            if !preserveCapsLock || shift == .shifted {
+                shift = .lower
+            }
+        } else {
+            refreshEnglishAutoCapShift(preserveCapsLock: preserveCapsLock)
+        }
+    }
+
+    private func refreshEnglishAutoCapShift(preserveCapsLock: Bool) {
+        let context = controller?.textDocumentProxy.documentContextBeforeInput
+        let recommended = ergonomics.recommendedShift(
+            contextBeforeInput: context,
+            currentShift: shift.asAutoCapShift,
+            preserveCapsLock: preserveCapsLock
+        )
+        shift = ShiftState(recommended)
+    }
+
     private func scheduleSuggestion() {
+        guard !isSecureTextEntry, isRomanizedNepali else {
+            chips = []
+            return
+        }
         let roman = composer.romanBuffer
         guard !roman.isEmpty else {
             chips = []
@@ -203,7 +366,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
                 let keepsLatin = await inference.keepsLatin(roman)
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
-                    guard let self = self else { return }
+                    guard let self = self, !self.isSecureTextEntry, self.isRomanizedNepali else { return }
                     self.ignoreNextTextChange = true
                     self.composer.applySuggestion(suggestion, keepsLatin: keepsLatin, forBuffer: roman, in: self.proxySink)
                     self.chips = self.composer.chips
@@ -245,9 +408,15 @@ public final class KeyboardViewController: UIInputViewController {
         hostingController = host
     }
 
+    public override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        viewModel?.showGlobeKey = needsInputModeSwitchKey
+        viewModel?.handleViewWillAppear(profile: InputFieldProfile(traits: textDocumentProxy))
+    }
+
     public override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
         viewModel?.showGlobeKey = needsInputModeSwitchKey
-        viewModel?.handleExternalTextChange()
+        viewModel?.handleExternalTextChange(profile: InputFieldProfile(traits: textDocumentProxy))
     }
 }
