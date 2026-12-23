@@ -9,6 +9,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import np.com.nepalikeyboard.ime.VoiceErrorCode
 import np.com.nepalikeyboard.ime.VoiceStatus
 import np.com.nepalikeyboard.ime.VoiceTypingState
 import np.com.nepalikeyboard.util.KeyboardLog
@@ -68,7 +69,7 @@ internal class VoiceTypingManager(
                 partialText = "",
                 meterLevel = 0f,
                 isSpeaking = false,
-                errorMessage = null,
+                errorCode = null,
                 systemFallbackAvailable = systemFallbackAvailable,
             ),
         )
@@ -88,7 +89,7 @@ internal class VoiceTypingManager(
                         status = VoiceStatus.ERROR,
                         meterLevel = 0f,
                         isSpeaking = false,
-                        errorMessage = "Voice model unavailable on this device",
+                        errorCode = VoiceErrorCode.MODEL_UNAVAILABLE,
                     ),
                 )
                 return@launch
@@ -104,8 +105,8 @@ internal class VoiceTypingManager(
                         channel.trySend(AudioPacket(copy, length, meterLevel))
                     }
 
-                    override fun onError(message: String, cause: Throwable?) {
-                        KeyboardLog.w("VoiceAudioRecorder error: $message")
+                    override fun onError(errorCode: VoiceErrorCode, detail: String?, cause: Throwable?) {
+                        KeyboardLog.w("VoiceAudioRecorder error: $errorCode${detail?.let { " ($it)" } ?: ""}")
                         scope.launch {
                             if (runGen != generation) return@launch
                             stopInternal(commitFinal = false, nextStatus = VoiceStatus.ERROR, systemFallbackAvailable = systemFallbackAvailable)
@@ -114,7 +115,7 @@ internal class VoiceTypingManager(
                                     status = VoiceStatus.ERROR,
                                     meterLevel = 0f,
                                     isSpeaking = false,
-                                    errorMessage = message,
+                                    errorCode = errorCode,
                                 ),
                             )
                         }
@@ -132,7 +133,7 @@ internal class VoiceTypingManager(
                     status = VoiceStatus.LISTENING,
                     meterLevel = 0f,
                     isSpeaking = false,
-                    errorMessage = null,
+                    errorCode = null,
                 ),
             )
 
@@ -192,7 +193,7 @@ internal class VoiceTypingManager(
         emit(
             currentState.copy(
                 status = VoiceStatus.DOWNLOADING_MODEL,
-                errorMessage = null,
+                errorCode = null,
                 systemFallbackAvailable = systemFallbackAvailable,
                 downloadProgress = progress.coerceIn(0f, 1f),
                 downloadedMb = downloadedMb.coerceAtLeast(0),
@@ -201,9 +202,9 @@ internal class VoiceTypingManager(
         )
     }
 
-    fun showError(message: String, systemFallbackAvailable: Boolean) {
+    fun showError(errorCode: VoiceErrorCode, systemFallbackAvailable: Boolean) {
         stopInternal(commitFinal = false, nextStatus = VoiceStatus.ERROR, systemFallbackAvailable = systemFallbackAvailable)
-        emit(currentState.copy(status = VoiceStatus.ERROR, errorMessage = message))
+        emit(currentState.copy(status = VoiceStatus.ERROR, errorCode = errorCode))
     }
 
     fun clearPartialText() {
@@ -248,7 +249,7 @@ internal class VoiceTypingManager(
                         partialText = lastPartial,
                         meterLevel = packet.meterLevel,
                         isSpeaking = vadSnap.isSpeaking,
-                        errorMessage = null,
+                        errorCode = null,
                     ),
                 )
 
@@ -276,7 +277,7 @@ internal class VoiceTypingManager(
                         partialText = "",
                         meterLevel = 0f,
                         isSpeaking = false,
-                        errorMessage = null,
+                        errorCode = null,
                     ),
                 )
                 return
@@ -295,7 +296,7 @@ internal class VoiceTypingManager(
                     partialText = "",
                     meterLevel = 0f,
                     isSpeaking = false,
-                    errorMessage = null,
+                    errorCode = null,
                 ),
             )
             if (finalText.isNotEmpty()) {
@@ -305,13 +306,13 @@ internal class VoiceTypingManager(
             }
         } catch (error: Throwable) {
             if (runGen == generation) {
-                KeyboardLog.e("Shrota Swara streaming error", error)
+                KeyboardLog.e("Voice streaming error", error)
                 emit(
                     currentState.copy(
                         status = VoiceStatus.ERROR,
                         meterLevel = 0f,
                         isSpeaking = false,
-                        errorMessage = error.message ?: "Voice recognition failed",
+                        errorCode = VoiceErrorCode.RECOGNITION_FAILED,
                     ),
                 )
             }
@@ -348,7 +349,7 @@ internal class VoiceTypingManager(
                 partialText = "",
                 meterLevel = 0f,
                 isSpeaking = false,
-                errorMessage = null,
+                errorCode = null,
                 systemFallbackAvailable = systemFallbackAvailable,
             ),
         )

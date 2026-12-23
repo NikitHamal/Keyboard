@@ -5,6 +5,7 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Process
+import np.com.nepalikeyboard.ime.VoiceErrorCode
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 
@@ -15,7 +16,7 @@ import kotlin.math.max
 interface VoiceAudioCapture {
     interface Listener {
         fun onAudioChunk(pcm: FloatArray, length: Int, meterLevel: Float)
-        fun onError(message: String, cause: Throwable? = null)
+        fun onError(errorCode: VoiceErrorCode, detail: String? = null, cause: Throwable? = null)
     }
 
     val isRecording: Boolean
@@ -50,7 +51,7 @@ class VoiceAudioRecorder(
         )
         if (minBufBytes == AudioRecord.ERROR || minBufBytes == AudioRecord.ERROR_BAD_VALUE) {
             running.set(false)
-            listener.onError("Audio hardware unavailable")
+            listener.onError(VoiceErrorCode.AUDIO_HARDWARE_UNAVAILABLE, detail = "minBufBytes=$minBufBytes")
             return false
         }
 
@@ -59,7 +60,7 @@ class VoiceAudioRecorder(
         val record = createAudioRecord(bufferBytes)
         if (record == null) {
             running.set(false)
-            listener.onError("Could not initialize microphone")
+            listener.onError(VoiceErrorCode.MIC_INIT_FAILED)
             return false
         }
 
@@ -74,7 +75,7 @@ class VoiceAudioRecorder(
             try {
                 record.startRecording()
                 if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
-                    listener.onError("Microphone failed to start")
+                    listener.onError(VoiceErrorCode.MIC_START_FAILED)
                     return@Thread
                 }
                 while (running.get()) {
@@ -87,14 +88,14 @@ class VoiceAudioRecorder(
                         listener.onAudioChunk(floatBuf, read, level)
                     } else if (read < 0) {
                         if (running.get()) {
-                            listener.onError("Microphone read error ($read)")
+                            listener.onError(VoiceErrorCode.MIC_READ_ERROR, detail = "read=$read")
                         }
                         break
                     }
                 }
             } catch (error: Throwable) {
                 if (running.get()) {
-                    listener.onError(error.message ?: "Microphone capture failed", error)
+                    listener.onError(VoiceErrorCode.MIC_CAPTURE_FAILED, detail = error.message, cause = error)
                 }
             } finally {
                 running.set(false)

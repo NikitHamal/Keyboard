@@ -1,12 +1,21 @@
 package np.com.nepalikeyboard.asr
 
 import android.content.Context
+import np.com.nepalikeyboard.ime.VoiceErrorCode
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.CancellationException
+
+/** Typed download exception carrying a [VoiceErrorCode] for localized UI display. */
+class AsrDownloadException(
+    val errorCode: VoiceErrorCode,
+    val httpStatusCode: Int? = null,
+    message: String,
+    cause: Throwable? = null,
+) : IOException(message, cause)
 
 /**
  * Manages on-demand download, SHA-256 verification, and local caching of the
@@ -101,7 +110,11 @@ object AsrModelStore {
 
             val code = connection.responseCode
             if (code !in 200..299) {
-                throw IOException("Download failed (HTTP $code)")
+                throw AsrDownloadException(
+                    errorCode = VoiceErrorCode.DOWNLOAD_HTTP_ERROR,
+                    httpStatusCode = code,
+                    message = "Download failed (HTTP $code)",
+                )
             }
 
             val contentLength = connection.contentLengthLong.let { len ->
@@ -143,7 +156,10 @@ object AsrModelStore {
             if (expectedSha256.isNotBlank()) {
                 val actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
                 if (!actualSha256.equals(expectedSha256, ignoreCase = true)) {
-                    throw IOException("Downloaded model failed integrity check")
+                    throw AsrDownloadException(
+                        errorCode = VoiceErrorCode.DOWNLOAD_INTEGRITY_FAILED,
+                        message = "Downloaded model failed integrity check",
+                    )
                 }
             }
 
