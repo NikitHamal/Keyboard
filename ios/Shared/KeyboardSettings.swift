@@ -120,6 +120,7 @@ public final class KeyboardPreferences: ObservableObject {
     public static let appGroupIdentifier = "group.np.com.nepalikeyboard.ios"
     public static let themeKey = "nepali_keyboard_theme"
     public static let padayogKey = "nepali_keyboard_join_padayog"
+    public static let chatKeepKey = "nepali_keyboard_chat_keep"
 
     public static func sharedDefaults() -> UserDefaults {
         UserDefaults(suiteName: appGroupIdentifier) ?? .standard
@@ -142,15 +143,24 @@ public final class KeyboardPreferences: ObservableObject {
         }
     }
 
+    @Published public var chatKeepEnabled: Bool {
+        didSet {
+            guard !isReloading else { return }
+            defaults.set(chatKeepEnabled, forKey: Self.chatKeepKey)
+        }
+    }
+
     public init(defaults: UserDefaults = KeyboardPreferences.sharedDefaults()) {
         self.defaults = defaults
         self.theme = Self.readTheme(from: defaults)
         self.joinPadayog = Self.readJoinPadayog(from: defaults)
+        self.chatKeepEnabled = Self.readChatKeepEnabled(from: defaults)
     }
 
     public func reload() {
         let nextTheme = Self.readTheme(from: defaults)
         let nextJoinPadayog = Self.readJoinPadayog(from: defaults)
+        let nextChatKeepEnabled = Self.readChatKeepEnabled(from: defaults)
         isReloading = true
         defer { isReloading = false }
         if theme != nextTheme {
@@ -158,6 +168,9 @@ public final class KeyboardPreferences: ObservableObject {
         }
         if joinPadayog != nextJoinPadayog {
             joinPadayog = nextJoinPadayog
+        }
+        if chatKeepEnabled != nextChatKeepEnabled {
+            chatKeepEnabled = nextChatKeepEnabled
         }
     }
 
@@ -168,6 +181,13 @@ public final class KeyboardPreferences: ObservableObject {
     private static func readJoinPadayog(from defaults: UserDefaults) -> Bool {
         if defaults.object(forKey: padayogKey) != nil {
             return defaults.bool(forKey: padayogKey)
+        }
+        return true
+    }
+
+    private static func readChatKeepEnabled(from defaults: UserDefaults) -> Bool {
+        if defaults.object(forKey: chatKeepKey) != nil {
+            return defaults.bool(forKey: chatKeepKey)
         }
         return true
     }
