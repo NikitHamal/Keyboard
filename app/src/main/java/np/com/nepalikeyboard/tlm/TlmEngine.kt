@@ -352,6 +352,130 @@ class TlmLexicon {
         sortedKeys = keys
     }
 
+    /**
+     * Encodes this lexicon into the versioned `TLX1` binary format verified by
+     * [TlmLexicon] (bytes, expectedSourceSize, expectedSourceCrc32).
+     */
+    fun encodeTlx1(sourceSize: Int, sourceCrc32: Int): ByteArray {
+        val rows = freq.entries
+            .map { it.key to it.value }
+            .sortedWith(compareBy<Pair<String, Int>>({ -it.second }, { it.first }))
+        val wordToId = HashMap<String, Int>(hashCapacity(rows.size))
+        for (i in rows.indices) {
+            wordToId[rows[i].first] = i
+        }
+
+        val initialCapacity = if (sourceSize > 0) (sourceSize * 2).coerceAtLeast(1024) else 4096
+        val out = TlxByteBuffer(initialCapacity)
+
+        fun writeIntLe(v: Int) {
+            out.write(v and 0xFF)
+            out.write((v ushr 8) and 0xFF)
+            out.write((v ushr 16) and 0xFF)
+            out.write((v ushr 24) and 0xFF)
+        }
+
+        fun writeVarInt(v0: Int) {
+            require(v0 >= 0) { "Negative varint value: $v0" }
+            var v = v0
+            while (v >= 0x80) {
+                out.write((v and 0x7F) or 0x80)
+                v = v ushr 7
+            }
+            out.write(v)
+        }
+
+        fun writeUtf8(s: String) {
+            val b = s.toByteArray(Charsets.UTF_8)
+            writeVarInt(b.size)
+            out.write(b)
+        }
+
+        // Header: magic "TLX1" + sourceSize + sourceCrc32
+        out.write('T'.code)
+        out.write('L'.code)
+        out.write('X'.code)
+        out.write('1'.code)
+        writeIntLe(sourceSize)
+        writeIntLe(sourceCrc32)
+
+        // Word table (sorted by -freq, word)
+        writeVarInt(rows.size)
+        if (rows.isNotEmpty()) {
+            var prevFreq = rows[0].second
+            writeVarInt(prevFreq)
+            for (i in rows.indices) {
+                val (w, f) = rows[i]
+                writeUtf8(w)
+                if (i > 0) {
+                    writeVarInt(prevFreq - f)
+                    prevFreq = f
+                }
+            }
+        }
+
+        // full + sortedKeys
+        val sortedFullKeys = sortedKeys
+        val sameAsFullKeys = HashSet<String>(hashCapacity(sortedFullKeys.size))
+        for (k in sortedFullKeys) {
+            if ('n' !in k && nn[k] == full[k]) sameAsFullKeys.add(k)
+        }
+        writeVarInt(sortedFullKeys.size)
+        writeVarInt(nn.size)
+        for (k in sortedFullKeys) {
+            writeUtf8(k)
+            val words = full.getValue(k)
+            val same = k in sameAsFullKeys
+            writeVarInt((words.size shl 1) or (if (same) 1 else 0))
+            var prev = 0
+            for (w in words) {
+                val wid = wordToId.getValue(w)
+                writeVarInt(wid - prev)
+                prev = wid
+            }
+        }
+
+        // Remaining nn entries not identical to full[k]
+        val extraNnKeys = nn.keys.filter { it !in sameAsFullKeys }.sorted()
+        writeVarInt(extraNnKeys.size)
+        for (k in extraNnKeys) {
+            writeUtf8(k)
+            val words = nn.getValue(k)
+            writeVarInt(words.size)
+            var prev = 0
+            for (w in words) {
+                val wid = wordToId.getValue(w)
+                writeVarInt(wid - prev)
+                prev = wid
+            }
+        }
+
+        // snap entries ordered by ascending wordId
+        val snapEntries = snap.entries
+            .map { (k, w) -> k to wordToId.getValue(w) }
+            .sortedBy { it.second }
+        writeVarInt(snapEntries.size)
+        var prevWid = -1
+        for ((k, wid) in snapEntries) {
+            writeVarInt(wid - prevWid - 1)
+            prevWid = wid
+            if (k == rows[wid].first) {
+                writeVarInt(0)
+            } else {
+                writeUtf8(k)
+            }
+        }
+
+        // Footer CRC32 computed in-place over the buffer to avoid an extra full copy
+        val crc = out.crc32()
+        writeIntLe(crc)
+        return out.toByteArray()
+    }
+
+    private class TlxByteBuffer(initialCapacity: Int) : java.io.ByteArrayOutputStream(initialCapacity) {
+        fun crc32(): Int = java.util.zip.CRC32().apply { update(buf, 0, count) }.value.toInt()
+    }
+
     private class TlxCursor(private val bytes: ByteArray, private val limit: Int) {
         var pos = 12
 
