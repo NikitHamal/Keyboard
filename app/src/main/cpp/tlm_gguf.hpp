@@ -34,7 +34,7 @@
 #define TLM_USE_AVX2 1
 #endif
 
-namespace tlm {
+namespace tlm_gguf {
 
 constexpr uint32_t GGUF_MAGIC = 0x46554747u; // "GGUF"
 constexpr uint32_t GGML_TYPE_F32 = 0;
@@ -2332,4 +2332,4 @@ private:
     }
 };
 
-} // namespace tlm
+} // namespace tlm_gguf

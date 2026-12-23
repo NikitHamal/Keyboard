@@ -38,16 +38,16 @@ inline bool isCancelled(const std::atomic<int64_t>* flag, int64_t expectedGen) {
 }
 
 struct GgufSeq2SeqHandle {
-    tlm::Seq2SeqModel model;
+    tlm_gguf::Seq2SeqModel model;
     std::mutex mu;
 };
 
 struct GgufEncHandle {
-    tlm::EncState state;
+    tlm_gguf::EncState state;
 };
 
 struct GgufCtxHandle {
-    tlm::CtxModel model;
+    tlm_gguf::CtxModel model;
     std::mutex mu;
 };
 
@@ -221,7 +221,7 @@ Java_np_com_nepalikeyboard_tlm_TlmNative_nativeGgufBeam(
         return kStatusError;
     }
 
-    std::vector<tlm::BeamResult> results;
+    std::vector<tlm_gguf::BeamResult> results;
     {
         std::lock_guard<std::mutex> lock(handle->mu);
         if (isCancelled(cancelFlag, static_cast<int64_t>(expectedGen))) {
