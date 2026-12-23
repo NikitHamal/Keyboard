@@ -193,6 +193,7 @@ data class ImeUiState(
     val clipboardEnabled: Boolean = true,
     val emojiRecents: List<String> = emptyList(),
     val emojiQuery: String = "",
+    val emojiSearchActive: Boolean = false,
     val emojiCategory: EmojiCategory = EmojiCategory.SMILEYS,
 
     val write: WriteToolsState = WriteToolsState(),
@@ -266,6 +267,10 @@ interface KeyboardActionSink : ImeKeySink {
     fun onPanelRequested(panel: ImePanel)
 
     fun onEmojiQueryChanged(query: String)
+
+    fun onEmojiSearchActiveChanged(active: Boolean) = Unit
+
+    fun onEmojiBackspaceRequested() = Unit
 
     fun onEmojiCategoryChanged(category: EmojiCategory)
 
