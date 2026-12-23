@@ -33,10 +33,19 @@ object AudioEnhancer {
         return if (x < 0f) -shaped else shaped
     }
 
+    data class ChunkLevel(
+        val db: Double,
+        val meterLevel: Float,
+    )
+
+    @Volatile
+    internal var onRmsComputed: (() -> Unit)? = null
+
     /**
      * Computes RMS of a float PCM slice in [-1, 1].
      */
     fun rms(pcm: FloatArray, length: Int = pcm.size, offset: Int = 0): Double {
+        onRmsComputed?.invoke()
         if (length <= 0) return 0.0
         var sumSq = 0.0
         for (i in offset until offset + length) {
@@ -47,14 +56,36 @@ object AudioEnhancer {
     }
 
     /**
+     * Converts a precomputed dBFS value to a logarithmic meter level in [0f, 1f].
+     */
+    fun meterLevelFromDb(db: Double, minDb: Double = -54.0, maxDb: Double = -6.0): Float {
+        val norm = (db - minDb) / (maxDb - minDb)
+        return max(0.0, min(1.0, norm)).toFloat()
+    }
+
+    /**
+     * Computes RMS once for [length] samples starting at [offset], returning both
+     * the dBFS level (for VAD) and the normalized [0f, 1f] meter level (for UI).
+     */
+    fun measureChunk(
+        pcm: FloatArray,
+        length: Int = pcm.size,
+        offset: Int = 0,
+        minDb: Double = -54.0,
+        maxDb: Double = -6.0,
+    ): ChunkLevel {
+        if (length <= 0) return ChunkLevel(db = ampToDb(0.0), meterLevel = 0f)
+        val db = ampToDb(rms(pcm, length, offset))
+        return ChunkLevel(db = db, meterLevel = meterLevelFromDb(db, minDb, maxDb))
+    }
+
+    /**
      * Logarithmic dB-scaled level in [0f, 1f] so quiet whispers (-42..-24 dBFS)
      * animate visibly on the mic waveform without clipping on loud speech.
      */
     fun meterLevel(pcm: FloatArray, length: Int = pcm.size, offset: Int = 0, minDb: Double = -54.0, maxDb: Double = -6.0): Float {
         if (length <= 0) return 0f
-        val db = ampToDb(rms(pcm, length, offset))
-        val norm = (db - minDb) / (maxDb - minDb)
-        return max(0.0, min(1.0, norm)).toFloat()
+        return measureChunk(pcm, length, offset, minDb, maxDb).meterLevel
     }
 }
 
@@ -142,9 +173,13 @@ class VoiceActivityTracker(
     }
 
     fun update(pcm: FloatArray, length: Int = pcm.size, offset: Int = 0, sampleRate: Int = LogMelExtractor.SAMPLE_RATE): VadSnapshot {
+        val db = AudioEnhancer.ampToDb(AudioEnhancer.rms(pcm, length, offset))
+        return updateWithDb(db = db, length = length, sampleRate = sampleRate)
+    }
+
+    fun updateWithDb(db: Double, length: Int, sampleRate: Int = LogMelExtractor.SAMPLE_RATE): VadSnapshot {
         val chunkMs = if (length > 0) (length * 1000L) / sampleRate else 0L
         totalElapsedMs += chunkMs
-        val db = AudioEnhancer.ampToDb(AudioEnhancer.rms(pcm, length, offset))
 
         // Dynamic threshold sits at least 9 dB above the tracked room floor, floored at speechThresholdDb.
         val effectiveThresholdDb = max(speechThresholdDb, adaptiveNoiseDb + 9.0)
