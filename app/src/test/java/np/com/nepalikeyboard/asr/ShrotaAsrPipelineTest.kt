@@ -134,7 +134,74 @@ class ShrotaAsrPipelineTest {
     }
 
     @Test
-    fun shrotaSwaraEngine_loadsOnnxAndRunsStreamingInferenceWhenWeightsPresent() {
+    fun whisperyNighttimeVoice_dcBlockerAgcAndVadHandleVeryQuietSpeechWithoutGatingOrClipping() {
+        // 1. DC blocker strips large DC offset (common on cheap 32-bit phone mics) while preserving 250 Hz voice.
+        val blocker = DcBlocker()
+        val withDc = FloatArray(3200) { i ->
+            0.25f + (0.004f * sin(2.0 * PI * 250.0 * i / 16000.0)).toFloat()
+        }
+        blocker.processInPlace(withDc, withDc.size)
+        // Measure tail after filter settles (last 1600 samples).
+        var mean = 0.0
+        for (i in 1600 until 3200) mean += withDc[i]
+        mean /= 1600.0
+        assertTrue("Expected DC offset < 0.002 after DcBlocker, got $mean", kotlin.math.abs(mean) < 0.002)
+
+        // 2. Very quiet nighttime whisper (-46 dBFS, peak ~0.007) gets boosted cleanly by StreamingWhisperAGC without clipping.
+        val agc = StreamingWhisperAGC()
+        val whisperAmp = 0.007f // ~-46 dBFS RMS
+        val whisperChunk = FloatArray(1600) { i ->
+            (whisperAmp * sin(2.0 * PI * 280.0 * i / 16000.0)).toFloat()
+        }
+        val inStats = AudioEnhancer.measureChunk(whisperChunk, whisperChunk.size)
+        var boosted = whisperChunk.copyOf()
+        // Run 4 chunks (400 ms) so AGC ramps up smoothly.
+        repeat(4) {
+            boosted = whisperChunk.copyOf()
+            agc.processInPlace(boosted, boosted.size)
+        }
+        val outStats = AudioEnhancer.measureChunk(boosted, boosted.size)
+        val peak = boosted.maxOf { kotlin.math.abs(it) }
+        assertTrue(
+            "Expected whisper AGC to boost quiet speech by >= 12 dB (in=${inStats.db}, out=${outStats.db})",
+            outStats.db - inStats.db >= 12.0,
+        )
+        assertTrue("Expected no hard clipping (peak=$peak)", peak <= 0.99f)
+
+        // 3. Quiet room floor (-64 dBFS) must NOT trigger VAD, while -46 dBFS whisper MUST trigger VAD and auto-stop on trailing silence.
+        val vad = VoiceActivityTracker()
+        val roomFloor = FloatArray(1600) { i ->
+            (0.0008f * sin(2.0 * PI * 180.0 * i / 16000.0)).toFloat()
+        }
+        val floorStats = AudioEnhancer.measureChunk(roomFloor, roomFloor.size)
+        // 500 ms of quiet room floor -> no speech detected.
+        repeat(5) {
+            val d = vad.updateWithDb(floorStats.db, 1600)
+            assertFalse("Room floor (${floorStats.db} dBFS) should not trigger speech", d.isSpeaking)
+            assertFalse("Room floor alone should not auto-stop early", d.shouldAutoStop)
+        }
+        // 500 ms of -46 dBFS whisper -> must detect speech and arm auto-stop.
+        var sawSpeech = false
+        repeat(5) {
+            val d = vad.updateWithDb(inStats.db, 1600)
+            if (d.isSpeaking) sawSpeech = true
+        }
+        assertTrue("Expected -46 dBFS whisper (${inStats.db} dBFS) to trigger VAD", sawSpeech)
+        // Followed by 2.4 s of room floor -> must auto-stop cleanly.
+        var autoStopped = false
+        repeat(24) {
+            val d = vad.updateWithDb(floorStats.db, 1600)
+            if (d.shouldAutoStop) autoStopped = true
+        }
+        assertTrue("Expected trailing silence after whisper to trigger auto-stop", autoStopped)
+
+        // 4. Meter shows visible activity for -46 dBFS whispers (not flatlined at 0).
+        val whisperMeter = AudioEnhancer.meterLevelFromDb(inStats.db)
+        assertTrue("Expected visible meter level (> 0.20) for -46 dBFS whisper, got $whisperMeter", whisperMeter > 0.20f)
+    }
+
+    @Test
+    fun shrotaSwaraEngine_loadsGgufAndRunsStreamingInferenceWhenWeightsPresent() {
         val assetDir = resolveAsrAssetDir()
         assertTrue(File(assetDir, ShrotaAsrEngine.META_FILE).isFile)
         assertTrue(File(assetDir, ShrotaAsrEngine.TOKENIZER_FILE).isFile)
@@ -144,7 +211,7 @@ class ShrotaAsrPipelineTest {
         val modelFile = resolveOptionalModelFile(assetDir) ?: return
 
         ShrotaAsrEngine.loadFromDirectory(assetDir, modelFile).use { engine ->
-            assertEquals("swara-1.1", engine.meta.version)
+            assertEquals("swara-1.1-gguf", engine.meta.version)
             assertEquals(5120, engine.meta.chunkSamples)
 
             // 1. Verify streaming execution on 320 ms of synthetic silence.

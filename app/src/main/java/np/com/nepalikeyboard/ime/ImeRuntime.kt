@@ -201,11 +201,11 @@ class ImeRuntime private constructor(
         np.com.nepalikeyboard.asr.AsrModelStore.hasMetadataAssets(context)
     }
 
-    /** True when the Shrota Swara ONNX weights are already downloaded on disk (or bundled in assets). */
+    /** True when the Shrota Swara GGUF weights are already downloaded on disk (or bundled in assets). */
     fun isAsrModelReady(): Boolean =
         np.com.nepalikeyboard.asr.AsrModelStore.isModelReady(context)
 
-    /** Size in bytes of the downloaded Shrota Swara ONNX weights on disk (0 if not downloaded). */
+    /** Size in bytes of the downloaded Shrota Swara GGUF weights on disk (0 if not downloaded). */
     fun downloadedAsrModelSizeBytes(): Long =
         np.com.nepalikeyboard.asr.AsrModelStore.downloadedModelSizeBytes(context)
 
@@ -231,18 +231,18 @@ class ImeRuntime private constructor(
         np.com.nepalikeyboard.asr.AsrModelDownloadWorker.cancel(context)
     }
 
-    /** Cancels any active download, releases the ONNX session, and deletes model files on disk. */
+    /** Cancels any active download, releases the native GGUF engine, and deletes model files on disk. */
     fun deleteVoiceModel() {
         cancelVoiceModelDownload()
         releaseAsr()
         np.com.nepalikeyboard.asr.AsrModelStore.deleteDownloadedModel(context)
     }
 
-    /** True when the optional Shrota Swara AED rescorer (`aed_rescorer.int8.onnx`) is cached on disk. */
+    /** True when the optional Shrota Swara AED rescorer (`aed.q8_0.gguf`) is cached on disk. */
     fun isAedRescorerReady(): Boolean =
         np.com.nepalikeyboard.asr.AsrModelStore.isAedReady(context)
 
-    /** Downloads and verifies the Shrota Swara ONNX weights (~30 MB) into app internal storage. */
+    /** Downloads and verifies the Shrota Swara GGUF weights (~30.6 MB) into app internal storage. */
     fun downloadAsrModel(
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
         isCancelled: () -> Boolean,
@@ -252,7 +252,7 @@ class ImeRuntime private constructor(
         isCancelled = isCancelled,
     )
 
-    /** Downloads and verifies the optional Shrota Swara AED rescorer (~5.49 MB) into app internal storage. */
+    /** Downloads and verifies the optional Shrota Swara AED rescorer (~4.8 MB) into app internal storage. */
     fun downloadAedRescorer(
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
         isCancelled: () -> Boolean = { false },
@@ -263,7 +263,7 @@ class ImeRuntime private constructor(
     )
 
     /**
-     * Loads the on-device Shrota Swara ONNX streaming engine once, off the main thread.
+     * Loads the on-device Shrota Swara GGUF streaming engine once, off the main thread.
      * Safe to call concurrently; returns null if weights are not downloaded yet or initialization fails.
      */
     fun getOrLoadAsr(): np.com.nepalikeyboard.asr.ShrotaAsrEngine? {
@@ -341,31 +341,14 @@ class ImeRuntime private constructor(
     }
 
     /**
-     * Loads the on-device Devanagari handwriting ONNX recognizer once, off the main thread.
-     * Never called at startup; only invoked when the user opens the handwriting panel.
+     * Loads the on-device Devanagari handwriting recognizer once, off the main thread.
+     * Uses the zero-native-memory stroke matcher (ONNX Runtime was removed to eliminate 32-bit SIGBUS crashes).
      */
     fun getOrLoadHandwritingRecognizer(): np.com.nepalikeyboard.handwriting.HandwritingRecognizer? {
         handwritingRecognizer?.let { return it }
-        if (!isHandwritingModelReady()) return null
         return synchronized(handwritingLock) {
-            handwritingRecognizer ?: try {
-                val started = android.os.SystemClock.elapsedRealtime()
-                val modelFile = np.com.nepalikeyboard.handwriting.HandwritingModelStore.modelFile(context)
-                val labelsFile = np.com.nepalikeyboard.handwriting.HandwritingModelStore.labelsFile(context)
-                np.com.nepalikeyboard.handwriting.OnnxHandwritingRecognizer.loadFromFile(
-                    modelFile = modelFile,
-                    labelsFile = labelsFile,
-                ).also { loaded ->
-                    handwritingRecognizer = loaded
-                    KeyboardLog.d(
-                        "Devanagari handwriting recognizer ready in " +
-                            "${android.os.SystemClock.elapsedRealtime() - started} ms",
-                    )
-                }
-            } catch (error: Throwable) {
-                KeyboardLog.e("Devanagari handwriting recognizer load failed", error)
-                np.com.nepalikeyboard.util.CrashLog.note(context, "Handwriting recognizer load failed", error)
-                null
+            handwritingRecognizer ?: np.com.nepalikeyboard.handwriting.FallbackHandwritingRecognizer().also { loaded ->
+                handwritingRecognizer = loaded
             }
         }
     }

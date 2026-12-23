@@ -21,24 +21,26 @@ class AsrDownloadException(
 
 /**
  * Manages on-demand download, HTTP Range resume, SHA-256 verification, and local
- * caching of the Shrota Swara streaming ONNX model (`model.stream.int8.onnx`, ~30 MB)
- * and the optional AED rescorer (`aed_rescorer.int8.onnx`, ~5.49 MB) so the keyboard
- * APK stays lightweight (< 20 MB) while still supporting full offline Nepali voice
- * typing once downloaded.
+ * caching of the Shrota Swara streaming GGUF model (`model.q8_0.gguf`, ~30.6 MB)
+ * and the optional AED rescorer (`aed.q8_0.gguf`, ~4.8 MB) hosted on HuggingFace
+ * so the keyboard APK stays lightweight (< 20 MB) while supporting full offline
+ * Nepali voice typing once explicitly downloaded by the user.
  */
 object AsrModelStore {
-    const val MODEL_VERSION = "swara-1.1"
+    const val LEGACY_ONNX_VERSION = "swara-1.1"
+    const val MODEL_VERSION = "swara-1.1-gguf"
     const val MODEL_URL =
-        "https://raw.githubusercontent.com/NikitHamal/asr/main/model_swara/model.stream.int8.onnx"
+        "https://huggingface.co/NikitHamal/shrota-swara/resolve/main/model.q8_0.gguf"
     const val MODEL_SHA256 =
-        "100f9d875d48a2ece9054b0544c1847ef80db7db8456cc74e641fdd92ca44043"
-    const val MODEL_SIZE_BYTES = 30_987_538L
+        "4bfd6f7a4be2a6ee5ccbcbeee1328c384365d9004fc3c804302054ce955c4626"
+    const val MODEL_SIZE_BYTES = 30_561_632L
 
-    const val AED_FILE = "aed_rescorer.int8.onnx"
+    const val AED_FILE = "aed.q8_0.gguf"
     const val AED_URL =
-        "https://raw.githubusercontent.com/NikitHamal/asr/main/model_swara/aed_rescorer.int8.onnx"
-    const val AED_SHA256 = ""
-    const val AED_SIZE_BYTES = 5_756_682L // ~5.49 MB
+        "https://huggingface.co/NikitHamal/shrota-swara/resolve/main/aed.q8_0.gguf"
+    const val AED_SHA256 =
+        "d45950446cbf76821e4e3005bd1db3d8bc23a71547557c4ffedb87911e7ab93f"
+    const val AED_SIZE_BYTES = 4_799_776L // ~4.8 MB
 
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 30_000
@@ -127,9 +129,12 @@ object AsrModelStore {
         return isAedBundledInAssets(context, fileName)
     }
 
-    /** Removes any downloaded or partial model files from internal storage. */
+    /** Removes any downloaded or partial model files (including legacy ONNX cache) from internal storage. */
     fun deleteDownloadedModel(context: Context, version: String = MODEL_VERSION) {
         runCatching { modelDir(context, version).deleteRecursively() }
+        if (version == MODEL_VERSION) {
+            runCatching { modelDir(context, LEGACY_ONNX_VERSION).deleteRecursively() }
+        }
     }
 
     /** Removes only the cached AED rescorer file and its ready marker from internal storage. */
@@ -143,7 +148,7 @@ object AsrModelStore {
     }
 
     /**
-     * Downloads `model.stream.int8.onnx` from [url], resuming any existing `.tmp` file via
+     * Downloads `model.q8_0.gguf` from [url], resuming any existing `.tmp` file via
      * HTTP `Range` headers, verifies its full-file SHA-256 digest against [expectedSha256]
      * (when non-empty), and atomically moves it into `filesDir/asr/<version>/`.
      *
@@ -158,15 +163,20 @@ object AsrModelStore {
         expectedSizeBytes: Long = MODEL_SIZE_BYTES,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
         isCancelled: () -> Boolean = { false },
-    ): File = downloadModelToDir(
-        dir = modelDir(context, version),
-        version = version,
-        url = url,
-        expectedSha256 = expectedSha256,
-        expectedSizeBytes = expectedSizeBytes,
-        onProgress = onProgress,
-        isCancelled = isCancelled,
-    )
+    ): File {
+        if (version == MODEL_VERSION) {
+            runCatching { modelDir(context, LEGACY_ONNX_VERSION).deleteRecursively() }
+        }
+        return downloadModelToDir(
+            dir = modelDir(context, version),
+            version = version,
+            url = url,
+            expectedSha256 = expectedSha256,
+            expectedSizeBytes = expectedSizeBytes,
+            onProgress = onProgress,
+            isCancelled = isCancelled,
+        )
+    }
 
     internal fun downloadModelToDir(
         dir: File,
@@ -189,7 +199,7 @@ object AsrModelStore {
     )
 
     /**
-     * Downloads `aed_rescorer.int8.onnx` (~5.49 MB) from [url], verifies its SHA-256 digest
+     * Downloads `aed.q8_0.gguf` (~5.6 MB) from [url], verifies its SHA-256 digest
      * against [expectedSha256] (when non-empty), and atomically caches it in `filesDir/asr/<version>/`.
      */
     fun downloadAedRescorer(

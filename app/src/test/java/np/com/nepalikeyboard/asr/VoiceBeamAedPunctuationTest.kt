@@ -30,9 +30,9 @@ class VoiceBeamAedPunctuationTest {
         val metaText = File(assetDir, ShrotaAsrEngine.META_FILE).readText()
         val meta = json.decodeFromString(AsrModelMeta.serializer(), metaText)
 
-        assertEquals("swara-1.1", meta.version)
-        assertEquals("aed_rescorer.int8.onnx", meta.aedOnnx)
-        assertEquals(5.49, meta.aedSizeMb, 1e-4)
+        assertEquals("swara-1.1-gguf", meta.version)
+        assertEquals("aed.q8_0.gguf", meta.aedGguf)
+        assertEquals(4.8, meta.aedSizeMb, 1e-4)
         assertEquals(0.35f, meta.aedLambda, 1e-5f)
         assertEquals(8, meta.aedNbest)
         assertEquals(512, meta.aedMaxLen)
@@ -40,7 +40,7 @@ class VoiceBeamAedPunctuationTest {
 
     @Test
     fun asrModelStore_downloadsVerifiesSha256AndCachesAedRescorer() {
-        val payload = "fake-aed-rescorer-onnx-bytes-for-sha256-check".toByteArray()
+        val payload = "fake-aed-rescorer-gguf-bytes-for-sha256-check".toByteArray()
         val expectedSha256 = MessageDigest.getInstance("SHA-256")
             .digest(payload)
             .joinToString("") { "%02x".format(it) }
@@ -75,7 +75,7 @@ class VoiceBeamAedPunctuationTest {
 
         val tempDir = Files.createTempDirectory("asr-aed-store-test").toFile()
         try {
-            val url = "http://127.0.0.1:${server.localPort}/aed_rescorer.int8.onnx"
+            val url = "http://127.0.0.1:${server.localPort}/aed.q8_0.gguf"
             val target = File(tempDir, AsrModelStore.AED_FILE)
             val marker = File(tempDir, ".aed.ready")
 
@@ -85,7 +85,7 @@ class VoiceBeamAedPunctuationTest {
                     dir = tempDir,
                     target = target,
                     marker = marker,
-                    version = "swara-1.1",
+                    version = AsrModelStore.MODEL_VERSION,
                     url = url,
                     expectedSha256 = "0".repeat(64),
                     expectedSizeBytes = payload.size.toLong(),
@@ -102,7 +102,7 @@ class VoiceBeamAedPunctuationTest {
                 dir = tempDir,
                 target = target,
                 marker = marker,
-                version = "swara-1.1",
+                version = AsrModelStore.MODEL_VERSION,
                 url = url,
                 expectedSha256 = expectedSha256,
                 expectedSizeBytes = payload.size.toLong(),
@@ -117,7 +117,7 @@ class VoiceBeamAedPunctuationTest {
                 dir = tempDir,
                 target = target,
                 marker = marker,
-                version = "swara-1.1",
+                version = AsrModelStore.MODEL_VERSION,
                 url = url,
                 expectedSha256 = expectedSha256,
                 expectedSizeBytes = payload.size.toLong(),

@@ -86,7 +86,7 @@ android {
 
     packaging {
         jniLibs {
-            // Compress native .so libraries inside the APK (shrinks libonnxruntime.so from ~17.4 MB to ~6.3 MB).
+            // Compress native .so libraries inside the APK (libtlm_neon.so + libshrota_gguf.so).
             useLegacyPackaging = true
         }
         resources {
@@ -181,12 +181,10 @@ dependencies {
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
-    implementation(libs.onnxruntime.android)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
 
     testImplementation(libs.junit)
-    testImplementation(libs.onnxruntime.jvm)
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
 }

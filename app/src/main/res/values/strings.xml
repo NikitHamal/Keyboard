@@ -85,7 +85,7 @@
     <string name="voice_punct_comma">Insert comma</string>
     <string name="voice_punct_question">Insert question mark</string>
     <string name="voice_punct_newline">Insert new line</string>
-    <string name="voice_aed_download_chip">+AED (5.5 MB)</string>
+    <string name="voice_aed_download_chip">+AED (4.8 MB)</string>
     <string name="voice_aed_downloading">AED…</string>
     <string name="voice_error_model_unavailable">Voice typing is unavailable on this device. Try downloading the voice model again.</string>
     <string name="voice_error_audio_hardware">Microphone is unavailable right now. Close other apps using audio and try again.</string>

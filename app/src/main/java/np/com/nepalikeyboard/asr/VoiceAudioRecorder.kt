@@ -238,6 +238,7 @@ class VoiceAudioRecorder internal constructor(
             runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }
             val shortBuf = ShortArray(readChunkSamples)
             val floatBuf = FloatArray(readChunkSamples)
+            val dcBlocker = DcBlocker()
             try {
                 if (!managed.handle.startRecording()) {
                     if (session.active.get()) {
@@ -252,6 +253,7 @@ class VoiceAudioRecorder internal constructor(
                         for (i in 0 until read) {
                             floatBuf[i] = shortBuf[i] * (1.0f / 32768.0f)
                         }
+                        dcBlocker.processInPlace(floatBuf, read, 0)
                         val chunkLevel = AudioEnhancer.measureChunk(floatBuf, read, 0)
                         session.listener?.onAudioChunk(floatBuf, read, chunkLevel.meterLevel, chunkLevel.db)
                     } else if (read < 0) {
