@@ -11,9 +11,7 @@
     <!-- ============================ IME surface ============================ -->
     <string name="key_space">space</string>
     <string name="key_shift">Shift</string>
-    <string name="key_shift_locked">Caps lock</string>
     <string name="key_backspace">Delete</string>
-    <string name="key_enter">Enter</string>
     <string name="key_symbols">\?123</string>
     <string name="key_letters">ABC</string>
     <string name="key_emoji">Emoji</string>
@@ -71,11 +69,6 @@
     <string name="action_previous">Previous</string>
     <string name="action_done">Done</string>
 
-    <string name="candidate_literal_hint">Literal</string>
-    <string name="candidate_transliteration_hint">Transliteration</string>
-    <string name="candidate_prediction_hint">Prediction</string>
-    <string name="candidate_empty">Keep typing…</string>
-
     <string name="secure_field_notice">Private field. Learning is off.</string>
     <string name="clipboard_secure_notice">Clipboard history is unavailable in secure fields</string>
     <string name="clipboard_empty">Nothing copied yet. Copy text in any app and it will appear here.</string>
@@ -116,20 +109,13 @@
     <string name="nav_setup">Keyboard setup</string>
     <string name="nav_typing">Typing</string>
     <string name="nav_layout">Layout</string>
-    <string name="nav_theme">Theme</string>
     <string name="nav_feedback">Sound and vibration</string>
     <string name="nav_dictionary">Dictionary</string>
     <string name="nav_privacy">Privacy</string>
 
     <!-- Onboarding -->
     <string name="onboarding_step_of">Step %1$d of %2$d</string>
-    <string name="onboarding_next">Continue</string>
     <string name="onboarding_back">Back</string>
-    <string name="onboarding_finish">Start typing</string>
-    <string name="onboarding_skip">Skip setup</string>
-
-    <string name="onboarding_welcome_title">Type Nepali, the way you speak it</string>
-    <string name="onboarding_welcome_body">Romanized Nepali converts namaste into नमस्ते as you type, with an on-device dictionary. No account, no telemetry — typing and voice inference run on this phone.</string>
 
     <string name="onboarding_enable_title">Turn on Nepali Keyboard</string>
     <string name="onboarding_enable_body">In Android settings, turn on Nepali Keyboard. Then come back here to select it.</string>
@@ -139,29 +125,18 @@
     <string name="onboarding_select_body">Choose Nepali Keyboard from the list. You can switch back at any time.</string>
     <string name="onboarding_select_action">Choose keyboard</string>
 
-    <string name="onboarding_done_title">You are ready</string>
     <string name="onboarding_done_body">Open any text field and start typing. Try romanized Nepali with dhanyabad, gyaan or kshya. Hold shift for caps lock, drag on the spacebar to move the cursor, and swipe left on delete to remove whole words.</string>
-
-    <string name="status_enabled">Enabled in system settings</string>
-    <string name="status_disabled">Not enabled in system settings</string>
-    <string name="status_selected">Currently the active keyboard</string>
-    <string name="status_not_selected">Enabled, but another keyboard is active</string>
 
     <!-- Typing sandbox -->
     <string name="sandbox_title">Typing practice</string>
-    <string name="sandbox_body">Try typing in Roman letters. Practice text disappears when you leave and does not train the keyboard.</string>
     <string name="sandbox_hint">Try namaste or dhanyabad</string>
     <string name="sandbox_clear">Clear</string>
-    <string name="sandbox_literal">Literal Devanagari</string>
-    <string name="sandbox_candidates">Dictionary candidates</string>
-    <string name="sandbox_engine_ready">Engine ready in %1$d ms</string>
     <string name="sandbox_engine_loading">Loading dictionary…</string>
 
     <!-- Layout section -->
     <string name="setting_keyboard_height">Keyboard height</string>
     <string name="setting_keyboard_height_desc">Adjust the height of the keys to fit your hands.</string>
     <string name="setting_default_layout">Default layout</string>
-    <string name="setting_default_layout_desc">Which script the keyboard opens with in a normal text field.</string>
     <string name="setting_number_row">Number row</string>
     <string name="setting_number_row_desc">Show a permanent 0–9 row above the letters.</string>
     <string name="setting_one_handed">One-handed mode</string>
@@ -190,11 +165,9 @@
 
     <!-- Theme section -->
     <string name="setting_theme_mode">Appearance</string>
-    <string name="setting_theme_mode_desc">Follow the system, force a light or dark keyboard, or go true black.</string>
     <string name="setting_dynamic_color">Use wallpaper colors</string>
     <string name="setting_dynamic_color_desc">Choosing a palette below turns this off.</string>
     <string name="setting_palette">Colors</string>
-    <string name="setting_palette_desc">Used when dynamic color is unavailable or switched off.</string>
     <string name="setting_key_rounding">Corner roundness</string>
     <string name="theme_system">System</string>
     <string name="theme_light">Light</string>
@@ -210,9 +183,7 @@
     <string name="feedback_section_sound">Sound</string>
     <string name="setting_haptics">Vibration on keypress</string>
     <string name="setting_show_gestures_header">Gestures</string>
-    <string name="setting_show_gestures_desc">Swipe-to-delete, caret gliding and long-press symbols.</string>
     <string name="setting_haptics_desc">Short haptic tick for every key and gesture.</string>
-    <string name="setting_haptic_strength">Vibration strength</string>
     <string name="setting_sound">Keypress sound</string>
     <string name="setting_sound_desc">Play a quiet, system-respecting click on every key.</string>
     <string name="feedback_light">Light</string>
@@ -225,11 +196,9 @@
     <string name="dictionary_add">Add word</string>
     <string name="dictionary_word_hint">Word in Devanagari</string>
     <string name="dictionary_roman_hint">Romanized spelling (optional)</string>
-    <string name="dictionary_remove">Remove</string>
     <string name="dictionary_empty">No personal words yet.</string>
     <string name="dictionary_learned_header">Learned words (%1$d)</string>
     <string name="dictionary_clear_learning">Forget all words</string>
-    <string name="dictionary_clear_learning_done">Learning data cleared</string>
 
     <!-- Privacy -->
     <string name="privacy_title">Your data</string>
@@ -244,16 +213,9 @@
     <string name="about_version">Version %1$s</string>
     <string name="about_build">Build type · %1$s</string>
 
-    <string name="common_on">On</string>
-    <string name="common_off">Off</string>
     <string name="common_cancel">Cancel</string>
-    <string name="common_save">Save</string>
-    <string name="common_close">Close</string>
-    <string name="common_default">Default</string>
     <string name="setting_join_padayog">Join postpositions (padayog)</string>
     <string name="setting_join_padayog_desc">Join words in Nepali, like “ram ko” becoming रामको.</string>
-    <string name="tinylm_ready">TinyLM ready \u00B7 on-device \u00B7 offline</string>
-    <string name="tinylm_loading">TinyLM warming up\u2026</string>
 
     <string name="nav_home">Home</string>
     <string name="nav_style">Style</string>
@@ -296,7 +258,6 @@
     <string name="crash_clear">Clear log</string>
     <string name="key_shape">Key shape</string>
     <string name="key_preview">Keyboard preview</string>
-    <string name="practice_details">%1$s · %2$d suggestions</string>
     <string name="transliteration_title">Automatic Nepali transliteration</string>
     <string name="transliteration_description">Type Nepali phonetically. Turn this off to keep Roman letters and use suggestions when you want.</string>
     <string name="practice_start">Type here</string>
