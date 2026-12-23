@@ -829,7 +829,9 @@ internal class KeyboardController(
         }
         val previous = lastCommittedWord
         learnWord(payload, roman)
-        if (previous != null && previous != payload) runtime.learning.recordBigram(previous, payload)
+        if (host.editorDescriptor.learningAllowed && previous != null && previous != payload) {
+            runtime.learning.recordBigram(previous, payload)
+        }
         lastCommittedWord = payload
         composingPreview = ""
         return payload
@@ -858,7 +860,7 @@ internal class KeyboardController(
         val editor = host.editorDescriptor
         if (!snapshot.autoTransliterate) return null
         if (runtime.tlm != null && !editor.sensitive) return null
-        if (editor.sensitive || !editor.autoCorrectAllowed) return null
+        if (editor.sensitive) return null
         val roman = composer.romanText()
         if (keepsLatin(roman)) return roman
         val transliteration = composer.previewTransliteration(usesDevanagariNumerals(editor))
@@ -869,7 +871,7 @@ internal class KeyboardController(
             val exact = lexicon.entryForRoman(composer.romanText().lowercase())
             if (exact != null && exact.word != transliteration) return exact.word
         }
-        if (!snapshot.autoCorrect) return null
+        if (!snapshot.autoCorrect || !editor.autoCorrectAllowed) return null
         if (lexicon.isKnownWord(transliteration)) return null
         for (index in candidates.indices) {
             val candidate = candidates[index]
@@ -979,9 +981,16 @@ internal class KeyboardController(
                 composer.commitComposition(ic, candidate.text)
             }
             val previous = lastCommittedWord
+            val editor = host.editorDescriptor
             learnWord(candidate.text, roman)
-            recordExplicitRomanSelection(runtime.learning, roman, candidate, host.editorDescriptor.sensitive)
-            if (!host.editorDescriptor.sensitive && previous != null && previous != candidate.text) {
+            recordExplicitRomanSelection(
+                learning = runtime.learning,
+                roman = roman,
+                candidate = candidate,
+                sensitive = editor.sensitive,
+                noPersonalizedLearning = editor.noPersonalizedLearning,
+            )
+            if (editor.learningAllowed && previous != null && previous != candidate.text) {
                 runtime.learning.recordBigram(previous, candidate.text)
             }
             lastCommittedWord = candidate.text
@@ -1463,7 +1472,9 @@ internal class KeyboardController(
         val ic = host.inputConnection ?: return
         if (composer.hasRomanInput) commitRoman(ic, correctedWord = null)
         composer.commitText(ic, emoji, addSpaceAfter = false, devanagariDigits = false)
-        runtime.emoji.record(emoji)
+        if (host.editorDescriptor.learningAllowed) {
+            runtime.emoji.record(emoji)
+        }
         afterLiteralCommit(emoji)
     }
 
@@ -1743,7 +1754,7 @@ internal class KeyboardController(
      */
     private fun learnWord(word: String, roman: String) {
         if (word.length < 2) return
-        if (host.editorDescriptor.sensitive) return
+        if (!host.editorDescriptor.learningAllowed) return
         if (!hasLetter(word)) return
         runtime.learning.recordWord(word, roman)
     }
@@ -1769,10 +1780,12 @@ internal class KeyboardController(
     // -----------------------------------------------------------------------
 
     private fun syncClipboardObservation() {
+        val editor = host.editorDescriptor
         val shouldObserve = shouldObserveClipboard(
             inputViewVisible = inputViewVisible,
             clipboardEnabled = snapshot.clipboardEnabled,
-            editorSensitive = host.editorDescriptor.sensitive,
+            editorSensitive = editor.sensitive,
+            noPersonalizedLearning = editor.noPersonalizedLearning,
         )
         if (shouldObserve == clipboardObserving) return
         clipboardObserving = shouldObserve
@@ -1890,7 +1903,8 @@ internal class KeyboardController(
             inputViewVisible: Boolean,
             clipboardEnabled: Boolean,
             editorSensitive: Boolean,
-        ): Boolean = inputViewVisible && clipboardEnabled && !editorSensitive
+            noPersonalizedLearning: Boolean = false,
+        ): Boolean = inputViewVisible && clipboardEnabled && !editorSensitive && !noPersonalizedLearning
 
         /**
          * Devanagari numerals apply only in Nepali letter modes (`ROMAN` and `NATIVE`)
@@ -1978,8 +1992,9 @@ internal class KeyboardController(
             roman: String,
             candidate: Candidate,
             sensitive: Boolean,
+            noPersonalizedLearning: Boolean = false,
         ): Boolean {
-            if (sensitive) return false
+            if (sensitive || noPersonalizedLearning) return false
             if (candidate.kind == CandidateKind.LITERAL && isAsciiLatinMatch(candidate.text, roman)) {
                 learning.recordLatinSelection(roman)
                 return true

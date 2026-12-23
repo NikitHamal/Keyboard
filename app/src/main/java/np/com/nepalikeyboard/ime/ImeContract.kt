@@ -202,7 +202,7 @@ data class ImeUiState(
     /** Full settings snapshot, forwarded so the keyboard window can theme itself. */
     val theme: SettingsSnapshot = SettingsSnapshot.Default,
 ) {
-    /** Password / no-personalization fields: literal input only, no learning. */
+    /** Password fields: literal input only, no suggestions, clipboard, or voice input. Incognito persistence opt-out is tracked separately by [EditorDescriptor.noPersonalizedLearning]. */
     val isSecure: Boolean get() = editor.sensitive
 
     /** Driven by the user setting and by the editor's privacy flags. */
