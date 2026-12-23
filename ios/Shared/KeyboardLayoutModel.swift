@@ -27,25 +27,92 @@ public enum KeyAction: Equatable, Sendable {
     case returnKey
 }
 
+public enum KeyboardReturnKeyType: Equatable, Sendable {
+    case `default`
+    case go
+    case join
+    case next
+    case search
+    case send
+    case done
+    case `continue`
+
+    public var title: String {
+        switch self {
+        case .default: return "Return"
+        case .go: return "Go"
+        case .join: return "Join"
+        case .next: return "Next"
+        case .search: return "Search"
+        case .send: return "Send"
+        case .done: return "Done"
+        case .continue: return "Continue"
+        }
+    }
+
+    public var isProminentAction: Bool {
+        switch self {
+        case .go, .join, .search, .send, .done, .continue:
+            return true
+        case .default, .next:
+            return false
+        }
+    }
+}
+
 public struct KeyboardKeyDef: Identifiable, Equatable, Sendable {
     public let id: String
     public let label: String
+    public let systemImage: String?
     public let action: KeyAction
     public let weight: CGFloat
     public let isFunction: Bool
+    public let isActive: Bool
+    public let isProminentAction: Bool
+    public let accessibilityLabel: String
+    public let accessibilityValue: String?
+
+    public var showsCallout: Bool {
+        if case .character = action {
+            return true
+        }
+        return false
+    }
 
     public init(
         id: String? = nil,
         label: String,
+        systemImage: String? = nil,
         action: KeyAction,
         weight: CGFloat = 1.0,
-        isFunction: Bool = false
+        isFunction: Bool = false,
+        isActive: Bool = false,
+        isProminentAction: Bool = false,
+        accessibilityLabel: String? = nil,
+        accessibilityValue: String? = nil
     ) {
         self.id = id ?? "\(label)-\(isFunction)"
         self.label = label
+        self.systemImage = systemImage
         self.action = action
         self.weight = weight
         self.isFunction = isFunction
+        self.isActive = isActive
+        self.isProminentAction = isProminentAction
+        self.accessibilityLabel = accessibilityLabel ?? label
+        self.accessibilityValue = accessibilityValue
+    }
+}
+
+public struct KeyboardRowDef: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let keys: [KeyboardKeyDef]
+    public let hasHalfKeyInset: Bool
+
+    public init(id: String, keys: [KeyboardKeyDef], hasHalfKeyInset: Bool = false) {
+        self.id = id
+        self.keys = keys
+        self.hasHalfKeyInset = hasHalfKeyInset
     }
 }
 
@@ -54,95 +121,320 @@ public enum KeyboardLayoutCatalog {
         page: KeyboardPage,
         shift: ShiftState,
         isRomanizedNepali: Bool,
-        showGlobeKey: Bool
-    ) -> [[KeyboardKeyDef]] {
+        showGlobeKey: Bool,
+        returnKeyType: KeyboardReturnKeyType = .default
+    ) -> [KeyboardRowDef] {
         switch page {
         case .qwerty:
-            return qwertyRows(shift: shift, isRomanizedNepali: isRomanizedNepali, showGlobeKey: showGlobeKey)
+            return qwertyRows(
+                shift: shift,
+                isRomanizedNepali: isRomanizedNepali,
+                showGlobeKey: showGlobeKey,
+                returnKeyType: returnKeyType
+            )
         case .numbers:
-            return numbersRows(isRomanizedNepali: isRomanizedNepali, showGlobeKey: showGlobeKey)
+            return numbersRows(
+                isRomanizedNepali: isRomanizedNepali,
+                showGlobeKey: showGlobeKey,
+                returnKeyType: returnKeyType
+            )
         case .symbols:
-            return symbolsRows(isRomanizedNepali: isRomanizedNepali, showGlobeKey: showGlobeKey)
+            return symbolsRows(
+                isRomanizedNepali: isRomanizedNepali,
+                showGlobeKey: showGlobeKey,
+                returnKeyType: returnKeyType
+            )
+        }
+    }
+
+    private static func spokenLabel(for char: String) -> String {
+        switch char {
+        case ",": return "Comma"
+        case ".": return "Period"
+        case "।": return "Devanagari danda"
+        case "-": return "Hyphen"
+        case "_": return "Underscore"
+        case "/": return "Slash"
+        case "\\": return "Backslash"
+        case "\"": return "Quotation mark"
+        case "'": return "Apostrophe"
+        case ":": return "Colon"
+        case ";": return "Semicolon"
+        case "!": return "Exclamation mark"
+        case "?": return "Question mark"
+        case "*": return "Asterisk"
+        case "@": return "At sign"
+        case "#": return "Number sign"
+        case "$": return "Dollar sign"
+        case "&": return "Ampersand"
+        case "+": return "Plus"
+        case "(": return "Left parenthesis"
+        case ")": return "Right parenthesis"
+        case "~": return "Tilde"
+        case "`": return "Grave accent"
+        case "|": return "Vertical bar"
+        case "•": return "Bullet"
+        case "√": return "Square root"
+        case "π": return "Pi"
+        case "÷": return "Division sign"
+        case "×": return "Multiplication sign"
+        case "¶": return "Paragraph sign"
+        case "£": return "Pound sign"
+        case "¢": return "Cent sign"
+        case "€": return "Euro sign"
+        case "¥": return "Yen sign"
+        case "^": return "Caret"
+        case "°": return "Degree"
+        case "=": return "Equals"
+        case "{": return "Left brace"
+        case "}": return "Right brace"
+        case "%": return "Percent"
+        case "©": return "Copyright"
+        case "®": return "Registered"
+        case "™": return "Trademark"
+        case "✓": return "Checkmark"
+        case "[": return "Left bracket"
+        case "]": return "Right bracket"
+        default: return char
         }
     }
 
     private static func charKeys(_ chars: [String]) -> [KeyboardKeyDef] {
-        chars.map { KeyboardKeyDef(id: "c-\($0)", label: $0, action: .character($0)) }
+        chars.map { ch in
+            KeyboardKeyDef(
+                id: "c-\(ch)",
+                label: ch,
+                action: .character(ch),
+                accessibilityLabel: spokenLabel(for: ch)
+            )
+        }
     }
 
-    private static func qwertyRows(shift: ShiftState, isRomanizedNepali: Bool, showGlobeKey: Bool) -> [[KeyboardKeyDef]] {
+    private static func backspaceKey() -> KeyboardKeyDef {
+        KeyboardKeyDef(
+            id: "bksp",
+            label: "Delete",
+            systemImage: "delete.left",
+            action: .backspace,
+            weight: 1.45,
+            isFunction: true,
+            accessibilityLabel: "Delete"
+        )
+    }
+
+    private static func qwertyRows(
+        shift: ShiftState,
+        isRomanizedNepali: Bool,
+        showGlobeKey: Bool,
+        returnKeyType: KeyboardReturnKeyType
+    ) -> [KeyboardRowDef] {
         let up = shift.isUpper
         let r1 = ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"].map { up ? $0.uppercased() : $0 }
         let r2 = ["a", "s", "d", "f", "g", "h", "j", "k", "l"].map { up ? $0.uppercased() : $0 }
         let r3 = ["z", "x", "c", "v", "b", "n", "m"].map { up ? $0.uppercased() : $0 }
 
-        let shiftLabel = shift == .capsLock ? "⇪" : (shift == .shifted ? "⇧" : "⇧")
+        let shiftSymbol: String
+        let shiftAccessibilityValue: String
+        switch shift {
+        case .lower:
+            shiftSymbol = "shift"
+            shiftAccessibilityValue = "Off"
+        case .shifted:
+            shiftSymbol = "shift.fill"
+            shiftAccessibilityValue = "On"
+        case .capsLock:
+            shiftSymbol = "capslock.fill"
+            shiftAccessibilityValue = "Caps Lock"
+        }
+
         let row3: [KeyboardKeyDef] =
-            [KeyboardKeyDef(id: "shift", label: shiftLabel, action: .shift, weight: 1.45, isFunction: true)]
+            [KeyboardKeyDef(
+                id: "shift",
+                label: "Shift",
+                systemImage: shiftSymbol,
+                action: .shift,
+                weight: 1.45,
+                isFunction: true,
+                isActive: shift != .lower,
+                accessibilityLabel: "Shift",
+                accessibilityValue: shiftAccessibilityValue
+            )]
             + charKeys(r3)
-            + [KeyboardKeyDef(id: "bksp", label: "⌫", action: .backspace, weight: 1.45, isFunction: true)]
+            + [backspaceKey()]
 
         let row4 = bottomRow(
-            modeKey: KeyboardKeyDef(id: "to-num", label: "?123", action: .switchPage(.numbers), weight: 1.4, isFunction: true),
+            modeKey: KeyboardKeyDef(
+                id: "to-num",
+                label: "?123",
+                action: .switchPage(.numbers),
+                weight: 1.25,
+                isFunction: true,
+                accessibilityLabel: "Numbers and symbols"
+            ),
             isRomanizedNepali: isRomanizedNepali,
             showGlobeKey: showGlobeKey,
-            periodChar: isRomanizedNepali ? "।" : "."
+            periodChar: isRomanizedNepali ? "।" : ".",
+            returnKeyType: returnKeyType
         )
-        return [charKeys(r1), charKeys(r2), row3, row4]
+        return [
+            KeyboardRowDef(id: "qwerty-r1", keys: charKeys(r1)),
+            KeyboardRowDef(id: "qwerty-r2", keys: charKeys(r2), hasHalfKeyInset: true),
+            KeyboardRowDef(id: "qwerty-r3", keys: row3),
+            KeyboardRowDef(id: "qwerty-r4", keys: row4),
+        ]
     }
 
-    private static func numbersRows(isRomanizedNepali: Bool, showGlobeKey: Bool) -> [[KeyboardKeyDef]] {
+    private static func numbersRows(
+        isRomanizedNepali: Bool,
+        showGlobeKey: Bool,
+        returnKeyType: KeyboardReturnKeyType
+    ) -> [KeyboardRowDef] {
         let r1 = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
         let r2 = ["@", "#", "$", "_", "&", "-", "+", "(", ")", "/"]
         let r3 = ["*", "\"", "'", ":", ";", "!", "?"]
 
         let row3: [KeyboardKeyDef] =
-            [KeyboardKeyDef(id: "to-sym", label: "=\\<", action: .switchPage(.symbols), weight: 1.45, isFunction: true)]
+            [KeyboardKeyDef(
+                id: "to-sym",
+                label: "=\\<",
+                action: .switchPage(.symbols),
+                weight: 1.45,
+                isFunction: true,
+                accessibilityLabel: "More symbols"
+            )]
             + charKeys(r3)
-            + [KeyboardKeyDef(id: "bksp", label: "⌫", action: .backspace, weight: 1.45, isFunction: true)]
+            + [backspaceKey()]
 
         let row4 = bottomRow(
-            modeKey: KeyboardKeyDef(id: "to-abc", label: "ABC", action: .switchPage(.qwerty), weight: 1.4, isFunction: true),
+            modeKey: KeyboardKeyDef(
+                id: "to-abc",
+                label: "ABC",
+                action: .switchPage(.qwerty),
+                weight: 1.25,
+                isFunction: true,
+                accessibilityLabel: "Letters"
+            ),
             isRomanizedNepali: isRomanizedNepali,
             showGlobeKey: showGlobeKey,
-            periodChar: "."
+            periodChar: ".",
+            returnKeyType: returnKeyType
         )
-        return [charKeys(r1), charKeys(r2), row3, row4]
+        return [
+            KeyboardRowDef(id: "num-r1", keys: charKeys(r1)),
+            KeyboardRowDef(id: "num-r2", keys: charKeys(r2)),
+            KeyboardRowDef(id: "num-r3", keys: row3),
+            KeyboardRowDef(id: "num-r4", keys: row4),
+        ]
     }
 
-    private static func symbolsRows(isRomanizedNepali: Bool, showGlobeKey: Bool) -> [[KeyboardKeyDef]] {
+    private static func symbolsRows(
+        isRomanizedNepali: Bool,
+        showGlobeKey: Bool,
+        returnKeyType: KeyboardReturnKeyType
+    ) -> [KeyboardRowDef] {
         let r1 = ["~", "`", "|", "•", "√", "π", "÷", "×", "¶", "।"]
         let r2 = ["£", "¢", "€", "¥", "^", "°", "=", "{", "}", "\\"]
         let r3 = ["%", "©", "®", "™", "✓", "[", "]"]
 
         let row3: [KeyboardKeyDef] =
-            [KeyboardKeyDef(id: "to-num2", label: "?123", action: .switchPage(.numbers), weight: 1.45, isFunction: true)]
+            [KeyboardKeyDef(
+                id: "to-num2",
+                label: "?123",
+                action: .switchPage(.numbers),
+                weight: 1.45,
+                isFunction: true,
+                accessibilityLabel: "Numbers and symbols"
+            )]
             + charKeys(r3)
-            + [KeyboardKeyDef(id: "bksp", label: "⌫", action: .backspace, weight: 1.45, isFunction: true)]
+            + [backspaceKey()]
 
         let row4 = bottomRow(
-            modeKey: KeyboardKeyDef(id: "to-abc2", label: "ABC", action: .switchPage(.qwerty), weight: 1.4, isFunction: true),
+            modeKey: KeyboardKeyDef(
+                id: "to-abc2",
+                label: "ABC",
+                action: .switchPage(.qwerty),
+                weight: 1.25,
+                isFunction: true,
+                accessibilityLabel: "Letters"
+            ),
             isRomanizedNepali: isRomanizedNepali,
             showGlobeKey: showGlobeKey,
-            periodChar: "."
+            periodChar: ".",
+            returnKeyType: returnKeyType
         )
-        return [charKeys(r1), charKeys(r2), row3, row4]
+        return [
+            KeyboardRowDef(id: "sym-r1", keys: charKeys(r1)),
+            KeyboardRowDef(id: "sym-r2", keys: charKeys(r2)),
+            KeyboardRowDef(id: "sym-r3", keys: row3),
+            KeyboardRowDef(id: "sym-r4", keys: row4),
+        ]
     }
 
     private static func bottomRow(
         modeKey: KeyboardKeyDef,
         isRomanizedNepali: Bool,
         showGlobeKey: Bool,
-        periodChar: String
+        periodChar: String,
+        returnKeyType: KeyboardReturnKeyType
     ) -> [KeyboardKeyDef] {
+        let punctuationWeight: CGFloat = showGlobeKey ? 0.85 : 0.9
+        let spaceWeight: CGFloat = showGlobeKey ? 3.35 : 4.25
+
         var row: [KeyboardKeyDef] = [modeKey]
         if showGlobeKey {
-            row.append(KeyboardKeyDef(id: "globe", label: "🌐", action: .nextKeyboard, weight: 1.0, isFunction: true))
+            row.append(KeyboardKeyDef(
+                id: "globe",
+                label: "Next keyboard",
+                systemImage: "globe",
+                action: .nextKeyboard,
+                weight: 1.0,
+                isFunction: true,
+                accessibilityLabel: "Next keyboard"
+            ))
         }
-        row.append(KeyboardKeyDef(id: "lang", label: isRomanizedNepali ? "ने" : "EN", action: .toggleLanguage, weight: 1.0, isFunction: true))
-        row.append(KeyboardKeyDef(id: "space", label: isRomanizedNepali ? "नेपाली" : "English", action: .space, weight: showGlobeKey ? 3.7 : 4.7, isFunction: false))
-        row.append(KeyboardKeyDef(id: "period", label: periodChar, action: .character(periodChar), weight: 1.0, isFunction: false))
-        row.append(KeyboardKeyDef(id: "return", label: "↵", action: .returnKey, weight: 1.5, isFunction: true))
+        row.append(KeyboardKeyDef(
+            id: "lang",
+            label: isRomanizedNepali ? "ने" : "EN",
+            action: .toggleLanguage,
+            weight: 1.0,
+            isFunction: true,
+            accessibilityLabel: "Input language",
+            accessibilityValue: isRomanizedNepali ? "Nepali" : "English"
+        ))
+        row.append(KeyboardKeyDef(
+            id: "comma",
+            label: ",",
+            action: .character(","),
+            weight: punctuationWeight,
+            isFunction: false,
+            accessibilityLabel: "Comma"
+        ))
+        row.append(KeyboardKeyDef(
+            id: "space",
+            label: isRomanizedNepali ? "नेपाली" : "English",
+            action: .space,
+            weight: spaceWeight,
+            isFunction: false,
+            accessibilityLabel: "Space",
+            accessibilityValue: isRomanizedNepali ? "Nepali" : "English"
+        ))
+        row.append(KeyboardKeyDef(
+            id: "period",
+            label: periodChar,
+            action: .character(periodChar),
+            weight: punctuationWeight,
+            isFunction: false,
+            accessibilityLabel: spokenLabel(for: periodChar)
+        ))
+        row.append(KeyboardKeyDef(
+            id: "return",
+            label: returnKeyType.title,
+            action: .returnKey,
+            weight: 1.7,
+            isFunction: true,
+            isProminentAction: returnKeyType.isProminentAction,
+            accessibilityLabel: returnKeyType.title
+        ))
         return row
     }
 }
