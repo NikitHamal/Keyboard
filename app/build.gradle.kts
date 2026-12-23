@@ -20,6 +20,8 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
+        resourceConfigurations += listOf("en", "ne")
+
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
@@ -101,10 +103,11 @@ android {
         checkReleaseBuilds = true
         warningsAsErrors = false
         checkDependencies = false
-        disable += setOf(
+        error += setOf(
             "MissingTranslation",
             "ExtraTranslation",
-            "UnusedResources",
+        )
+        disable += setOf(
             "VectorPath",
             "IconMissingDensityFolder",
         )
@@ -113,7 +116,7 @@ android {
     // Keep the module deterministic and fast: no test-only compilation of
     // unused variants, and stable resource ids for the IME's baked-in layouts.
     androidResources {
-        generateLocaleConfig = false
+        generateLocaleConfig = true
         // Keep every asset deflated: the lexicon / weights shrink ~2x inside the APK.
     }
 
@@ -152,6 +155,7 @@ dependencies {
     implementation(libs.androidx.compose.material.icons.extended)
 
     implementation(libs.androidx.datastore.preferences)
+    implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.onnxruntime.android)

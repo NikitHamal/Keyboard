@@ -1,5 +1,6 @@
 package np.com.nepalikeyboard.keyboard
 
+import androidx.annotation.StringRes
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -8,6 +9,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -28,10 +31,13 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,18 +56,35 @@ import androidx.compose.ui.unit.sp
 import np.com.nepalikeyboard.R
 import np.com.nepalikeyboard.ime.ImeUiState
 import np.com.nepalikeyboard.ime.KeyboardActionSink
+import np.com.nepalikeyboard.ime.VoiceErrorCode
 import np.com.nepalikeyboard.ime.VoiceStatus
 import np.com.nepalikeyboard.ui.theme.KeyboardTokens
 import np.com.nepalikeyboard.ui.theme.LocalKeyboardTokens
 import np.com.nepalikeyboard.ui.theme.devanagariStyle
 import np.com.nepalikeyboard.ui.theme.latinStyle
 
+@StringRes
+internal fun voiceErrorMessageRes(code: VoiceErrorCode?): Int = when (code) {
+    VoiceErrorCode.MODEL_UNAVAILABLE -> R.string.voice_error_model_unavailable
+    VoiceErrorCode.AUDIO_HARDWARE_UNAVAILABLE -> R.string.voice_error_audio_hardware
+    VoiceErrorCode.MIC_INIT_FAILED -> R.string.voice_error_mic_init
+    VoiceErrorCode.MIC_START_FAILED -> R.string.voice_error_mic_start
+    VoiceErrorCode.MIC_READ_ERROR -> R.string.voice_error_mic_read
+    VoiceErrorCode.MIC_CAPTURE_FAILED -> R.string.voice_error_mic_capture
+    VoiceErrorCode.RECOGNITION_FAILED -> R.string.voice_error_recognition
+    VoiceErrorCode.DOWNLOAD_NETWORK_ERROR -> R.string.voice_error_download_network
+    VoiceErrorCode.DOWNLOAD_HTTP_ERROR -> R.string.voice_error_download_server
+    VoiceErrorCode.DOWNLOAD_INTEGRITY_FAILED -> R.string.voice_error_download_integrity
+    null -> R.string.voice_status_error
+}
+
 /**
- * In-window on-device Shrota Swara Nepali voice typing panel.
+ * In-window on-device Nepali voice typing panel.
  *
  * Rendered directly inside [KeyboardHost]'s IME window (never a Compose Popup or Dialog)
  * so focus stays in the target editor throughout dictation.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun VoicePanel(
     state: ImeUiState,
@@ -96,6 +119,7 @@ fun VoicePanel(
                 style = latinStyle(13.sp, FontWeight.SemiBold),
                 color = tokens.functionKeyLabel,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             val statusLabel = when (voice.status) {
                 VoiceStatus.MODEL_NOT_DOWNLOADED -> stringResource(R.string.voice_status_download_needed)
@@ -106,7 +130,11 @@ fun VoicePanel(
                 VoiceStatus.LOADING_MODEL -> stringResource(R.string.voice_status_loading)
                 VoiceStatus.LISTENING -> stringResource(R.string.voice_status_listening)
                 VoiceStatus.PROCESSING -> stringResource(R.string.voice_status_processing)
-                VoiceStatus.IDLE -> stringResource(R.string.voice_status_ready)
+                VoiceStatus.IDLE -> if (voice.silenceTimedOut) {
+                    stringResource(R.string.voice_status_no_speech)
+                } else {
+                    stringResource(R.string.voice_status_ready)
+                }
                 VoiceStatus.PERMISSION_REQUIRED -> stringResource(R.string.voice_status_permission)
                 VoiceStatus.ERROR -> stringResource(R.string.voice_status_error)
             }
@@ -118,11 +146,35 @@ fun VoicePanel(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            VoiceActionChip(
+            val showAedChip = !voice.aedRescorerReady &&
+                (voice.status == VoiceStatus.LISTENING || voice.status == VoiceStatus.IDLE)
+            if (showAedChip) {
+                PanelActionChip(
+                    label = if (voice.aedDownloading) {
+                        stringResource(R.string.voice_aed_downloading)
+                    } else {
+                        stringResource(R.string.voice_aed_download_chip)
+                    },
+                    tokens = tokens,
+                    onClick = {
+                        if (!voice.aedDownloading) {
+                            sink.onVoiceAedDownloadRequested()
+                        }
+                    },
+                    primary = false,
+                    height = tokens.toolbarHeight - 6.dp,
+                    horizontalPadding = 14.dp,
+                    textStyle = latinStyle(12.sp, FontWeight.SemiBold),
+                )
+            }
+            PanelActionChip(
                 label = stringResource(R.string.key_letters),
-                primary = false,
                 tokens = tokens,
-                onClick = { sink.onVoiceCancelRequested() },
+                onClick = { sink.onVoiceClosePanelRequested() },
+                primary = false,
+                height = tokens.toolbarHeight - 6.dp,
+                horizontalPadding = 14.dp,
+                textStyle = latinStyle(12.sp, FontWeight.SemiBold),
             )
         }
 
@@ -149,19 +201,28 @@ fun VoicePanel(
                             color = tokens.iconTint,
                             textAlign = TextAlign.Center,
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            VoiceActionChip(
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            PanelActionChip(
                                 label = stringResource(R.string.voice_download_action),
-                                primary = true,
                                 tokens = tokens,
                                 onClick = { sink.onVoiceDownloadRequested() },
+                                primary = true,
+                                height = tokens.toolbarHeight - 6.dp,
+                                horizontalPadding = 14.dp,
+                                textStyle = latinStyle(12.sp, FontWeight.SemiBold),
                             )
                             if (voice.systemFallbackAvailable) {
-                                VoiceActionChip(
+                                PanelActionChip(
                                     label = stringResource(R.string.voice_system_fallback),
-                                    primary = false,
                                     tokens = tokens,
                                     onClick = { sink.onVoiceSystemFallbackRequested() },
+                                    primary = false,
+                                    height = tokens.toolbarHeight - 6.dp,
+                                    horizontalPadding = 14.dp,
+                                    textStyle = latinStyle(12.sp, FontWeight.SemiBold),
                                 )
                             }
                         }
@@ -211,24 +272,51 @@ fun VoicePanel(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = stringResource(R.string.voice_permission_body),
+                            text = stringResource(
+                                if (voice.permissionPermanentlyDenied) {
+                                    R.string.voice_permission_denied_body
+                                } else {
+                                    R.string.voice_permission_body
+                                },
+                            ),
                             style = latinStyle(13.sp),
                             color = tokens.iconTint,
                             textAlign = TextAlign.Center,
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            VoiceActionChip(
-                                label = stringResource(R.string.voice_permission_allow),
-                                primary = true,
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            PanelActionChip(
+                                label = stringResource(
+                                    if (voice.permissionPermanentlyDenied) {
+                                        R.string.voice_permission_open_settings
+                                    } else {
+                                        R.string.voice_permission_allow
+                                    },
+                                ),
                                 tokens = tokens,
-                                onClick = { sink.onVoicePermissionRequested() },
+                                onClick = {
+                                    if (voice.permissionPermanentlyDenied) {
+                                        sink.onVoiceOpenAppSettingsRequested()
+                                    } else {
+                                        sink.onVoicePermissionRequested()
+                                    }
+                                },
+                                primary = true,
+                                height = tokens.toolbarHeight - 6.dp,
+                                horizontalPadding = 14.dp,
+                                textStyle = latinStyle(12.sp, FontWeight.SemiBold),
                             )
                             if (voice.systemFallbackAvailable) {
-                                VoiceActionChip(
+                                PanelActionChip(
                                     label = stringResource(R.string.voice_system_fallback),
-                                    primary = false,
                                     tokens = tokens,
                                     onClick = { sink.onVoiceSystemFallbackRequested() },
+                                    primary = false,
+                                    height = tokens.toolbarHeight - 6.dp,
+                                    horizontalPadding = 14.dp,
+                                    textStyle = latinStyle(12.sp, FontWeight.SemiBold),
                                 )
                             }
                         }
@@ -242,24 +330,33 @@ fun VoicePanel(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = voice.errorMessage ?: stringResource(R.string.voice_status_error),
+                            text = stringResource(voiceErrorMessageRes(voice.errorCode)),
                             style = latinStyle(13.sp),
                             color = tokens.iconTint,
                             textAlign = TextAlign.Center,
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            VoiceActionChip(
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            PanelActionChip(
                                 label = stringResource(R.string.voice_retry),
-                                primary = true,
                                 tokens = tokens,
                                 onClick = { sink.onVoiceRestartRequested() },
+                                primary = true,
+                                height = tokens.toolbarHeight - 6.dp,
+                                horizontalPadding = 14.dp,
+                                textStyle = latinStyle(12.sp, FontWeight.SemiBold),
                             )
                             if (voice.systemFallbackAvailable) {
-                                VoiceActionChip(
+                                PanelActionChip(
                                     label = stringResource(R.string.voice_system_fallback),
-                                    primary = false,
                                     tokens = tokens,
                                     onClick = { sink.onVoiceSystemFallbackRequested() },
+                                    primary = false,
+                                    height = tokens.toolbarHeight - 6.dp,
+                                    horizontalPadding = 14.dp,
+                                    textStyle = latinStyle(12.sp, FontWeight.SemiBold),
                                 )
                             }
                         }
@@ -267,13 +364,17 @@ fun VoicePanel(
                 }
 
                 voice.partialText.isNotEmpty() -> {
+                    val scrollState = rememberScrollState()
+                    LaunchedEffect(voice.partialText) {
+                        scrollState.scrollTo(scrollState.maxValue)
+                    }
                     Text(
                         text = voice.partialText,
                         style = devanagariStyle(18.sp),
                         color = tokens.functionKeyLabel,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .verticalScroll(rememberScrollState()),
+                            .verticalScroll(scrollState),
                     )
                 }
 
@@ -291,9 +392,11 @@ fun VoicePanel(
                             )
                         }
                         Text(
-                            text = when (voice.status) {
-                                VoiceStatus.LOADING_MODEL -> stringResource(R.string.voice_status_loading)
-                                VoiceStatus.PROCESSING -> stringResource(R.string.voice_status_processing)
+                            text = when {
+                                voice.status == VoiceStatus.LOADING_MODEL -> stringResource(R.string.voice_status_loading)
+                                voice.status == VoiceStatus.PROCESSING -> stringResource(R.string.voice_status_processing)
+                                voice.status == VoiceStatus.IDLE && voice.silenceTimedOut ->
+                                    stringResource(R.string.voice_silence_timeout)
                                 else -> stringResource(R.string.voice_hint_speak)
                             },
                             style = devanagariStyle(14.sp),
@@ -305,7 +408,18 @@ fun VoicePanel(
             }
         }
 
-        // Bottom control bar: Cancel | Center Mic/Done + live meter | Backspace
+        val showQuickPunctuation = voice.status == VoiceStatus.LISTENING ||
+            voice.status == VoiceStatus.IDLE ||
+            voice.status == VoiceStatus.PROCESSING ||
+            voice.status == VoiceStatus.LOADING_MODEL
+        if (showQuickPunctuation) {
+            VoiceQuickPunctuationStrip(
+                tokens = tokens,
+                onPunctuationSelected = { symbol -> sink.onVoicePunctuationRequested(symbol) },
+            )
+        }
+
+        // Bottom control bar: Cancel (hidden during download so only one Cancel exists) | Center Mic/Done | Backspace
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -314,13 +428,17 @@ fun VoicePanel(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            VoiceCircleButton(
-                icon = Icons.Filled.Close,
-                description = stringResource(R.string.voice_cancel),
-                primary = false,
-                tokens = tokens,
-                onClick = { sink.onVoiceCancelRequested() },
-            )
+            if (voice.status == VoiceStatus.DOWNLOADING_MODEL) {
+                Spacer(Modifier.size(42.dp))
+            } else {
+                VoiceCircleButton(
+                    icon = Icons.Filled.Close,
+                    description = stringResource(R.string.voice_cancel),
+                    primary = false,
+                    tokens = tokens,
+                    onClick = { sink.onVoiceCancelRequested() },
+                )
+            }
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -336,13 +454,10 @@ fun VoicePanel(
                 }
 
                 val isListening = voice.status == VoiceStatus.LISTENING
-                val isBusy = voice.status == VoiceStatus.LOADING_MODEL ||
-                    voice.status == VoiceStatus.PROCESSING ||
-                    voice.status == VoiceStatus.DOWNLOADING_MODEL
                 VoicePrimaryMicButton(
                     status = voice.status,
                     isListening = isListening,
-                    isBusy = isBusy,
+                    permissionPermanentlyDenied = voice.permissionPermanentlyDenied,
                     meterLevel = voice.meterLevel,
                     tokens = tokens,
                     onClick = {
@@ -350,9 +465,16 @@ fun VoicePanel(
                             VoiceStatus.LISTENING -> sink.onVoiceStopRequested()
                             VoiceStatus.MODEL_NOT_DOWNLOADED -> sink.onVoiceDownloadRequested()
                             VoiceStatus.DOWNLOADING_MODEL -> sink.onVoiceCancelRequested()
-                            VoiceStatus.PERMISSION_REQUIRED -> sink.onVoicePermissionRequested()
+                            VoiceStatus.PERMISSION_REQUIRED -> {
+                                if (voice.permissionPermanentlyDenied) {
+                                    sink.onVoiceOpenAppSettingsRequested()
+                                } else {
+                                    sink.onVoicePermissionRequested()
+                                }
+                            }
                             VoiceStatus.IDLE, VoiceStatus.ERROR -> sink.onVoiceRestartRequested()
-                            VoiceStatus.LOADING_MODEL, VoiceStatus.PROCESSING -> sink.onVoiceStopRequested()
+                            VoiceStatus.LOADING_MODEL -> sink.onVoiceClosePanelRequested()
+                            VoiceStatus.PROCESSING -> Unit
                         }
                     },
                 )
@@ -407,40 +529,47 @@ private fun VoiceWaveformBars(
 private fun VoicePrimaryMicButton(
     status: VoiceStatus,
     isListening: Boolean,
-    isBusy: Boolean,
+    permissionPermanentlyDenied: Boolean,
     meterLevel: Float,
     tokens: KeyboardTokens,
     onClick: () -> Unit,
 ) {
     val label = when {
         status == VoiceStatus.MODEL_NOT_DOWNLOADED -> stringResource(R.string.voice_download_action)
-        status == VoiceStatus.DOWNLOADING_MODEL -> stringResource(R.string.voice_cancel)
+        status == VoiceStatus.DOWNLOADING_MODEL -> stringResource(R.string.voice_cancel_download)
         isListening -> stringResource(R.string.voice_done)
-        isBusy -> stringResource(R.string.voice_status_loading)
+        status == VoiceStatus.PROCESSING -> stringResource(R.string.voice_status_processing)
+        status == VoiceStatus.LOADING_MODEL -> stringResource(R.string.voice_status_loading)
+        status == VoiceStatus.PERMISSION_REQUIRED && permissionPermanentlyDenied ->
+            stringResource(R.string.voice_permission_open_settings)
         status == VoiceStatus.PERMISSION_REQUIRED -> stringResource(R.string.voice_permission_allow)
         else -> stringResource(R.string.voice_speak)
     }
-    val icon = when {
+    val showSpinner = status == VoiceStatus.PROCESSING || status == VoiceStatus.LOADING_MODEL
+    val icon: ImageVector? = when {
+        showSpinner -> null
+        status == VoiceStatus.DOWNLOADING_MODEL -> null
         status == VoiceStatus.MODEL_NOT_DOWNLOADED -> Icons.Filled.Download
-        status == VoiceStatus.DOWNLOADING_MODEL -> Icons.Filled.Close
         isListening -> Icons.Filled.Check
+        status == VoiceStatus.PERMISSION_REQUIRED && permissionPermanentlyDenied -> Icons.Filled.Settings
         status == VoiceStatus.PERMISSION_REQUIRED -> Icons.Filled.MicOff
         else -> Icons.Filled.Mic
     }
     val haloAlpha = if (isListening) (0.18f + meterLevel * 0.35f).coerceIn(0.18f, 0.55f) else 0f
+    val enabled = status != VoiceStatus.PROCESSING
 
     Box(
         modifier = Modifier
             .height(44.dp)
             .clip(RoundedCornerShape(22.dp))
             .background(
-                if (isListening) {
-                    tokens.suggestionChipSelected.copy(alpha = 0.95f)
+                if (isListening || status == VoiceStatus.PROCESSING) {
+                    tokens.suggestionChipSelected.copy(alpha = 0.92f)
                 } else {
                     tokens.suggestionChipSelected
                 },
             )
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .semantics {
                 role = Role.Button
                 contentDescription = label
@@ -452,12 +581,20 @@ private fun VoicePrimaryMicButton(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = tokens.suggestionChipSelectedText,
-                modifier = Modifier.size(20.dp),
-            )
+            if (showSpinner) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = tokens.suggestionChipSelectedText,
+                )
+            } else if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = tokens.suggestionChipSelectedText,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
             Text(
                 text = label,
                 style = latinStyle(13.sp, FontWeight.SemiBold),
@@ -505,29 +642,80 @@ private fun VoiceCircleButton(
         )
     }
 }
+@Composable
+private fun VoiceQuickPunctuationStrip(
+    tokens: KeyboardTokens,
+    onPunctuationSelected: (String) -> Unit,
+) {
+    val dandaDesc = stringResource(R.string.voice_punct_danda)
+    val commaDesc = stringResource(R.string.voice_punct_comma)
+    val questionDesc = stringResource(R.string.voice_punct_question)
+    val newlineDesc = stringResource(R.string.voice_punct_newline)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        VoicePunctuationKey(
+            label = "।",
+            description = dandaDesc,
+            tokens = tokens,
+            modifier = Modifier.weight(1f),
+            onClick = { onPunctuationSelected("।") },
+        )
+        VoicePunctuationKey(
+            label = ",",
+            description = commaDesc,
+            tokens = tokens,
+            modifier = Modifier.weight(1f),
+            onClick = { onPunctuationSelected(",") },
+        )
+        VoicePunctuationKey(
+            label = "?",
+            description = questionDesc,
+            tokens = tokens,
+            modifier = Modifier.weight(1f),
+            onClick = { onPunctuationSelected("?") },
+        )
+        VoicePunctuationKey(
+            label = "↵",
+            description = newlineDesc,
+            tokens = tokens,
+            modifier = Modifier.weight(1f),
+            onClick = { onPunctuationSelected("\n") },
+        )
+    }
+}
 
 @Composable
-private fun VoiceActionChip(
+private fun VoicePunctuationKey(
     label: String,
-    primary: Boolean,
+    description: String,
     tokens: KeyboardTokens,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     Box(
-        modifier = Modifier
-            .height(tokens.toolbarHeight - 6.dp)
+        modifier = modifier
+            .height(34.dp)
             .clip(RoundedCornerShape(tokens.functionCornerRadius))
-            .background(if (primary) tokens.suggestionChipSelected else tokens.functionKeyBackground)
+            .background(tokens.functionKeyBackground)
             .clickable(onClick = onClick)
-            .semantics { role = Role.Button }
-            .padding(horizontal = 14.dp),
+            .semantics {
+                role = Role.Button
+                contentDescription = description
+            },
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
-            style = latinStyle(12.sp, FontWeight.SemiBold),
-            color = if (primary) tokens.suggestionChipSelectedText else tokens.functionKeyLabel,
+            style = devanagariStyle(16.sp, FontWeight.Medium),
+            color = tokens.functionKeyLabel,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

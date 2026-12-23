@@ -38,13 +38,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import np.com.nepalikeyboard.R
+import np.com.nepalikeyboard.data.AppLanguage
 import np.com.nepalikeyboard.data.SettingsSnapshot
 import np.com.nepalikeyboard.ime.ImeRuntime
 import np.com.nepalikeyboard.ui.theme.*
+import np.com.nepalikeyboard.util.AppLocaleManager
 import np.com.nepalikeyboard.util.CrashLog
+import np.com.nepalikeyboard.util.ProvideAppLocale
 import np.com.nepalikeyboard.util.TlmStats
 
 private enum class Tab(val label: Int, val icon: ImageVector) {
@@ -56,8 +61,8 @@ private enum class Tab(val label: Int, val icon: ImageVector) {
 
 private enum class Detail(val label: Int) {
     PRACTICE(R.string.sandbox_title), GUIDE(R.string.nav_guide), LAYOUT(R.string.nav_layout),
-    TYPING(R.string.nav_typing), FEEDBACK(R.string.nav_feedback), PRIVACY(R.string.nav_privacy),
-    ABOUT(R.string.nav_about), DIAGNOSTICS(R.string.nav_diagnostics),
+    TYPING(R.string.nav_typing), FEEDBACK(R.string.nav_feedback), VOICE(R.string.nav_voice),
+    PRIVACY(R.string.nav_privacy), ABOUT(R.string.nav_about), DIAGNOSTICS(R.string.nav_diagnostics),
 }
 
 class SettingsActivity : ComponentActivity() {
@@ -69,7 +74,20 @@ class SettingsActivity : ComponentActivity() {
         runtime.ensureTlm()
         setContent {
             val snapshot by runtime.settings.snapshotState.collectAsStateWithLifecycle()
-            NepaliKeyboardTheme(snapshot) { SettingsShell(snapshot) }
+            ProvideAppLocale(snapshot.appLanguage) {
+                NepaliKeyboardTheme(snapshot) { SettingsShell(snapshot) }
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val systemLocale = AppLocaleManager.readSystemAppLocale(this) ?: return
+        val runtime = ImeRuntime.get(applicationContext)
+        if (systemLocale != runtime.settings.current.appLanguage) {
+            lifecycleScope.launch {
+                runtime.settings.setAppLanguage(systemLocale)
+            }
         }
     }
 }
@@ -127,7 +145,7 @@ private fun SettingsShell(snapshot: SettingsSnapshot) {
                                             Tab.HOME -> HomeScreen(snapshot, writer, open)
                                             Tab.STYLE -> ThemeScreen(snapshot, writer)
                                             Tab.WORDS -> DictionaryScreen(writer)
-                                            Tab.SETTINGS -> SettingsIndex(open)
+                                            Tab.SETTINGS -> SettingsIndex(snapshot, writer, open)
                                         }
                                     }
                                 }
@@ -137,6 +155,7 @@ private fun SettingsShell(snapshot: SettingsSnapshot) {
                                 Detail.LAYOUT -> LayoutScreen(snapshot, writer)
                                 Detail.TYPING -> TypingPreferences(snapshot, writer)
                                 Detail.FEEDBACK -> FeedbackScreen(snapshot, writer)
+                                Detail.VOICE -> VoiceSettingsScreen(snapshot, writer)
                                 Detail.PRIVACY -> PrivacyScreen(writer, onSetup = { detail = null; tab = Tab.HOME })
                                 Detail.ABOUT -> AboutScreen()
                                 Detail.DIAGNOSTICS -> DiagnosticsScreen()
@@ -158,13 +177,43 @@ private fun SettingsShell(snapshot: SettingsSnapshot) {
 }
 
 @Composable
-private fun SettingsIndex(open: (Detail) -> Unit) {
+private fun SettingsIndex(
+    snapshot: SettingsSnapshot,
+    writer: SettingsWriter,
+    open: (Detail) -> Unit,
+) {
     SettingsList {
         SettingsSection(stringResource(R.string.keyboard_group)) {
             DestinationRow(Icons.AutoMirrored.Rounded.MenuBook, stringResource(R.string.nav_guide), stringResource(R.string.guide_summary)) { open(Detail.GUIDE) }
             DestinationRow(Icons.Rounded.Keyboard, stringResource(R.string.nav_layout), stringResource(R.string.layout_summary)) { open(Detail.LAYOUT) }
             DestinationRow(Icons.Rounded.Tune, stringResource(R.string.nav_typing), stringResource(R.string.typing_summary)) { open(Detail.TYPING) }
             DestinationRow(Icons.Rounded.Vibration, stringResource(R.string.nav_feedback), stringResource(R.string.feedback_summary)) { open(Detail.FEEDBACK) }
+            DestinationRow(Icons.Rounded.Mic, stringResource(R.string.nav_voice), stringResource(R.string.voice_settings_summary)) { open(Detail.VOICE) }
+        }
+        SettingsSection(stringResource(R.string.setting_app_language)) {
+            SettingsCard {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    RowCopy(
+                        title = stringResource(R.string.setting_app_language),
+                        description = stringResource(R.string.setting_app_language_desc),
+                    )
+                    SettingChoiceRow(
+                        options = AppLanguage.entries.toList(),
+                        selected = snapshot.appLanguage,
+                        labelOf = { language ->
+                            stringResource(
+                                when (language) {
+                                    AppLanguage.SYSTEM -> R.string.app_language_system
+                                    AppLanguage.ENGLISH -> R.string.language_english
+                                    AppLanguage.NEPALI -> R.string.language_nepali
+                                },
+                            )
+                        },
+                        onSelect = { language -> writer.setAppLanguage(language) },
+                        devanagari = { language -> language == AppLanguage.NEPALI },
+                    )
+                }
+            }
         }
         SettingsSection(stringResource(R.string.app_name)) {
             DestinationRow(Icons.Rounded.Lock, stringResource(R.string.nav_privacy), stringResource(R.string.privacy_summary)) { open(Detail.PRIVACY) }

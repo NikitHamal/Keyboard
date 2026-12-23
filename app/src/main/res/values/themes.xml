@@ -13,8 +13,4 @@
         <item name="android:windowLayoutInDisplayCutoutMode" tools:targetApi="28">shortEdges</item>
     </style>
 
-    <style name="Theme.NepaliKeyboard.Dialog" parent="android:Theme.Material.Light.Dialog.Alert">
-        <item name="android:colorAccent">@color/brand_primary</item>
-    </style>
-
 </resources>

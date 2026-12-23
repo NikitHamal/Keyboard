@@ -59,6 +59,20 @@ enum class VoiceStatus {
     ERROR,
 }
 
+/** Typed error codes for voice typing, mapped to localized string resources in UI. */
+enum class VoiceErrorCode {
+    MODEL_UNAVAILABLE,
+    AUDIO_HARDWARE_UNAVAILABLE,
+    MIC_INIT_FAILED,
+    MIC_START_FAILED,
+    MIC_READ_ERROR,
+    MIC_CAPTURE_FAILED,
+    RECOGNITION_FAILED,
+    DOWNLOAD_NETWORK_ERROR,
+    DOWNLOAD_HTTP_ERROR,
+    DOWNLOAD_INTEGRITY_FAILED,
+}
+
 /** UI state rendered by the in-window VoicePanel. */
 @Immutable
 data class VoiceTypingState(
@@ -66,11 +80,15 @@ data class VoiceTypingState(
     val partialText: String = "",
     val meterLevel: Float = 0f,
     val isSpeaking: Boolean = false,
-    val errorMessage: String? = null,
+    val errorCode: VoiceErrorCode? = null,
     val systemFallbackAvailable: Boolean = false,
+    val permissionPermanentlyDenied: Boolean = false,
+    val silenceTimedOut: Boolean = false,
     val downloadProgress: Float = 0f,
     val downloadedMb: Int = 0,
     val totalMb: Int = 30,
+    val aedRescorerReady: Boolean = false,
+    val aedDownloading: Boolean = false,
 )
 
 /** The on-device writing tools (see `tlm/TextTools.kt`). */
@@ -193,6 +211,7 @@ data class ImeUiState(
     val clipboardEnabled: Boolean = true,
     val emojiRecents: List<String> = emptyList(),
     val emojiQuery: String = "",
+    val emojiSearchActive: Boolean = false,
     val emojiCategory: EmojiCategory = EmojiCategory.SMILEYS,
 
     val write: WriteToolsState = WriteToolsState(),
@@ -202,7 +221,7 @@ data class ImeUiState(
     /** Full settings snapshot, forwarded so the keyboard window can theme itself. */
     val theme: SettingsSnapshot = SettingsSnapshot.Default,
 ) {
-    /** Password / no-personalization fields: literal input only, no learning. */
+    /** Password fields: literal input only, no suggestions, clipboard, or voice input. Incognito persistence opt-out is tracked separately by [EditorDescriptor.noPersonalizedLearning]. */
     val isSecure: Boolean get() = editor.sensitive
 
     /** Driven by the user setting and by the editor's privacy flags. */
@@ -267,6 +286,10 @@ interface KeyboardActionSink : ImeKeySink {
 
     fun onEmojiQueryChanged(query: String)
 
+    fun onEmojiSearchActiveChanged(active: Boolean) = Unit
+
+    fun onEmojiBackspaceRequested() = Unit
+
     fun onEmojiCategoryChanged(category: EmojiCategory)
 
     fun onEmojiSelected(emoji: String)
@@ -302,8 +325,11 @@ interface KeyboardActionSink : ImeKeySink {
     /** Stops recording and commits the transcribed text. */
     fun onVoiceStopRequested() = Unit
 
-    /** Cancels voice typing and returns to the key grid without committing. */
+    /** Cancels voice typing (or an active model download) and returns to the key grid. */
     fun onVoiceCancelRequested() = Unit
+
+    /** Closes the voice panel and returns to the key grid without cancelling an active model download. */
+    fun onVoiceClosePanelRequested() = Unit
 
     /** Starts or restarts listening from inside the voice panel. */
     fun onVoiceRestartRequested() = Unit
@@ -311,11 +337,20 @@ interface KeyboardActionSink : ImeKeySink {
     /** Deletes the last committed word/character from inside the voice panel. */
     fun onVoiceBackspaceRequested() = Unit
 
+    /** Inserts a quick punctuation symbol or newline (`।`, `,`, `?`, `\n`) without closing voice mode. */
+    fun onVoicePunctuationRequested(symbol: String) = Unit
+
     /** Requests RECORD_AUDIO permission from inside the voice panel. */
     fun onVoicePermissionRequested() = Unit
 
+    /** Opens Android App Details settings to recover from permanently denied microphone permission. */
+    fun onVoiceOpenAppSettingsRequested() = Unit
+
     /** Downloads the Shrota Swara Nepali voice model (~30 MB) on demand. */
     fun onVoiceDownloadRequested() = Unit
+
+    /** Downloads the optional Shrota Swara AED rescorer (~5.49 MB) on demand. */
+    fun onVoiceAedDownloadRequested() = Unit
 
     /** Hands off to an enabled system voice IME subtype as a fallback. */
     fun onVoiceSystemFallbackRequested() = Unit

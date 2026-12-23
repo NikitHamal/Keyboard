@@ -10,6 +10,7 @@ import np.com.nepalikeyboard.ime.EditorDescriptor
 import np.com.nepalikeyboard.ime.ImeHost
 import np.com.nepalikeyboard.tlm.Keys
 import np.com.nepalikeyboard.tlm.TlmPrefixTable
+import np.com.nepalikeyboard.tlm.normRoman
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -37,7 +38,10 @@ class ProactiveAuditRegressionTest {
         )
         val rl = r.lowercase()
         val hasLetter = rl.any { it in 'a'..'z' }
-        var s = rl.filter { it in 'a'..'z' || (hasLetter && it == '6') }
+        var s = Regex("([a-z])\\1{2,}").replace(
+            rl.filter { it in 'a'..'z' || (hasLetter && it == '6') },
+            "$1",
+        )
         for ((a, b) in rcl) s = s.replace(a, b)
         s = s.map { rsg[it] ?: it }.joinToString("")
         if (s.isEmpty()) return s
@@ -113,6 +117,47 @@ class ProactiveAuditRegressionTest {
         )
         for (sample in samples) {
             assertEquals("Mismatch for '$sample'", referenceRkey(sample), Keys.rkey(sample))
+        }
+    }
+
+    @Test
+    fun normRomanAndRkeyCollapseThreePlusLetterRunsPreservingDigraphs() {
+        val normCases = listOf(
+            "merooo" to "mero",
+            "thyooo" to "thyo",
+            "parneeeee" to "parne",
+            "ayoooo" to "ayo",
+            "lathiii" to "lathi",
+            "haruuu" to "haru",
+            "dhanyabaadddd" to "dhanyabaad",
+            "paraaaaa" to "para",
+            "hellooo" to "hello",
+            "phool" to "phool",
+            "geet" to "geet",
+            "shree" to "shree",
+            "paraa" to "paraa",
+            "1000" to "1000",
+            "..." to "...",
+        )
+        for ((inp, want) in normCases) {
+            assertEquals("normRoman('$inp')", want, normRoman(inp))
+        }
+
+        val rkeyCases = listOf(
+            "merooo" to Keys.dkey("मेरो"),
+            "thyooo" to Keys.dkey("थ्यो"),
+            "parneeeee" to Keys.dkey("पर्ने"),
+            "ayoooo" to Keys.dkey("आयो"),
+            "lathiii" to Keys.dkey("लाठी"),
+            "haruuu" to Keys.dkey("हरू"),
+            "dhanyabaadddd" to Keys.dkey("धन्यवाद"),
+            "phool" to Keys.dkey("फूल"),
+            "geet" to Keys.dkey("गीत"),
+            "shree" to Keys.dkey("श्री"),
+            "paraa" to Keys.dkey("पारा"),
+        )
+        for ((inp, want) in rkeyCases) {
+            assertEquals("Keys.rkey('$inp')", want, Keys.rkey(inp))
         }
     }
 

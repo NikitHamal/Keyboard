@@ -70,6 +70,7 @@ internal class KeyboardController(
     private val host: ImeHost,
     private val runtime: ImeRuntime,
     private val scope: CoroutineScope,
+    private val clockMillis: () -> Long = android.os.SystemClock::elapsedRealtime,
 ) : KeyboardActionSink, CandidateEngine.Callback {
 
     private val composer = CompositionController(host)
@@ -115,6 +116,7 @@ internal class KeyboardController(
     private var clipboardObserving = false
     private var emojiRecents: List<String> = emptyList()
     private var emojiQuery = ""
+    private var emojiSearchActive = false
     private var emojiCategory: EmojiCategory = EmojiCategory.SMILEYS
 
     private var write = WriteToolsState()
@@ -123,7 +125,10 @@ internal class KeyboardController(
 
     private var voice = VoiceTypingState()
     private var closeVoiceOnFinalCommit = false
-    private var voiceDownloadJob: Job? = null
+    private var voiceDownloadProgress = np.com.nepalikeyboard.asr.ModelDownloadProgress()
+    private var pendingVoiceAfterPermissionUntilMs: Long = 0L
+    private var voicePermissionPermanentlyDenied: Boolean = false
+    private var aedDownloadJob: Job? = null
     private val voiceManager = np.com.nepalikeyboard.asr.VoiceTypingManager(
         scope = scope,
         loadEngine = { runtime.getOrLoadAsr() },
@@ -134,6 +139,7 @@ internal class KeyboardController(
         onFinalTranscript = { text ->
             commitVoiceTranscript(text)
         },
+        isAedReady = { runtime.isAedRescorerReady() },
     )
 
     private var undo: UndoSnapshot? = null
@@ -182,6 +188,11 @@ internal class KeyboardController(
         scope.launch {
             runtime.lexiconReady.collect { available ->
                 if (available) refreshCandidates()
+            }
+        }
+        scope.launch {
+            runtime.observeVoiceDownload().collect { progress ->
+                applyVoiceDownloadProgress(progress)
             }
         }
     }
@@ -248,7 +259,6 @@ internal class KeyboardController(
     /** Input view became visible: a fresh session starts here while preserving the active script mode. */
     fun onInputViewShown() {
         cancelPendingSpace()
-        cancelVoiceDownload()
         voiceManager.cancel()
         closeVoiceOnFinalCommit = false
         inputViewVisible = true
@@ -261,6 +271,7 @@ internal class KeyboardController(
         candidates = emptyList()
         lastCommittedWord = null
         emojiQuery = ""
+        emojiSearchActive = false
         composingPreview = ""
         justInsertedDanda = false
         composer.reset(host.inputConnection)
@@ -269,17 +280,37 @@ internal class KeyboardController(
         syncClipboardObservation()
         publish(layout = layoutForCurrentState())
         refreshCandidates()
+
+        val resumeVoice = !host.editorDescriptor.sensitive &&
+            runtime.hasAsrSupport &&
+            pendingVoiceAfterPermissionUntilMs > 0L &&
+            clockMillis() <= pendingVoiceAfterPermissionUntilMs
+        if (resumeVoice) {
+            pendingVoiceAfterPermissionUntilMs = 0L
+            panel = ImePanel.VOICE
+            publish()
+            if (host.hasRecordAudioPermission()) {
+                voicePermissionPermanentlyDenied = false
+                startBuiltInVoice()
+            } else {
+                voiceManager.showPermissionRequired(
+                    systemFallbackAvailable = host.hasVoiceInputMethod(),
+                    permanentlyDenied = voicePermissionPermanentlyDenied,
+                )
+            }
+        }
     }
 
     /** Input view hidden: nothing may keep writing into the editor. */
     fun onInputViewHidden() {
         cancelPendingSpace()
-        cancelVoiceDownload()
         voiceManager.cancel()
         closeVoiceOnFinalCommit = false
         inputViewVisible = false
         composer.reset(host.inputConnection)
         panel = ImePanel.NONE
+        emojiQuery = ""
+        emojiSearchActive = false
         clearWrite()
         clearUndo()
         showingSymbols = false
@@ -301,7 +332,6 @@ internal class KeyboardController(
      */
     fun editorChanged() {
         cancelPendingSpace()
-        cancelVoiceDownload()
         voiceManager.cancel()
         closeVoiceOnFinalCommit = false
         if (panel == ImePanel.VOICE) panel = ImePanel.NONE
@@ -312,6 +342,7 @@ internal class KeyboardController(
         justInsertedDanda = false
         lastCommittedWord = null
         emojiQuery = ""
+        emojiSearchActive = false
         showingSymbols = false
         symbolsAlt = false
         devanagariAlt = false
@@ -324,10 +355,11 @@ internal class KeyboardController(
     /** The editor went away with no successor. */
     fun editorFinished() {
         cancelPendingSpace()
-        cancelVoiceDownload()
         voiceManager.cancel()
         closeVoiceOnFinalCommit = false
         if (panel == ImePanel.VOICE) panel = ImePanel.NONE
+        emojiQuery = ""
+        emojiSearchActive = false
         inputViewVisible = false
         composer.reset(host.inputConnection)
         composer.clearBuffer()
@@ -344,7 +376,6 @@ internal class KeyboardController(
     /** Service is being torn down: release any external listeners immediately. */
     fun onDestroy() {
         cancelPendingSpace()
-        cancelVoiceDownload()
         voiceManager.destroy()
         inputViewVisible = false
         clipboardObserving = false
@@ -411,6 +442,11 @@ internal class KeyboardController(
     // -----------------------------------------------------------------------
 
     override fun onKeyPressed(key: KeyDef) {
+        val searchStep = EmojiSearchRouter.onKeyPressed(panel, emojiSearchActive, emojiQuery, key)
+        if (searchStep.outcome != EmojiSearchRouter.Outcome.PASS_THROUGH) {
+            applyEmojiSearchStep(searchStep)
+            return
+        }
         when (key.kind) {
             KeyKind.BACKSPACE -> {
                 flushPendingSpace()
@@ -421,6 +457,11 @@ internal class KeyboardController(
     }
 
     override fun onKeyReleased(key: KeyDef) {
+        val searchStep = EmojiSearchRouter.onKeyReleased(panel, emojiSearchActive, emojiQuery, key)
+        if (searchStep.outcome != EmojiSearchRouter.Outcome.PASS_THROUGH) {
+            applyEmojiSearchStep(searchStep)
+            return
+        }
         flushPendingSpace()
         when (key.kind) {
             KeyKind.CHARACTER -> typeCharacter(key.output)
@@ -441,6 +482,11 @@ internal class KeyboardController(
     }
 
     override fun onKeyLongPressed(key: KeyDef, option: String?) {
+        val searchStep = EmojiSearchRouter.onKeyLongPressed(panel, emojiSearchActive, emojiQuery, option)
+        if (searchStep.outcome != EmojiSearchRouter.Outcome.PASS_THROUGH) {
+            applyEmojiSearchStep(searchStep)
+            return
+        }
         flushPendingSpace()
         if (option != null) {
             if (key.kind == KeyKind.PERIOD || key.kind == KeyKind.COMMA) {
@@ -471,6 +517,7 @@ internal class KeyboardController(
     }
 
     override fun onCursorDrag(characters: Int) {
+        if (EmojiSearchRouter.isActive(panel, emojiSearchActive)) return
         flushPendingSpace()
         if (characters == 0) return
         val hadUndo = undo != null
@@ -480,6 +527,11 @@ internal class KeyboardController(
     }
 
     override fun onSwipeDelete(words: Int) {
+        val searchStep = EmojiSearchRouter.onSwipeDelete(panel, emojiSearchActive, emojiQuery, words)
+        if (searchStep.outcome != EmojiSearchRouter.Outcome.PASS_THROUGH) {
+            applyEmojiSearchStep(searchStep)
+            return
+        }
         flushPendingSpace()
         if (words <= 0) return
         val ic = host.inputConnection ?: return
@@ -526,6 +578,11 @@ internal class KeyboardController(
 
     /** `KEYCODE_DEL`: identical to pressing the on-screen Backspace. */
     fun hardwareBackspace() {
+        if (EmojiSearchRouter.isActive(panel, emojiSearchActive)) {
+            emojiQuery = EmojiSearchRouter.backspace(emojiQuery)
+            publish()
+            return
+        }
         flushPendingSpace()
         handleBackspace()
     }
@@ -547,12 +604,22 @@ internal class KeyboardController(
 
     /** `KEYCODE_ENTER` / `KEYCODE_NUMPAD_ENTER`. */
     fun hardwareEnter() {
+        if (EmojiSearchRouter.isActive(panel, emojiSearchActive)) {
+            emojiSearchActive = false
+            publish()
+            return
+        }
         flushPendingSpace()
         handleEnter()
     }
 
     /** `KEYCODE_SPACE`. */
     fun hardwareSpace() {
+        if (EmojiSearchRouter.isActive(panel, emojiSearchActive)) {
+            emojiQuery = EmojiSearchRouter.append(emojiQuery, " ")
+            publish()
+            return
+        }
         flushPendingSpace()
         handleSpace()
     }
@@ -829,7 +896,9 @@ internal class KeyboardController(
         }
         val previous = lastCommittedWord
         learnWord(payload, roman)
-        if (previous != null && previous != payload) runtime.learning.recordBigram(previous, payload)
+        if (host.editorDescriptor.learningAllowed && previous != null && previous != payload) {
+            runtime.learning.recordBigram(previous, payload)
+        }
         lastCommittedWord = payload
         composingPreview = ""
         return payload
@@ -858,7 +927,7 @@ internal class KeyboardController(
         val editor = host.editorDescriptor
         if (!snapshot.autoTransliterate) return null
         if (runtime.tlm != null && !editor.sensitive) return null
-        if (editor.sensitive || !editor.autoCorrectAllowed) return null
+        if (editor.sensitive) return null
         val roman = composer.romanText()
         if (keepsLatin(roman)) return roman
         val transliteration = composer.previewTransliteration(usesDevanagariNumerals(editor))
@@ -869,7 +938,7 @@ internal class KeyboardController(
             val exact = lexicon.entryForRoman(composer.romanText().lowercase())
             if (exact != null && exact.word != transliteration) return exact.word
         }
-        if (!snapshot.autoCorrect) return null
+        if (!snapshot.autoCorrect || !editor.autoCorrectAllowed) return null
         if (lexicon.isKnownWord(transliteration)) return null
         for (index in candidates.indices) {
             val candidate = candidates[index]
@@ -979,9 +1048,16 @@ internal class KeyboardController(
                 composer.commitComposition(ic, candidate.text)
             }
             val previous = lastCommittedWord
+            val editor = host.editorDescriptor
             learnWord(candidate.text, roman)
-            recordExplicitRomanSelection(runtime.learning, roman, candidate, host.editorDescriptor.sensitive)
-            if (!host.editorDescriptor.sensitive && previous != null && previous != candidate.text) {
+            recordExplicitRomanSelection(
+                learning = runtime.learning,
+                roman = roman,
+                candidate = candidate,
+                sensitive = editor.sensitive,
+                noPersonalizedLearning = editor.noPersonalizedLearning,
+            )
+            if (editor.learningAllowed && previous != null && previous != candidate.text) {
                 runtime.learning.recordBigram(previous, candidate.text)
             }
             lastCommittedWord = candidate.text
@@ -1039,6 +1115,7 @@ internal class KeyboardController(
         }
         if (next == mode) {
             panel = ImePanel.NONE
+            emojiSearchActive = false
             clearWrite()
             publish()
             return
@@ -1054,6 +1131,7 @@ internal class KeyboardController(
         shift = if (next == KeyboardMode.NATIVE) ShiftState.OFF else initialShift()
         candidates = emptyList()
         panel = ImePanel.NONE
+        emojiSearchActive = false
         clearWrite()
         publish(layout = layoutForCurrentState())
         refreshCandidates()
@@ -1297,13 +1375,13 @@ internal class KeyboardController(
     private fun togglePanel(target: ImePanel) {
         val next = if (panel == target) ImePanel.NONE else target
         if (panel == ImePanel.VOICE && next != ImePanel.VOICE) {
-            cancelVoiceDownload()
             voiceManager.cancel()
             closeVoiceOnFinalCommit = false
         }
         panel = next
+        emojiSearchActive = false
         if (panel != ImePanel.WRITE) clearWrite()
-        if (panel == ImePanel.EMOJI) emojiQuery = ""
+        if (panel == ImePanel.EMOJI || next == ImePanel.NONE) emojiQuery = ""
         publish()
     }
 
@@ -1451,10 +1529,45 @@ internal class KeyboardController(
         publish()
     }
 
+    override fun onEmojiSearchActiveChanged(active: Boolean) {
+        flushPendingSpace()
+        if (active) {
+            panel = ImePanel.EMOJI
+            emojiSearchActive = true
+            if (shift == ShiftState.AUTO) {
+                shift = ShiftState.OFF
+                publish(layout = layoutForCurrentState())
+                return
+            }
+        } else {
+            emojiSearchActive = false
+        }
+        publish()
+    }
+
+    override fun onEmojiBackspaceRequested() {
+        flushPendingSpace()
+        handleBackspace()
+    }
+
     override fun onEmojiCategoryChanged(category: EmojiCategory) {
         emojiCategory = category
         emojiQuery = ""
+        emojiSearchActive = false
         publish()
+    }
+
+    private fun applyEmojiSearchStep(step: EmojiSearchRouter.StepResult) {
+        emojiQuery = step.query
+        if (step.outcome == EmojiSearchRouter.Outcome.EXIT_SEARCH) {
+            emojiSearchActive = false
+        }
+        if (step.consumeTransientShift && (shift == ShiftState.AUTO || shift == ShiftState.ON)) {
+            shift = ShiftState.OFF
+            publish(layout = layoutForCurrentState())
+        } else {
+            publish()
+        }
     }
 
     override fun onEmojiSelected(emoji: String) {
@@ -1463,7 +1576,9 @@ internal class KeyboardController(
         val ic = host.inputConnection ?: return
         if (composer.hasRomanInput) commitRoman(ic, correctedWord = null)
         composer.commitText(ic, emoji, addSpaceAfter = false, devanagariDigits = false)
-        runtime.emoji.record(emoji)
+        if (host.editorDescriptor.learningAllowed) {
+            runtime.emoji.record(emoji)
+        }
         afterLiteralCommit(emoji)
     }
 
@@ -1511,7 +1626,7 @@ internal class KeyboardController(
             if (voice.status == VoiceStatus.LISTENING) {
                 onVoiceStopRequested()
             } else {
-                onVoiceCancelRequested()
+                onVoiceClosePanelRequested()
             }
             return
         }
@@ -1522,6 +1637,7 @@ internal class KeyboardController(
             }
         }
         clearWrite()
+        emojiSearchActive = false
         if (!runtime.hasAsrSupport) {
             panel = ImePanel.NONE
             publish()
@@ -1546,17 +1662,32 @@ internal class KeyboardController(
             panel = ImePanel.NONE
             closeVoiceOnFinalCommit = false
             publish()
+            releaseAsrAsync()
         }
     }
 
     override fun onVoiceCancelRequested() {
         closeVoiceOnFinalCommit = false
-        cancelVoiceDownload()
+        pendingVoiceAfterPermissionUntilMs = 0L
+        if (voice.status == VoiceStatus.DOWNLOADING_MODEL || voiceDownloadProgress.isActive) {
+            runtime.cancelVoiceModelDownload()
+        }
         voiceManager.cancel()
         if (panel == ImePanel.VOICE) {
             panel = ImePanel.NONE
         }
         publish()
+    }
+
+    override fun onVoiceClosePanelRequested() {
+        closeVoiceOnFinalCommit = false
+        pendingVoiceAfterPermissionUntilMs = 0L
+        voiceManager.cancel()
+        if (panel == ImePanel.VOICE) {
+            panel = ImePanel.NONE
+        }
+        publish()
+        releaseAsrAsync()
     }
 
     override fun onVoiceRestartRequested() {
@@ -1571,8 +1702,23 @@ internal class KeyboardController(
         handleBackspace()
     }
 
+    override fun onVoicePunctuationRequested(symbol: String) {
+        if (symbol.isEmpty()) return
+        if (host.editorDescriptor.sensitive) return
+        if (voice.status == VoiceStatus.LISTENING && voice.partialText.isNotBlank()) {
+            voiceManager.flushCurrentUtterance(trailingPunctuation = symbol)
+            return
+        }
+        commitVoicePunctuation(symbol)
+    }
+
     override fun onVoicePermissionRequested() {
         requestVoicePermission()
+    }
+
+    override fun onVoiceOpenAppSettingsRequested() {
+        pendingVoiceAfterPermissionUntilMs = clockMillis() + PENDING_VOICE_PERMISSION_WINDOW_MS
+        host.openAppSettings()
     }
 
     override fun onVoiceDownloadRequested() {
@@ -1582,128 +1728,235 @@ internal class KeyboardController(
             startBuiltInVoice()
             return
         }
-        if (voiceDownloadJob?.isActive == true) return
         panel = ImePanel.VOICE
-        val defaultTotalMb = ((np.com.nepalikeyboard.asr.AsrModelStore.MODEL_SIZE_BYTES + 524_288L) / 1_048_576L).toInt()
+        val initialBytes = maxOf(voiceDownloadProgress.downloadedBytes, runtime.partialAsrDownloadBytes())
+        val initialProgress = np.com.nepalikeyboard.asr.ModelDownloadProgress(
+            phase = np.com.nepalikeyboard.asr.ModelDownloadPhase.ENQUEUED,
+            downloadedBytes = initialBytes,
+            totalBytes = np.com.nepalikeyboard.asr.AsrModelStore.MODEL_SIZE_BYTES,
+        )
         voiceManager.showDownloadingModel(
-            progress = 0f,
-            downloadedMb = 0,
-            totalMb = defaultTotalMb,
+            progress = initialProgress.fraction,
+            downloadedMb = initialProgress.downloadedMb,
+            totalMb = initialProgress.totalMb,
             systemFallbackAvailable = fallbackAvailable,
         )
-        voiceDownloadJob = scope.launch {
+        runtime.startVoiceModelDownload(wifiOnly = snapshot.voiceDownloadWifiOnly)
+    }
+
+    override fun onVoiceAedDownloadRequested() {
+        if (host.editorDescriptor.sensitive) return
+        if (runtime.isAedRescorerReady()) {
+            voiceManager.setAedStatus(ready = true, downloading = false)
+            return
+        }
+        if (aedDownloadJob?.isActive == true) return
+        voiceManager.setAedStatus(ready = false, downloading = true)
+        aedDownloadJob = scope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    runtime.downloadAsrModel(
-                        onProgress = { downloaded, total ->
-                            val safeTotal = if (total > 0L) total else np.com.nepalikeyboard.asr.AsrModelStore.MODEL_SIZE_BYTES
-                            val fraction = (downloaded.toFloat() / safeTotal.toFloat()).coerceIn(0f, 1f)
-                            val dlMb = (downloaded / 1_048_576L).toInt()
-                            val totMb = ((safeTotal + 524_288L) / 1_048_576L).toInt().coerceAtLeast(1)
-                            scope.launch {
-                                if (panel == ImePanel.VOICE && voice.status == VoiceStatus.DOWNLOADING_MODEL) {
-                                    voiceManager.showDownloadingModel(
-                                        progress = fraction,
-                                        downloadedMb = dlMb,
-                                        totalMb = totMb,
-                                        systemFallbackAvailable = fallbackAvailable,
-                                    )
-                                }
-                            }
-                        },
-                        isCancelled = { voiceDownloadJob?.isActive != true || panel != ImePanel.VOICE },
+                    runtime.downloadAedRescorer(
+                        isCancelled = { aedDownloadJob?.isActive != true || panel != ImePanel.VOICE },
                     )
+                    // Release cached engine so next load picks up the newly cached AED rescorer.
+                    runtime.releaseAsr()
                 }
-                if (panel == ImePanel.VOICE) {
-                    startBuiltInVoice()
-                }
+                voiceManager.setAedStatus(ready = runtime.isAedRescorerReady(), downloading = false)
             } catch (_: kotlinx.coroutines.CancellationException) {
-                // User cancelled or panel closed.
+                voiceManager.setAedStatus(ready = runtime.isAedRescorerReady(), downloading = false)
             } catch (_: java.util.concurrent.CancellationException) {
-                // User cancelled or panel closed.
+                voiceManager.setAedStatus(ready = runtime.isAedRescorerReady(), downloading = false)
             } catch (error: Throwable) {
-                KeyboardLog.e("Shrota Swara model download failed", error)
-                if (panel == ImePanel.VOICE) {
-                    voiceManager.showError(
-                        message = error.message ?: "Could not download voice model. Check your connection.",
-                        systemFallbackAvailable = fallbackAvailable,
-                    )
-                }
+                KeyboardLog.e("Shrota Swara AED rescorer download failed", error)
+                voiceManager.setAedStatus(ready = runtime.isAedRescorerReady(), downloading = false)
             } finally {
-                voiceDownloadJob = null
+                aedDownloadJob = null
             }
         }
     }
 
     override fun onVoiceSystemFallbackRequested() {
         closeVoiceOnFinalCommit = false
-        cancelVoiceDownload()
+        pendingVoiceAfterPermissionUntilMs = 0L
         voiceManager.cancel()
         panel = ImePanel.NONE
         publish()
+        releaseAsrAsync()
         host.switchToVoiceInputMethod()
     }
 
-    private fun cancelVoiceDownload() {
-        voiceDownloadJob?.cancel()
-        voiceDownloadJob = null
+    private fun applyVoiceDownloadProgress(progress: np.com.nepalikeyboard.asr.ModelDownloadProgress) {
+        val previous = voiceDownloadProgress
+        voiceDownloadProgress = progress
+        if (panel != ImePanel.VOICE) return
+        val fallbackAvailable = host.hasVoiceInputMethod()
+        when (progress.phase) {
+            np.com.nepalikeyboard.asr.ModelDownloadPhase.ENQUEUED,
+            np.com.nepalikeyboard.asr.ModelDownloadPhase.RUNNING,
+            -> {
+                voiceManager.showDownloadingModel(
+                    progress = progress.fraction,
+                    downloadedMb = progress.downloadedMb,
+                    totalMb = progress.totalMb,
+                    systemFallbackAvailable = fallbackAvailable,
+                )
+            }
+
+            np.com.nepalikeyboard.asr.ModelDownloadPhase.SUCCEEDED -> {
+                if (voice.status == VoiceStatus.DOWNLOADING_MODEL ||
+                    voice.status == VoiceStatus.MODEL_NOT_DOWNLOADED
+                ) {
+                    startBuiltInVoice()
+                }
+            }
+
+            np.com.nepalikeyboard.asr.ModelDownloadPhase.FAILED -> {
+                if (previous.isActive || voice.status == VoiceStatus.DOWNLOADING_MODEL) {
+                    voiceManager.showError(
+                        errorCode = VoiceErrorCode.DOWNLOAD_NETWORK_ERROR,
+                        systemFallbackAvailable = fallbackAvailable,
+                    )
+                }
+            }
+
+            np.com.nepalikeyboard.asr.ModelDownloadPhase.CANCELLED,
+            np.com.nepalikeyboard.asr.ModelDownloadPhase.IDLE,
+            -> {
+                if (voice.status == VoiceStatus.DOWNLOADING_MODEL) {
+                    if (runtime.isAsrModelReady()) {
+                        startBuiltInVoice()
+                    } else {
+                        voiceManager.showModelNotDownloaded(systemFallbackAvailable = fallbackAvailable)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun releaseAsrAsync() {
+        aedDownloadJob?.cancel()
+        aedDownloadJob = null
+        scope.launch(Dispatchers.IO) {
+            runtime.releaseAsr()
+        }
     }
 
     private fun startBuiltInVoice() {
         val fallbackAvailable = host.hasVoiceInputMethod()
         if (!runtime.isAsrModelReady()) {
-            voiceManager.showModelNotDownloaded(systemFallbackAvailable = fallbackAvailable)
+            if (voiceDownloadProgress.isActive) {
+                voiceManager.showDownloadingModel(
+                    progress = voiceDownloadProgress.fraction,
+                    downloadedMb = voiceDownloadProgress.downloadedMb,
+                    totalMb = voiceDownloadProgress.totalMb,
+                    systemFallbackAvailable = fallbackAvailable,
+                )
+            } else {
+                voiceManager.showModelNotDownloaded(systemFallbackAvailable = fallbackAvailable)
+            }
             return
         }
         if (host.hasRecordAudioPermission()) {
+            voicePermissionPermanentlyDenied = false
             voiceManager.start(systemFallbackAvailable = fallbackAvailable)
         } else {
-            voiceManager.showPermissionRequired(systemFallbackAvailable = fallbackAvailable)
-            requestVoicePermission()
+            voiceManager.showPermissionRequired(
+                systemFallbackAvailable = fallbackAvailable,
+                permanentlyDenied = voicePermissionPermanentlyDenied,
+            )
+            if (!voicePermissionPermanentlyDenied) {
+                requestVoicePermission()
+            }
         }
     }
 
     private fun requestVoicePermission() {
         val fallbackAvailable = host.hasVoiceInputMethod()
-        host.requestRecordAudioPermission { granted ->
-            if (panel != ImePanel.VOICE) return@requestRecordAudioPermission
-            if (granted) {
-                voiceManager.start(systemFallbackAvailable = fallbackAvailable)
+        pendingVoiceAfterPermissionUntilMs = clockMillis() + PENDING_VOICE_PERMISSION_WINDOW_MS
+        host.requestRecordAudioPermission { result ->
+            if (result.granted) {
+                voicePermissionPermanentlyDenied = false
+                if (panel == ImePanel.VOICE && inputViewVisible) {
+                    pendingVoiceAfterPermissionUntilMs = 0L
+                    voiceManager.start(systemFallbackAvailable = fallbackAvailable)
+                }
             } else {
-                voiceManager.showPermissionRequired(systemFallbackAvailable = fallbackAvailable)
+                voicePermissionPermanentlyDenied = result.permanentlyDenied
+                if (panel == ImePanel.VOICE && inputViewVisible) {
+                    pendingVoiceAfterPermissionUntilMs = 0L
+                    voiceManager.showPermissionRequired(
+                        systemFallbackAvailable = fallbackAvailable,
+                        permanentlyDenied = result.permanentlyDenied,
+                    )
+                }
             }
         }
     }
 
+    private fun commitVoicePunctuation(symbol: String) {
+        if (host.editorDescriptor.sensitive) return
+        val ic = host.inputConnection ?: return
+        val before = composer.leftContextText(ic, 4)
+        val plan = computeVoiceCommitPlan(before, symbol) ?: return
+        clearUndo()
+        if (plan.deleteBefore > 0) {
+            composer.replaceBeforeCaret(
+                ic = ic,
+                deleteChars = plan.deleteBefore,
+                replacement = plan.text,
+                addSpaceAfter = plan.addSpaceAfter,
+            )
+        } else {
+            composer.commitText(
+                ic = ic,
+                text = plan.text,
+                addSpaceAfter = plan.addSpaceAfter,
+                devanagariDigits = usesDevanagariNumerals(),
+            )
+        }
+        afterLiteralCommit(plan.text)
+    }
+
     private fun commitVoiceTranscript(text: String) {
-        val trimmed = text.trim()
-        if (trimmed.isEmpty()) {
+        val beforeCheck = text.trim(' ', '\t')
+        if (beforeCheck.isEmpty()) {
             if (closeVoiceOnFinalCommit) {
                 closeVoiceOnFinalCommit = false
                 panel = ImePanel.NONE
                 publish()
+                releaseAsrAsync()
             }
             return
         }
         if (host.editorDescriptor.sensitive) return
         val ic = host.inputConnection ?: return
         clearUndo()
-        val before = composer.leftContextText(ic, 2)
-        val needsLeadingSpace = before.isNotEmpty() &&
-            !before.last().isWhitespace() &&
-            before.last() !in "([\"'\n"
-        val payload = if (needsLeadingSpace) " $trimmed" else trimmed
-        composer.commitText(
-            ic = ic,
-            text = payload,
-            addSpaceAfter = true,
-            devanagariDigits = usesDevanagariNumerals(),
-        )
-        if (closeVoiceOnFinalCommit) {
+        val before = composer.leftContextText(ic, 4)
+        val plan = computeVoiceCommitPlan(before, text) ?: return
+        if (plan.deleteBefore > 0) {
+            composer.replaceBeforeCaret(
+                ic = ic,
+                deleteChars = plan.deleteBefore,
+                replacement = plan.text,
+                addSpaceAfter = plan.addSpaceAfter,
+            )
+        } else {
+            composer.commitText(
+                ic = ic,
+                text = plan.text,
+                addSpaceAfter = plan.addSpaceAfter,
+                devanagariDigits = usesDevanagariNumerals(),
+            )
+        }
+        val closingPanel = closeVoiceOnFinalCommit
+        if (closingPanel) {
             closeVoiceOnFinalCommit = false
             panel = ImePanel.NONE
         }
-        afterLiteralCommit(trimmed)
+        afterLiteralCommit(plan.text)
+        if (closingPanel) {
+            releaseAsrAsync()
+        }
     }
 
     override fun onOneHandedChanged(side: OneHandedSide) {
@@ -1743,7 +1996,7 @@ internal class KeyboardController(
      */
     private fun learnWord(word: String, roman: String) {
         if (word.length < 2) return
-        if (host.editorDescriptor.sensitive) return
+        if (!host.editorDescriptor.learningAllowed) return
         if (!hasLetter(word)) return
         runtime.learning.recordWord(word, roman)
     }
@@ -1769,10 +2022,12 @@ internal class KeyboardController(
     // -----------------------------------------------------------------------
 
     private fun syncClipboardObservation() {
+        val editor = host.editorDescriptor
         val shouldObserve = shouldObserveClipboard(
             inputViewVisible = inputViewVisible,
             clipboardEnabled = snapshot.clipboardEnabled,
-            editorSensitive = host.editorDescriptor.sensitive,
+            editorSensitive = editor.sensitive,
+            noPersonalizedLearning = editor.noPersonalizedLearning,
         )
         if (shouldObserve == clipboardObserving) return
         clipboardObserving = shouldObserve
@@ -1866,6 +2121,7 @@ internal class KeyboardController(
             clipboardEnabled = snapshot.clipboardEnabled && !editor.sensitive,
             emojiRecents = emojiRecents,
             emojiQuery = emojiQuery,
+            emojiSearchActive = emojiSearchActive,
             emojiCategory = emojiCategory,
             write = write,
             voice = voice,
@@ -1890,7 +2146,8 @@ internal class KeyboardController(
             inputViewVisible: Boolean,
             clipboardEnabled: Boolean,
             editorSensitive: Boolean,
-        ): Boolean = inputViewVisible && clipboardEnabled && !editorSensitive
+            noPersonalizedLearning: Boolean = false,
+        ): Boolean = inputViewVisible && clipboardEnabled && !editorSensitive && !noPersonalizedLearning
 
         /**
          * Devanagari numerals apply only in Nepali letter modes (`ROMAN` and `NATIVE`)
@@ -1978,8 +2235,9 @@ internal class KeyboardController(
             roman: String,
             candidate: Candidate,
             sensitive: Boolean,
+            noPersonalizedLearning: Boolean = false,
         ): Boolean {
-            if (sensitive) return false
+            if (sensitive || noPersonalizedLearning) return false
             if (candidate.kind == CandidateKind.LITERAL && isAsciiLatinMatch(candidate.text, roman)) {
                 learning.recordLatinSelection(roman)
                 return true
@@ -2017,6 +2275,43 @@ internal class KeyboardController(
             }
         }
 
+        internal data class VoiceCommitPlan(
+            val deleteBefore: Int,
+            val text: String,
+            val addSpaceAfter: Boolean,
+        )
+
+        private fun isVoiceAttachingPunctuation(c: Char): Boolean =
+            c == '\u0964' || c == ',' || c == '?' || c == '.' || c == '!' || c == ';' || c == ':' || c == '\n'
+
+        internal fun computeVoiceCommitPlan(before: String, rawText: String): VoiceCommitPlan? {
+            val trimmed = rawText.trim(' ', '\t')
+            if (trimmed.isEmpty()) return null
+            val addSpaceAfter = !trimmed.endsWith('\n')
+            if (isVoiceAttachingPunctuation(trimmed[0])) {
+                var trailingSpaces = 0
+                var idx = before.length - 1
+                while (idx >= 0 && before[idx] == ' ') {
+                    trailingSpaces++
+                    idx--
+                }
+                return VoiceCommitPlan(
+                    deleteBefore = trailingSpaces,
+                    text = trimmed,
+                    addSpaceAfter = addSpaceAfter,
+                )
+            }
+            val needsLeadingSpace = before.isNotEmpty() &&
+                !before.last().isWhitespace() &&
+                before.last() !in "([\"'\n"
+            val payload = if (needsLeadingSpace) " $trimmed" else trimmed
+            return VoiceCommitPlan(
+                deleteBefore = 0,
+                text = payload,
+                addSpaceAfter = addSpaceAfter,
+            )
+        }
+
         internal fun resolveRomanCommitPayload(
             roman: String,
             composingFieldText: String,
@@ -2036,5 +2331,7 @@ internal class KeyboardController(
                 composingFieldText
             }
         }
+
+        internal const val PENDING_VOICE_PERMISSION_WINDOW_MS = 60_000L
     }
 }

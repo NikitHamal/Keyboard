@@ -21,8 +21,19 @@ public enum KeyboardTheme: String, CaseIterable, Identifiable, Sendable {
         public let background: Color
         public let stripBackground: Color
         public let keyFace: Color
+        public let keyFacePressed: Color
         public let actionKeyFace: Color
+        public let activeModifierKeyFace: Color
+        public let activeModifierKeyText: Color
+        public let pressedKeyFace: Color
+        public let pressedActionKeyFace: Color
+        public let actionKeyFacePressed: Color
         public let keyText: Color
+        public let keyShadow: Color
+        public let calloutBackground: Color
+        public let calloutBorder: Color
+        public let returnAccentBackground: Color
+        public let returnAccentText: Color
         public let chipBackground: Color
         public let primaryChipBackground: Color
         public let primaryChipText: Color
@@ -37,8 +48,19 @@ public enum KeyboardTheme: String, CaseIterable, Identifiable, Sendable {
                 background: Color(red: 0.82, green: 0.84, blue: 0.87),
                 stripBackground: Color(red: 0.87, green: 0.89, blue: 0.91),
                 keyFace: .white,
+                keyFacePressed: Color(red: 0.78, green: 0.80, blue: 0.84),
                 actionKeyFace: Color(red: 0.68, green: 0.71, blue: 0.76),
+                activeModifierKeyFace: .white,
+                activeModifierKeyText: Color(red: 0.10, green: 0.11, blue: 0.13),
+                pressedKeyFace: Color(red: 0.85, green: 0.87, blue: 0.90),
+                pressedActionKeyFace: Color(red: 0.92, green: 0.93, blue: 0.96),
+                actionKeyFacePressed: Color(red: 0.56, green: 0.60, blue: 0.66),
                 keyText: Color(red: 0.10, green: 0.11, blue: 0.13),
+                keyShadow: Color.black.opacity(0.28),
+                calloutBackground: .white,
+                calloutBorder: Color.black.opacity(0.14),
+                returnAccentBackground: Color(red: 0.06, green: 0.46, blue: 0.43),
+                returnAccentText: .white,
                 chipBackground: Color(red: 0.95, green: 0.96, blue: 0.98),
                 primaryChipBackground: Color(red: 0.08, green: 0.45, blue: 0.43),
                 primaryChipText: .white,
@@ -49,8 +71,19 @@ public enum KeyboardTheme: String, CaseIterable, Identifiable, Sendable {
                 background: Color(red: 0.11, green: 0.12, blue: 0.14),
                 stripBackground: Color(red: 0.14, green: 0.15, blue: 0.18),
                 keyFace: Color(red: 0.24, green: 0.25, blue: 0.28),
+                keyFacePressed: Color(red: 0.38, green: 0.40, blue: 0.45),
                 actionKeyFace: Color(red: 0.18, green: 0.19, blue: 0.22),
+                activeModifierKeyFace: Color(red: 0.90, green: 0.91, blue: 0.94),
+                activeModifierKeyText: Color(red: 0.10, green: 0.11, blue: 0.13),
+                pressedKeyFace: Color(red: 0.36, green: 0.38, blue: 0.42),
+                pressedActionKeyFace: Color(red: 0.30, green: 0.31, blue: 0.35),
+                actionKeyFacePressed: Color(red: 0.30, green: 0.32, blue: 0.36),
                 keyText: .white,
+                keyShadow: Color.black.opacity(0.55),
+                calloutBackground: Color(red: 0.32, green: 0.33, blue: 0.37),
+                calloutBorder: Color.white.opacity(0.16),
+                returnAccentBackground: Color(red: 0.13, green: 0.58, blue: 0.55),
+                returnAccentText: .white,
                 chipBackground: Color(red: 0.21, green: 0.22, blue: 0.25),
                 primaryChipBackground: Color(red: 0.13, green: 0.58, blue: 0.55),
                 primaryChipText: .white,
@@ -61,8 +94,19 @@ public enum KeyboardTheme: String, CaseIterable, Identifiable, Sendable {
                 background: Color(red: 0.91, green: 0.88, blue: 0.82),
                 stripBackground: Color(red: 0.94, green: 0.91, blue: 0.86),
                 keyFace: Color(red: 0.99, green: 0.98, blue: 0.95),
+                keyFacePressed: Color(red: 0.85, green: 0.81, blue: 0.74),
                 actionKeyFace: Color(red: 0.82, green: 0.77, blue: 0.70),
+                activeModifierKeyFace: Color(red: 0.99, green: 0.98, blue: 0.95),
+                activeModifierKeyText: Color(red: 0.17, green: 0.14, blue: 0.11),
+                pressedKeyFace: Color(red: 0.89, green: 0.85, blue: 0.78),
+                pressedActionKeyFace: Color(red: 0.93, green: 0.90, blue: 0.84),
+                actionKeyFacePressed: Color(red: 0.71, green: 0.65, blue: 0.57),
                 keyText: Color(red: 0.17, green: 0.14, blue: 0.11),
+                keyShadow: Color(red: 0.25, green: 0.20, blue: 0.14).opacity(0.28),
+                calloutBackground: Color(red: 1.0, green: 0.99, blue: 0.97),
+                calloutBorder: Color(red: 0.44, green: 0.39, blue: 0.34).opacity(0.24),
+                returnAccentBackground: Color(red: 0.72, green: 0.24, blue: 0.20),
+                returnAccentText: .white,
                 chipBackground: Color(red: 0.97, green: 0.95, blue: 0.90),
                 primaryChipBackground: Color(red: 0.72, green: 0.24, blue: 0.20),
                 primaryChipText: .white,
@@ -73,27 +117,58 @@ public enum KeyboardTheme: String, CaseIterable, Identifiable, Sendable {
 }
 
 public final class KeyboardPreferences: ObservableObject {
+    public static let appGroupIdentifier = "group.np.com.nepalikeyboard.ios"
     public static let themeKey = "nepali_keyboard_theme"
     public static let padayogKey = "nepali_keyboard_join_padayog"
 
+    public static func sharedDefaults() -> UserDefaults {
+        UserDefaults(suiteName: appGroupIdentifier) ?? .standard
+    }
+
     private let defaults: UserDefaults
+    private var isReloading = false
 
     @Published public var theme: KeyboardTheme {
-        didSet { defaults.set(theme.rawValue, forKey: Self.themeKey) }
+        didSet {
+            guard !isReloading else { return }
+            defaults.set(theme.rawValue, forKey: Self.themeKey)
+        }
     }
 
     @Published public var joinPadayog: Bool {
-        didSet { defaults.set(joinPadayog, forKey: Self.padayogKey) }
+        didSet {
+            guard !isReloading else { return }
+            defaults.set(joinPadayog, forKey: Self.padayogKey)
+        }
     }
 
-    public init(defaults: UserDefaults = .standard) {
+    public init(defaults: UserDefaults = KeyboardPreferences.sharedDefaults()) {
         self.defaults = defaults
-        let storedTheme = defaults.string(forKey: Self.themeKey).flatMap(KeyboardTheme.init(rawValue:)) ?? .system
-        self.theme = storedTheme
-        if defaults.object(forKey: Self.padayogKey) != nil {
-            self.joinPadayog = defaults.bool(forKey: Self.padayogKey)
-        } else {
-            self.joinPadayog = true
+        self.theme = Self.readTheme(from: defaults)
+        self.joinPadayog = Self.readJoinPadayog(from: defaults)
+    }
+
+    public func reload() {
+        let nextTheme = Self.readTheme(from: defaults)
+        let nextJoinPadayog = Self.readJoinPadayog(from: defaults)
+        isReloading = true
+        defer { isReloading = false }
+        if theme != nextTheme {
+            theme = nextTheme
         }
+        if joinPadayog != nextJoinPadayog {
+            joinPadayog = nextJoinPadayog
+        }
+    }
+
+    private static func readTheme(from defaults: UserDefaults) -> KeyboardTheme {
+        defaults.string(forKey: themeKey).flatMap(KeyboardTheme.init(rawValue:)) ?? .system
+    }
+
+    private static func readJoinPadayog(from defaults: UserDefaults) -> Bool {
+        if defaults.object(forKey: padayogKey) != nil {
+            return defaults.bool(forKey: padayogKey)
+        }
+        return true
     }
 }

@@ -3,29 +3,58 @@ import XCTest
 @testable import NepaliKeyboardTLM
 
 private final class MockTextDocumentProxy: TextDocumentSink {
-    var text: String = ""
+    private var isInternalMutation = false
+    var text: String = "" {
+        didSet {
+            if !isInternalMutation {
+                cursorIndex = text.count
+            }
+        }
+    }
     var simulateNilContext: Bool = false
     var truncatedContextScalarLimit: Int? = nil
+    var cursorIndex: Int = 0
+    var cursorOffsets: [Int] = []
 
     var documentContextBeforeInput: String? {
         if simulateNilContext { return nil }
-        if let limit = truncatedContextScalarLimit, text.unicodeScalars.count > limit {
-            let view = text.unicodeScalars
+        let clamped = max(0, min(text.count, cursorIndex))
+        let prefix = String(text.prefix(clamped))
+        if let limit = truncatedContextScalarLimit, prefix.unicodeScalars.count > limit {
+            let view = prefix.unicodeScalars
             let start = view.index(view.endIndex, offsetBy: -limit)
             return String(view[start..<view.endIndex])
         }
-        return text
+        return prefix
     }
 
     func insertText(_ newText: String) {
-        text.append(newText)
+        let clamped = max(0, min(text.count, cursorIndex))
+        let idx = text.index(text.startIndex, offsetBy: clamped)
+        isInternalMutation = true
+        text.insert(contentsOf: newText, at: idx)
+        isInternalMutation = false
+        cursorIndex = clamped + newText.count
     }
 
     func deleteBackward() {
-        guard !text.unicodeScalars.isEmpty else { return }
-        var scalars = text.unicodeScalars
-        scalars.removeLast()
-        text = String(scalars)
+        let clamped = max(0, min(text.count, cursorIndex))
+        guard clamped > 0 else { return }
+        let splitIdx = text.index(text.startIndex, offsetBy: clamped)
+        var prefixScalars = String(text[..<splitIdx]).unicodeScalars
+        guard !prefixScalars.isEmpty else { return }
+        prefixScalars.removeLast()
+        let newPrefix = String(prefixScalars)
+        let suffix = String(text[splitIdx...])
+        isInternalMutation = true
+        text = newPrefix + suffix
+        isInternalMutation = false
+        cursorIndex = newPrefix.count
+    }
+
+    func adjustTextPosition(byCharacterOffset offset: Int) {
+        cursorOffsets.append(offset)
+        cursorIndex = max(0, min(text.count, cursorIndex + offset))
     }
 }
 
@@ -46,6 +75,10 @@ private final class WeakOwnerProxySink: TextDocumentSink {
 
     func deleteBackward() {
         provider()?.deleteBackward()
+    }
+
+    func adjustTextPosition(byCharacterOffset offset: Int) {
+        provider()?.adjustTextPosition(byCharacterOffset: offset)
     }
 }
 
@@ -76,7 +109,7 @@ final class TlmParityTests: XCTestCase {
         let loadResult = try TlmLoader.load(from: dir)
         let engine = loadResult.engine
         XCTAssertNotNil(engine.prefixes, "Prefix table should load cleanly: \(loadResult.notes)")
-        XCTAssertEqual(engine.prefixes?.count, 3999)
+        XCTAssertEqual(engine.prefixes?.count, 4247)
 
         // Fingerprint & checksum validation
         var prefixBytes = try Data(contentsOf: dir.appendingPathComponent("prefixes.bin"))
@@ -527,5 +560,172 @@ final class TlmParityTests: XCTestCase {
             forBuffer: "na",
             in: weakSink
         )
+    }
+
+    func testEnglishContractionsPossessivesAndCurlyApostrophesStayLatin() throws {
+        let engine = try TlmLoader.load(from: Self.assetsDirURL()).engine
+        let keepCases = [
+            "can't", "wasn't", "i'm", "won't", "isn't", "there's",
+            "girl's", "reader's", "y'alllll",
+            "doesn\u{2019}t", "it\u{2019}s",
+            "I'm", "Can't", "IT\u{2019}S",
+        ]
+        for tok in keepCases {
+            XCTAssertTrue(engine.keepsLatin(tok), "Expected \(tok) to stay Latin")
+            XCTAssertEqual(try engine.transliterate(tok), tok)
+        }
+        XCTAssertEqual(try engine.transliterate("doesn\u{2019}t ghar ma it\u{2019}s"), "doesn\u{2019}t घरमा it\u{2019}s")
+        XCTAssertEqual(try engine.transliterate("'ghar'"), "'घर'")
+        XCTAssertEqual(try engine.transliterate("\u{2018}ghar\u{2019}"), "\u{2018}घर\u{2019}")
+    }
+
+    func testNormRomanAndRkeyCollapseThreePlusLetterRuns() {
+        let normCases: [(String, String)] = [
+            ("merooo", "mero"),
+            ("thyooo", "thyo"),
+            ("parneeeee", "parne"),
+            ("ayoooo", "ayo"),
+            ("lathiii", "lathi"),
+            ("haruuu", "haru"),
+            ("dhanyabaadddd", "dhanyabaad"),
+            ("paraaaaa", "para"),
+            ("hellooo", "hello"),
+            ("phool", "phool"),
+            ("geet", "geet"),
+            ("shree", "shree"),
+            ("paraa", "paraa"),
+            ("1000", "1000"),
+            ("...", "..."),
+        ]
+        for (inp, want) in normCases {
+            XCTAssertEqual(normRoman(inp), want, "normRoman(\(inp))")
+        }
+
+        let rkeyCases: [(String, String)] = [
+            ("merooo", TlmKeys.dkey("मेरो")),
+            ("thyooo", TlmKeys.dkey("थ्यो")),
+            ("parneeeee", TlmKeys.dkey("पर्ने")),
+            ("ayoooo", TlmKeys.dkey("आयो")),
+            ("lathiii", TlmKeys.dkey("लाठी")),
+            ("haruuu", TlmKeys.dkey("हरू")),
+            ("dhanyabaadddd", TlmKeys.dkey("धन्यवाद")),
+            ("phool", TlmKeys.dkey("फूल")),
+            ("geet", TlmKeys.dkey("गीत")),
+            ("shree", TlmKeys.dkey("श्री")),
+            ("paraa", TlmKeys.dkey("पारा")),
+        ]
+        for (inp, want) in rkeyCases {
+            XCTAssertEqual(TlmKeys.rkey(inp), want, "TlmKeys.rkey(\(inp))")
+        }
+    }
+
+    func testTextDocumentSinkCursorMovementAndComposerCommit() {
+        let proxy = MockTextDocumentProxy()
+        let composer = RomanComposer()
+
+        // Type English + active Nepali composition
+        proxy.insertText("hi ")
+        composer.typeRomanLetter("g", into: proxy)
+        composer.typeRomanLetter("h", into: proxy)
+        composer.typeRomanLetter("a", into: proxy)
+        composer.typeRomanLetter("r", into: proxy)
+        composer.applySuggestion(
+            TlmSuggestion(words: ["घर"], joins: [false]),
+            keepsLatin: false,
+            forBuffer: "ghar",
+            in: proxy
+        )
+        XCTAssertTrue(composer.isComposing)
+        XCTAssertEqual(proxy.text, "hi घर")
+
+        // Moving cursor commits active composition cleanly without trailing space, then adjusts cursor
+        composer.moveCursor(byCharacterOffset: -2, in: proxy)
+        XCTAssertFalse(composer.isComposing)
+        XCTAssertTrue(composer.chips.isEmpty)
+        XCTAssertEqual(proxy.text, "hi घर")
+        XCTAssertEqual(proxy.cursorOffsets, [-2])
+        XCTAssertEqual(proxy.documentContextBeforeInput, "hi ")
+
+        // Move right by 1 character across Devanagari
+        composer.moveCursor(byCharacterOffset: 1, in: proxy)
+        XCTAssertEqual(proxy.cursorOffsets, [-2, 1])
+        XCTAssertEqual(proxy.documentContextBeforeInput, "hi घ")
+
+        // Zero-offset move commits active composition without issuing a no-op proxy adjustment
+        composer.typeRomanLetter("a", into: proxy)
+        XCTAssertTrue(composer.isComposing)
+        composer.moveCursor(byCharacterOffset: 0, in: proxy)
+        XCTAssertFalse(composer.isComposing)
+        XCTAssertEqual(proxy.cursorOffsets, [-2, 1])
+    }
+
+    func testRomanComposerRepeatedBackspaceThroughCompositionAndPriorText() {
+        let proxy = MockTextDocumentProxy()
+        let composer = RomanComposer()
+
+        // Commit an initial word
+        composer.typeRomanLetter("g", into: proxy)
+        composer.typeRomanLetter("h", into: proxy)
+        composer.typeRomanLetter("a", into: proxy)
+        composer.typeRomanLetter("r", into: proxy)
+        composer.applySuggestion(
+            TlmSuggestion(words: ["घर"], joins: [false]),
+            keepsLatin: false,
+            forBuffer: "ghar",
+            in: proxy
+        )
+        composer.commitPrimary(trailing: " ", in: proxy)
+        XCTAssertEqual(proxy.text, "घर ")
+
+        // Start a second composition
+        composer.typeRomanLetter("n", into: proxy)
+        composer.typeRomanLetter("a", into: proxy)
+        composer.typeRomanLetter("m", into: proxy)
+        composer.applySuggestion(
+            TlmSuggestion(words: ["नम"], joins: [false]),
+            keepsLatin: false,
+            forBuffer: "nam",
+            in: proxy
+        )
+        XCTAssertEqual(proxy.text, "घर नम")
+
+        // Repeated backspace ticks without intermediate suggestions clear composition cleanly
+        XCTAssertTrue(composer.handleBackspace(in: proxy))
+        XCTAssertEqual(proxy.text, "घर na")
+        XCTAssertTrue(composer.handleBackspace(in: proxy))
+        XCTAssertEqual(proxy.text, "घर n")
+        XCTAssertFalse(composer.handleBackspace(in: proxy))
+        XCTAssertFalse(composer.isComposing)
+        XCTAssertEqual(proxy.text, "घर ")
+
+        // Subsequent repeat ticks delete committed characters cleanly
+        XCTAssertFalse(composer.handleBackspace(in: proxy))
+        XCTAssertEqual(proxy.text, "घर")
+        XCTAssertFalse(composer.handleBackspace(in: proxy))
+        XCTAssertEqual(proxy.text, "घ")
+    }
+
+    func testTrackpadCursorStepperQuantizationAndReset() {
+        var stepper = TrackpadCursorStepper(pointsPerCharacter: 10.0)
+
+        // Sub-threshold deltas accumulate until crossing 10pt
+        XCTAssertEqual(stepper.consume(deltaX: 4.0), 0)
+        XCTAssertEqual(stepper.consume(deltaX: 4.0), 0)
+        XCTAssertEqual(stepper.consume(deltaX: 4.0), 1)
+
+        // Residual is 2.0; +8.0 more crosses next threshold
+        XCTAssertEqual(stepper.consume(deltaX: 8.0), 1)
+
+        // Fast drag produces multi-character jump
+        XCTAssertEqual(stepper.consume(deltaX: 25.0), 2)
+
+        // Reverse direction consumes residual (5.0) before stepping left
+        XCTAssertEqual(stepper.consume(deltaX: -15.0), -1)
+        XCTAssertEqual(stepper.consume(deltaX: -12.0), -1)
+
+        // Reset clears residual (-2.0)
+        stepper.reset()
+        XCTAssertEqual(stepper.consume(deltaX: -9.0), 0)
+        XCTAssertEqual(stepper.consume(deltaX: -1.0), -1)
     }
 }

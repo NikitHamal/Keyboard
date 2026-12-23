@@ -187,6 +187,94 @@ class ShrotaAsrPipelineTest {
         }
     }
 
+    @Test
+    fun streamingSession_retainsZeroCopyCachesAcrossChunksResetAndClose() {
+        val assetDir = resolveAsrAssetDir()
+        val modelFile = resolveOptionalModelFile(assetDir) ?: return
+
+        ShrotaAsrEngine.loadFromDirectory(assetDir, modelFile).use { engine ->
+            // 1. Verify reset() before any chunk runs and immediate close() without native errors.
+            engine.openStreamingSession(enableWhisperAgc = false).use { idleSession ->
+                idleSession.reset()
+                idleSession.close()
+                idleSession.close() // idempotent
+            }
+
+            // 2. Verify repeated multi-chunk streaming + reset() produces identical output (no stale cache state).
+            val sampleWav = listOf(
+                File("/tmp/asr_samples/test_slr54_03.wav"),
+                File("/tmp/repos/asr/samples/test_slr54_03.wav"),
+            ).firstOrNull { it.isFile }
+
+            val streamPcm = if (sampleWav != null) {
+                readWav16Mono(sampleWav)
+            } else {
+                FloatArray(5120 * 6) { i -> (0.2 * sin(2.0 * PI * 320.0 * i / 16000.0)).toFloat() }
+            }
+
+            engine.openStreamingSession(enableWhisperAgc = false).use { session ->
+                fun feedFullPass(): StreamChunkResult {
+                    var last = StreamChunkResult("", false, 0.0, 0L)
+                    var off = 0
+                    val step = 1280
+                    while (off < streamPcm.size) {
+                        val len = minOf(step, streamPcm.size - off)
+                        last = session.feedPcm(streamPcm, len, off)
+                        off += len
+                    }
+                    return last
+                }
+
+                val pass1 = feedFullPass()
+                session.reset()
+                val pass2 = feedFullPass()
+                assertEquals("Transcript after reset() must match initial pass", pass1.text, pass2.text)
+                assertEquals("Audio duration after reset() must match initial pass", pass1.totalAudioMs, pass2.totalAudioMs)
+                if (sampleWav != null) {
+                    val finalText = session.finish().text
+                    assertEquals("धर्मशाला पनि बनाउन", finalText)
+                } else {
+                    session.finish()
+                }
+                // Idempotent close after finish().
+                session.close()
+            }
+
+            // 3. Verify steady-state per-chunk heap allocation stays far below the 8.74 MB cache size.
+            val chunk = FloatArray(5120) { i -> (0.15 * sin(2.0 * PI * 300.0 * i / 16000.0)).toFloat() }
+            engine.openStreamingSession(enableWhisperAgc = false).use { session ->
+                // Warm up initial zero-cache handoff and JIT paths.
+                repeat(4) { session.feedPcm(chunk) }
+
+                val allocatedPerChunk = LongArray(12)
+                for (i in allocatedPerChunk.indices) {
+                    val before = currentThreadAllocatedBytesOrNull()
+                    session.feedPcm(chunk)
+                    val after = currentThreadAllocatedBytesOrNull()
+                    if (before != null && after != null) {
+                        allocatedPerChunk[i] = after - before
+                    }
+                }
+                val sorted = allocatedPerChunk.sorted()
+                val medianBytes = sorted[sorted.size / 2]
+                if (medianBytes > 0L) {
+                    assertTrue(
+                        "Expected zero-copy cache handoff (< 256 KB heap/chunk), got $medianBytes bytes/chunk",
+                        medianBytes < 256L * 1024L,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun currentThreadAllocatedBytesOrNull(): Long? = runCatching {
+        val mf = Class.forName("java.lang.management.ManagementFactory")
+        val bean = mf.getMethod("getThreadMXBean").invoke(null)
+        val sunBeanClass = Class.forName("com.sun.management.ThreadMXBean")
+        val method = sunBeanClass.getMethod("getThreadAllocatedBytes", Long::class.javaPrimitiveType)
+        method.invoke(bean, Thread.currentThread().id) as Long
+    }.getOrNull()
+
     private fun resolveAsrAssetDir(): File {
         val candidates = listOf(
             File("src/main/assets/asr"),

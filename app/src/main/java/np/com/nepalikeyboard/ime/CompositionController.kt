@@ -39,7 +39,12 @@ interface ImeHost {
     fun hasRecordAudioPermission(): Boolean = false
 
     /** Launches the transparent runtime permission prompt and reports the result to [onResult]. */
-    fun requestRecordAudioPermission(onResult: (Boolean) -> Unit) = onResult(false)
+    fun requestRecordAudioPermission(
+        onResult: (np.com.nepalikeyboard.asr.VoicePermissionResult) -> Unit,
+    ) = onResult(np.com.nepalikeyboard.asr.VoicePermissionResult(granted = false))
+
+    /** Opens Android App Details settings for this package. */
+    fun openAppSettings() = Unit
 }
 
 /**

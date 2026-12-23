@@ -4,7 +4,7 @@ import java.io.File
 import java.util.zip.CRC32
 
 /**
- * Compiles `app/src/main/assets/tlm/lex_ne.tsv` into the versioned `TLX1` binary index
+ * Compiles `app/src/main/assets/tlm/lex_ne.tsv` into the versioned `TLX2` binary index
  * (`app/src/main/assets/tlm/lex_ne.tlx`) and verifies full round-trip parity before writing.
  */
 fun main(args: Array<String>) {
@@ -207,9 +207,9 @@ fun main(args: Array<String>) {
     val crc = CRC32().apply { update(body) }.value.toInt()
     writeIntLe(crc)
     val encoded = out.toByteArray()
+    val reference = TlmLexicon(text)
 
     // Full round-trip verification against the reference TSV parser before saving.
-    val reference = TlmLexicon(text)
     val decoded = TlmLexicon(encoded, raw.size, sourceCrc)
     check(decoded.freq == reference.freq) { "freq mismatch" }
     check(decoded.full == reference.full) { "full mismatch" }
@@ -219,7 +219,7 @@ fun main(args: Array<String>) {
 
     dstFile.writeBytes(encoded)
     println(
-        "Generated ${dstFile.path}: ${rows.size} words, ${sortedFullKeys.size} full, " +
-            "${nn.size} nn (${sameAsFullKeys.size} shared), ${snapEntries.size} snap, ${encoded.size} bytes",
+        "Generated ${dstFile.path}: ${reference.freq.size} words, ${reference.full.size} full, " +
+            "${reference.nn.size} nn, ${reference.snap.size} snap, ${encoded.size} bytes",
     )
 }
