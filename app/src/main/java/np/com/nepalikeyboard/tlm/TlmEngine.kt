@@ -458,11 +458,12 @@ private val ALT_TE_RE = Regex("^te(?=[sht])")
 private val ALT_IRAKHE_RE = Regex("irakhe")
 private val ALT_EY_RE = Regex("([bcdfghjklmnpqrstvwxz])ey(?=$|[bcdfghjklmnpqrstvwxz])")
 private val ALT_SIX_RE = Regex("6(?=[aeiou])")
-private val NEPALI_6_RE = Regex("^[A-Za-z]*6[aeiouAEIOU][A-Za-z']*$")
-private val WORD_RE = Regex("^(?:6(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_']*$")
+private val NEPALI_6_RE = Regex("^[A-Za-z]*6[aeiouAEIOU][A-Za-z'\u2019]*$")
+private val WORD_RE = Regex("^(?:6(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_'\u2019]*$")
+private val EN_CONTRACTION_RE = Regex("^(?:[a-z]+n't+|[a-z]+'(?:s+|m+|re+|ve+|ll+|d+)|y'a+ll+)$")
 private val NUM_RE = Regex("^\\d+(?:[.,]\\d+)*$")
 private val TOKEN_RE = Regex(
-    """[Hh][Tt][Tt][Pp][Ss]?://\S+|[Ww][Ww][Ww]\.\S+|[\p{L}\p{M}\p{N}_.+-]+@[\p{L}\p{M}\p{N}_-]+\.[\p{L}\p{M}\p{N}_.-]+|[#@][\p{L}\p{M}\p{N}_]+|(?:6(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_]*(?:'+[A-Za-z0-9_]+)*|\d+(?:[.,]\d+)*|\s+|[\s\S]""",
+    """[Hh][Tt][Tt][Pp][Ss]?://\S+|[Ww][Ww][Ww]\.\S+|[\p{L}\p{M}\p{N}_.+-]+@[\p{L}\p{M}\p{N}_-]+\.[\p{L}\p{M}\p{N}_.-]+|[#@][\p{L}\p{M}\p{N}_]+|(?:6(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_]*(?:['\u2019]+[A-Za-z0-9_]+)*|\d+(?:[.,]\d+)*|\s+|[\s\S]""",
 )
 private val LEFT_TOKEN_RE = Regex("\\s+|[।?!,;:]|[^\\s।?!,;:]+")
 
@@ -811,7 +812,8 @@ class HybridEngine(
 
     private fun isWord(t: String): Boolean {
         if (!WORD_RE.matches(t)) return false
-        if (t.any { it.isDigit() } && (!NEPALI_6_RE.matches(t) || t.equals("6am", ignoreCase = true))) return false
+        val norm = t.replace('\u2019', '\'')
+        if (norm.any { it.isDigit() } && (!NEPALI_6_RE.matches(norm) || norm.equals("6am", ignoreCase = true))) return false
         if (keepsLatin(t)) return false
         return true
     }
@@ -1200,8 +1202,11 @@ class HybridEngine(
         return Suggestion(words, joins, pending)
     }
 
-    /** English/technical tokens (email, app, NEB ...) stay Latin: the literal chip leads for these. */
-    fun keepsLatin(t: String) = t.lowercase().trimEnd('\'') in activeKeep || (t.length >= 2 && t == t.uppercase())
+    /** English/technical tokens (email, app, NEB ...) and English contractions/possessives stay Latin: the literal chip leads for these. */
+    fun keepsLatin(t: String): Boolean {
+        val k = t.replace('\u2019', '\'').lowercase().trimEnd('\'')
+        return k in activeKeep || ('\'' in k && EN_CONTRACTION_RE.matches(k)) || (t.length >= 2 && t == t.uppercase())
+    }
 
     fun transliterate(text: String, byakaran: Boolean = true): String = analyze(text, byakaran).joinToString("") { it.out }
 }
