@@ -49,47 +49,67 @@ jobs:
       - name: Validate the transliteration tables and the lexicon asset
         run: python3 tools/verify_transliteration.py --coverage
 
-      - name: Assemble the universal release APK
+      - name: Assemble ABI-split release APKs (arm64-v8a, armeabi-v7a)
         run: ./gradlew assembleRelease --no-daemon --stacktrace
         env:
           GRADLE_OPTS: >-
             -Xmx3g -Dorg.gradle.jvmargs=-Xmx3g -Dfile.encoding=UTF-8
             -Dorg.gradle.parallel=true -Dorg.gradle.caching=true
 
-      - name: Rename the artifact to nepali-keyboard-<short-sha>.apk
+      - name: Collect and size-check release APKs
         id: apk
         run: |
           set -euo pipefail
           SHORT_SHA="${GITHUB_SHA::7}"
-          mapfile -t APKS < <(ls app/build/outputs/apk/release/*.apk 2>/dev/null || true)
-          if [ "${#APKS[@]}" -ne 1 ]; then
-            echo "Expected exactly one universal release APK, found ${#APKS[@]}" >&2
-            exit 1
-          fi
-          NAME="nepali-keyboard-${SHORT_SHA}.apk"
+          MAX_BYTES=20971520
           mkdir -p dist
-          cp "${APKS[0]}" "dist/${NAME}"
-          echo "name=${NAME}" >> "$GITHUB_OUTPUT"
-          echo "path=dist/${NAME}" >> "$GITHUB_OUTPUT"
-          ls -l dist
 
-      - name: Verify the APK signature
+          for ABI in arm64-v8a armeabi-v7a; do
+            SRC="app/build/outputs/apk/release/app-${ABI}-release.apk"
+            if [ ! -f "${SRC}" ]; then
+              echo "Missing expected release APK for ${ABI}: ${SRC}" >&2
+              ls -la app/build/outputs/apk/release/ >&2 || true
+              exit 1
+            fi
+            SIZE="$(stat -c%s "${SRC}")"
+            if [ "${SIZE}" -ge "${MAX_BYTES}" ]; then
+              echo "APK for ${ABI} exceeds 20 MiB limit: ${SIZE} bytes >= ${MAX_BYTES}" >&2
+              exit 1
+            fi
+            NAME="nepali-keyboard-${SHORT_SHA}-${ABI}.apk"
+            cp "${SRC}" "dist/${NAME}"
+            echo "name_${ABI//-/_}=${NAME}" >> "$GITHUB_OUTPUT"
+            echo "path_${ABI//-/_}=dist/${NAME}" >> "$GITHUB_OUTPUT"
+          done
+          ls -lh dist
+
+      - name: Verify APK signatures
         run: |
           set -euo pipefail
           APKSIGNER="$(ls "${ANDROID_HOME}"/build-tools/*/apksigner | sort -V | tail -n 1)"
-          "${APKSIGNER}" verify --verbose "${APK_PATH}"
-          "${APKSIGNER}" verify --print-certs "${APK_PATH}"
-        env:
-          APK_PATH: ${{ steps.apk.outputs.path }}
+          for APK in dist/*.apk; do
+            echo "Verifying ${APK}..."
+            "${APKSIGNER}" verify --verbose "${APK}"
+            "${APKSIGNER}" verify --print-certs "${APK}"
+          done
 
-      - name: Print the SHA-256 of the artifact
-        run: sha256sum "${{ steps.apk.outputs.path }}"
+      - name: Print SHA-256 checksums of the artifacts
+        run: sha256sum dist/*.apk
 
-      - name: Upload the APK
+      - name: Upload arm64-v8a APK (64-bit)
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.apk.outputs.name }}
-          path: ${{ steps.apk.outputs.path }}
+          name: ${{ steps.apk.outputs.name_arm64_v8a }}
+          path: ${{ steps.apk.outputs.path_arm64_v8a }}
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+
+      - name: Upload armeabi-v7a APK (32-bit)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.apk.outputs.name_armeabi_v7a }}
+          path: ${{ steps.apk.outputs.path_armeabi_v7a }}
           if-no-files-found: error
           retention-days: 30
           compression-level: 0

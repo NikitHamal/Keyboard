@@ -21,9 +21,16 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         resourceConfigurations += listOf("en", "ne")
+    }
 
-        ndk {
-            abiFilters += listOf("arm64-v8a")
+    // Build per-ABI release APKs so both 32-bit (armeabi-v7a, e.g. Android Go devices)
+    // and 64-bit (arm64-v8a) phones are supported while keeping every APK under 20 MB.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("armeabi-v7a", "arm64-v8a")
+            isUniversalApk = false
         }
     }
 
@@ -122,6 +129,22 @@ android {
 
     testOptions {
         unitTests.isReturnDefaultValues = true
+    }
+}
+
+val abiVersionCodes = mapOf("armeabi-v7a" to 1, "arm64-v8a" to 2)
+androidComponents {
+    onVariants { variant ->
+        variant.outputs.forEach { output ->
+            val abiFilter = output.filters.find {
+                it.filterType == com.android.build.api.variant.FilterConfiguration.FilterType.ABI
+            }
+            val abiCode = abiFilter?.identifier?.let { abiVersionCodes[it] }
+            if (abiCode != null) {
+                val baseCode = android.defaultConfig.versionCode ?: 1
+                output.versionCode.set(baseCode * 10 + abiCode)
+            }
+        }
     }
 }
 
