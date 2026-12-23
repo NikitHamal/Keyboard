@@ -58,21 +58,25 @@ fun main(args: Array<String>) {
         out.write(b)
     }
 
-    // Header: magic "TLX1" + sourceSize + sourceCrc32
+    // Header: magic "TLX2" + sourceSize + sourceCrc32
     out.write('T'.code)
     out.write('L'.code)
     out.write('X'.code)
-    out.write('1'.code)
+    out.write('2'.code)
     writeIntLe(raw.size)
     writeIntLe(sourceCrc)
 
     // Word table (sorted by -freq, word)
+    val wordOffsets = IntArray(rows.size)
+    val wordFreqs = IntArray(rows.size)
     writeVarInt(rows.size)
     if (rows.isNotEmpty()) {
         var prevFreq = rows[0].second
         writeVarInt(prevFreq)
         for (i in rows.indices) {
             val (w, f) = rows[i]
+            wordOffsets[i] = out.size()
+            wordFreqs[i] = f
             writeUtf8(w)
             if (i > 0) {
                 writeVarInt(prevFreq - f)
@@ -87,9 +91,11 @@ fun main(args: Array<String>) {
     for (k in sortedFullKeys) {
         if ('n' !in k && nn[k] == full[k]) sameAsFullKeys.add(k)
     }
+    val fullOffsets = IntArray(sortedFullKeys.size)
     writeVarInt(sortedFullKeys.size)
     writeVarInt(nn.size)
-    for (k in sortedFullKeys) {
+    for ((idx, k) in sortedFullKeys.withIndex()) {
+        fullOffsets[idx] = out.size()
         writeUtf8(k)
         val ids = full.getValue(k)
         val same = k in sameAsFullKeys
@@ -103,8 +109,10 @@ fun main(args: Array<String>) {
 
     // Remaining nn entries not identical to full[k]
     val extraNnKeys = nn.keys.filter { it !in sameAsFullKeys }.sorted()
+    val extraNnOffsets = IntArray(extraNnKeys.size)
     writeVarInt(extraNnKeys.size)
-    for (k in extraNnKeys) {
+    for ((idx, k) in extraNnKeys.withIndex()) {
+        extraNnOffsets[idx] = out.size()
         writeUtf8(k)
         val ids = nn.getValue(k)
         writeVarInt(ids.size)
@@ -117,17 +125,82 @@ fun main(args: Array<String>) {
 
     // snap entries ordered by ascending wordId
     val snapEntries = snap.entries.sortedBy { it.value }
+    val snapKeyRecords = ArrayList<Triple<ByteArray, Int, Int>>(snapEntries.size)
     writeVarInt(snapEntries.size)
     var prevWid = -1
     for ((k, wid) in snapEntries) {
         writeVarInt(wid - prevWid - 1)
         prevWid = wid
-        if (k == rows[wid].first) {
+        val keyOffset = if (k == rows[wid].first) {
             writeVarInt(0)
+            wordOffsets[wid]
         } else {
+            val pos = out.size()
             writeUtf8(k)
+            pos
         }
+        snapKeyRecords.add(Triple(k.toByteArray(Charsets.UTF_8), wid, keyOffset))
     }
+
+    val payloadEnd = out.size()
+
+    // Fixed-stride sorted offset tables for zero-copy mmap binary search.
+    val wordOffsetsPos = out.size()
+    for (i in rows.indices) {
+        writeIntLe(wordOffsets[i])
+        writeIntLe(wordFreqs[i])
+    }
+
+    fun compareUtf8(a: ByteArray, b: ByteArray): Int {
+        val minLen = minOf(a.size, b.size)
+        for (i in 0 until minLen) {
+            val diff = (a[i].toInt() and 0xFF) - (b[i].toInt() and 0xFF)
+            if (diff != 0) return diff
+        }
+        return a.size - b.size
+    }
+
+    val wordUtf8 = Array(rows.size) { rows[it].first.toByteArray(Charsets.UTF_8) }
+    val wordsByText = Array(rows.size) { it }.also { arr ->
+        arr.sortWith { a, b -> compareUtf8(wordUtf8[a], wordUtf8[b]) }
+    }
+    val wordsByTextPos = out.size()
+    for (wid in wordsByText) {
+        writeIntLe(wid)
+    }
+
+    val fullOffsetsPos = out.size()
+    for (offset in fullOffsets) {
+        writeIntLe(offset)
+    }
+
+    val extraNnOffsetsPos = out.size()
+    for (offset in extraNnOffsets) {
+        writeIntLe(offset)
+    }
+
+    snapKeyRecords.sortWith { a, b -> compareUtf8(a.first, b.first) }
+    val snapByKeyPos = out.size()
+    for ((_, wid, keyOffset) in snapKeyRecords) {
+        writeIntLe(wid)
+        writeIntLe(keyOffset)
+    }
+
+    // 44-byte IDX2 directory immediately preceding the 4-byte CRC32 footer.
+    writeIntLe(payloadEnd)
+    writeIntLe(rows.size)
+    writeIntLe(sortedFullKeys.size)
+    writeIntLe(extraNnKeys.size)
+    writeIntLe(snapEntries.size)
+    writeIntLe(wordOffsetsPos)
+    writeIntLe(wordsByTextPos)
+    writeIntLe(fullOffsetsPos)
+    writeIntLe(extraNnOffsetsPos)
+    writeIntLe(snapByKeyPos)
+    out.write('I'.code)
+    out.write('D'.code)
+    out.write('X'.code)
+    out.write('2'.code)
 
     // Footer CRC32
     val body = out.toByteArray()

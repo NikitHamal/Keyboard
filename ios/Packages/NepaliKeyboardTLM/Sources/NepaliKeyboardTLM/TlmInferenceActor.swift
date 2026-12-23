@@ -25,6 +25,13 @@ public final class TlmGenerationCounter: @unchecked Sendable {
     }
 }
 
+/// Explicit lifecycle state for background model asset loading in the iOS keyboard extension.
+public enum EngineLoadState: Equatable, Sendable {
+    case loading
+    case ready
+    case failed(String)
+}
+
 /// Dedicated Swift concurrency `actor` owning `HybridEngine` off the main thread.
 /// Supports immediate cooperative cancellation when newer keystrokes arrive.
 public actor TlmInferenceActor {
@@ -54,6 +61,10 @@ public actor TlmInferenceActor {
 
     public var isLoaded: Bool {
         engine != nil
+    }
+
+    public var lastLoadError: Error? {
+        loadError
     }
 
     /// Reserves a new generation token synchronously on any thread; immediately marks older in-flight work stale.

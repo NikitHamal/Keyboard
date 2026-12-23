@@ -230,17 +230,20 @@ class TlmLexicon {
     }
 
     /**
-     * Loads a pre-compiled `TLX1` binary lexicon index directly into pre-sized collections
+     * Loads a pre-compiled `TLX1` or `TLX2` binary lexicon index directly into pre-sized collections
      * without TSV splitting, sorting, or phonetic key computation.
      */
     constructor(bytes: ByteArray, expectedSourceSize: Int = -1, expectedSourceCrc32: Int = 0) {
         require(bytes.size >= 16) { "Truncated binary lexicon (${bytes.size} bytes)" }
-        require(
-            bytes[0] == 'T'.code.toByte() &&
-                bytes[1] == 'L'.code.toByte() &&
-                bytes[2] == 'X'.code.toByte() &&
-                bytes[3] == '1'.code.toByte(),
-        ) { "Unsupported binary lexicon header" }
+        val isTlx1 = bytes[0] == 'T'.code.toByte() &&
+            bytes[1] == 'L'.code.toByte() &&
+            bytes[2] == 'X'.code.toByte() &&
+            bytes[3] == '1'.code.toByte()
+        val isTlx2 = bytes[0] == 'T'.code.toByte() &&
+            bytes[1] == 'L'.code.toByte() &&
+            bytes[2] == 'X'.code.toByte() &&
+            bytes[3] == '2'.code.toByte()
+        require(isTlx1 || isTlx2) { "Unsupported binary lexicon header" }
 
         val limit = bytes.size - 4
         val storedCrc = readIntLe(bytes, limit)
@@ -255,7 +258,23 @@ class TlmLexicon {
             }
         }
 
-        val cursor = TlxCursor(bytes, limit)
+        val payloadLimit = if (isTlx2) {
+            require(limit >= 12 + 44) { "Truncated TLX2 index directory" }
+            val dirPos = limit - 44
+            require(
+                bytes[limit - 4] == 'I'.code.toByte() &&
+                    bytes[limit - 3] == 'D'.code.toByte() &&
+                    bytes[limit - 2] == 'X'.code.toByte() &&
+                    bytes[limit - 1] == '2'.code.toByte(),
+            ) { "Invalid TLX2 index directory magic" }
+            val payloadEnd = readIntLe(bytes, dirPos)
+            require(payloadEnd in 12..dirPos) { "Invalid TLX2 payload end: $payloadEnd" }
+            payloadEnd
+        } else {
+            limit
+        }
+
+        val cursor = TlxCursor(bytes, payloadLimit)
 
         val wordCount = cursor.varInt()
         require(wordCount in 0..MAX_ENTRIES) { "Invalid word count: $wordCount" }
@@ -328,7 +347,7 @@ class TlmLexicon {
             snapMap[key] = word
         }
 
-        require(cursor.pos == limit) { "Unexpected trailing bytes in binary lexicon (${cursor.pos} != $limit)" }
+        require(cursor.pos == payloadLimit) { "Unexpected trailing bytes in binary lexicon (${cursor.pos} != $payloadLimit)" }
         freq = freqMap
         full = fullMap
         nn = nnMap

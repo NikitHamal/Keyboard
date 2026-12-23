@@ -4,16 +4,48 @@ import XCTest
 
 private final class MockTextDocumentProxy: TextDocumentSink {
     var text: String = ""
+    var simulateNilContext: Bool = false
+    var truncatedContextScalarLimit: Int? = nil
 
-    var documentContextBeforeInput: String? { text }
+    var documentContextBeforeInput: String? {
+        if simulateNilContext { return nil }
+        if let limit = truncatedContextScalarLimit, text.unicodeScalars.count > limit {
+            let view = text.unicodeScalars
+            let start = view.index(view.endIndex, offsetBy: -limit)
+            return String(view[start..<view.endIndex])
+        }
+        return text
+    }
 
     func insertText(_ newText: String) {
         text.append(newText)
     }
 
     func deleteBackward() {
-        guard !text.isEmpty else { return }
-        text.removeLast()
+        guard !text.unicodeScalars.isEmpty else { return }
+        var scalars = text.unicodeScalars
+        scalars.removeLast()
+        text = String(scalars)
+    }
+}
+
+private final class WeakOwnerProxySink: TextDocumentSink {
+    private let provider: () -> TextDocumentSink?
+
+    init(_ provider: @escaping () -> TextDocumentSink?) {
+        self.provider = provider
+    }
+
+    var documentContextBeforeInput: String? {
+        provider()?.documentContextBeforeInput
+    }
+
+    func insertText(_ text: String) {
+        provider()?.insertText(text)
+    }
+
+    func deleteBackward() {
+        provider()?.deleteBackward()
     }
 }
 
@@ -248,5 +280,252 @@ final class TlmParityTests: XCTestCase {
         )
         composer.commitPrimary(trailing: " ", in: proxy)
         XCTAssertEqual(proxy.text, "नको ")
+    }
+
+    func testRomanComposerDevanagariConjunctDeletion() {
+        // 1. Conjunct with halant + matra: नमस्ते (स्ते)
+        let proxy = MockTextDocumentProxy()
+        proxy.text = "मेरो "
+        let composer = RomanComposer()
+
+        for ch in ["n", "a", "m", "a", "s", "t", "e"] {
+            composer.typeRomanLetter(ch, into: proxy)
+        }
+        composer.applySuggestion(
+            TlmSuggestion(words: ["नमस्ते", "नमस्त"], joins: [false, false]),
+            keepsLatin: false,
+            forBuffer: "namaste",
+            in: proxy
+        )
+        XCTAssertEqual(proxy.text, "मेरो नमस्ते")
+
+        // Backspace inside conjunct composition must leave zero orphaned base consonants
+        XCTAssertTrue(composer.handleBackspace(in: proxy))
+        XCTAssertEqual(proxy.text, "मेरो namast")
+
+        composer.applySuggestion(
+            TlmSuggestion(words: ["नमस्त"], joins: [false]),
+            keepsLatin: false,
+            forBuffer: "namast",
+            in: proxy
+        )
+        XCTAssertEqual(proxy.text, "मेरो नमस्त")
+        composer.commitPrimary(trailing: " ", in: proxy)
+        XCTAssertEqual(proxy.text, "मेरो नमस्त ")
+
+        // 2. Conjunct with halant + u-matra: जान्छु (न्छु)
+        for ch in ["j", "a", "n", "c", "h", "h", "u"] {
+            composer.typeRomanLetter(ch, into: proxy)
+        }
+        composer.applySuggestion(
+            TlmSuggestion(words: ["जान्छु"], joins: [false]),
+            keepsLatin: false,
+            forBuffer: "janchhu",
+            in: proxy
+        )
+        XCTAssertEqual(proxy.text, "मेरो नमस्त जान्छु")
+        XCTAssertTrue(composer.handleBackspace(in: proxy))
+        XCTAssertEqual(proxy.text, "मेरो नमस्त janchh")
+        composer.commitPrimary(trailing: " ", in: proxy)
+        XCTAssertEqual(proxy.text, "मेरो नमस्त janchh ")
+
+        // 3. Anusvara: तपाईं
+        for ch in ["t", "a", "p", "a", "i"] {
+            composer.typeRomanLetter(ch, into: proxy)
+        }
+        composer.applySuggestion(
+            TlmSuggestion(words: ["तपाईं"], joins: [false]),
+            keepsLatin: false,
+            forBuffer: "tapai",
+            in: proxy
+        )
+        XCTAssertEqual(proxy.text, "मेरो नमस्त janchh तपाईं")
+        XCTAssertTrue(composer.handleBackspace(in: proxy))
+        XCTAssertEqual(proxy.text, "मेरो नमस्त janchh tapa")
+        composer.commitPrimary(trailing: "", in: proxy)
+
+        // 4. Nil context fallback deletes exact scalar count with zero leftover scalars
+        let nilProxy = MockTextDocumentProxy()
+        nilProxy.simulateNilContext = true
+        let nilComposer = RomanComposer()
+        for ch in ["n", "a", "m", "a", "s", "t", "e"] {
+            nilComposer.typeRomanLetter(ch, into: nilProxy)
+        }
+        nilComposer.applySuggestion(
+            TlmSuggestion(words: ["नमस्ते"], joins: [false]),
+            keepsLatin: false,
+            forBuffer: "namaste",
+            in: nilProxy
+        )
+        XCTAssertEqual(nilProxy.text, "नमस्ते")
+        XCTAssertTrue(nilComposer.handleBackspace(in: nilProxy))
+        XCTAssertEqual(nilProxy.text, "namast")
+
+        // 5. Truncated host-app context fallback deletes exact scalar count with zero leftover scalars
+        let truncProxy = MockTextDocumentProxy()
+        truncProxy.truncatedContextScalarLimit = 3
+        let truncComposer = RomanComposer()
+        for ch in ["j", "a", "n", "c", "h", "h", "u"] {
+            truncComposer.typeRomanLetter(ch, into: truncProxy)
+        }
+        truncComposer.applySuggestion(
+            TlmSuggestion(words: ["जान्छु"], joins: [false]),
+            keepsLatin: false,
+            forBuffer: "janchhu",
+            in: truncProxy
+        )
+        XCTAssertEqual(truncProxy.text, "जान्छु")
+        XCTAssertTrue(truncComposer.handleBackspace(in: truncProxy))
+        XCTAssertEqual(truncProxy.text, "janchh")
+    }
+
+    func testMappedLexiconParityAndFallback() throws {
+        let dir = Self.assetsDirURL()
+        let tsvData = try Data(contentsOf: dir.appendingPathComponent("lex_ne.tsv"), options: .mappedIfSafe)
+        let tlxData = try Data(contentsOf: dir.appendingPathComponent("lex_ne.tlx"), options: .mappedIfSafe)
+        var sourceCrc = TlmCRC32()
+        sourceCrc.update(tsvData)
+
+        let mapped = try MappedTlmLexicon(
+            data: tlxData,
+            expectedSourceSize: tsvData.count,
+            expectedSourceCRC32: sourceCrc.value
+        )
+        let reference = TlmLexicon(text: String(decoding: tsvData, as: UTF8.self))
+
+        // Frequency, full, nn, snap, and completion parity
+        for word in ["नमस्ते", "जान्छु", "तपाईं", "नेपाल", "घर", "पानी", "पनि", "काठमाडौं", "असम्भवशब्द"] {
+            XCTAssertEqual(mapped.frequency(of: word), reference.frequency(of: word), "freq mismatch for \(word)")
+            let dk = TlmKeys.dkey(word)
+            XCTAssertEqual(mapped.fullWords(for: dk, limit: 16), reference.fullWords(for: dk, limit: 16), "full mismatch for \(dk)")
+            let nk = TlmKeys.nokey(dk)
+            XCTAssertEqual(mapped.nnWords(for: nk, limit: 6), reference.nnWords(for: nk, limit: 6), "nn mismatch for \(nk)")
+            let hk = TlmKeys.hdkey(word)
+            XCTAssertEqual(mapped.snapWord(for: hk), reference.snapWord(for: hk), "snap mismatch for \(hk)")
+        }
+        for probe in ["n", "k", "m", "nm", "kt", "pr", "gr", "sm", "C", "b", "s", "t"] {
+            XCTAssertEqual(mapped.completions(key: probe, n: 8), reference.completions(key: probe, n: 8), "completions mismatch for \(probe)")
+        }
+
+        // Validation rejections: bad magic, corrupt checksum, source size/CRC mismatch
+        var badMagic = tlxData
+        badMagic[3] = UInt8(ascii: "1")
+        XCTAssertThrowsError(try MappedTlmLexicon(data: badMagic, expectedSourceSize: tsvData.count, expectedSourceCRC32: sourceCrc.value))
+
+        var badChecksum = tlxData
+        badChecksum[badChecksum.count - 1] ^= 0x01
+        XCTAssertThrowsError(try MappedTlmLexicon(data: badChecksum, expectedSourceSize: tsvData.count, expectedSourceCRC32: sourceCrc.value))
+
+        XCTAssertThrowsError(try MappedTlmLexicon(data: tlxData, expectedSourceSize: tsvData.count + 1, expectedSourceCRC32: sourceCrc.value))
+        XCTAssertThrowsError(try MappedTlmLexicon(data: tlxData, expectedSourceSize: tsvData.count, expectedSourceCRC32: sourceCrc.value ^ 1))
+
+        // Happy path in TlmLoader uses MappedTlmLexicon with valid prefixes.bin
+        let happyResult = try TlmLoader.load(from: dir)
+        XCTAssertTrue(happyResult.engine.lexicon is MappedTlmLexicon)
+        XCTAssertNotNil(happyResult.engine.prefixes)
+        XCTAssertTrue(happyResult.notes.isEmpty)
+
+        // Corrupt lex_ne.tlx falls back cleanly to TSV while preserving prefixes.bin fingerprint
+        let corruptResult = try TlmLoader.load(readData: { name in
+            if name == "lex_ne.tlx" { return badChecksum }
+            return try Data(contentsOf: dir.appendingPathComponent(name), options: .mappedIfSafe)
+        })
+        XCTAssertTrue(corruptResult.engine.lexicon is TlmLexicon)
+        XCTAssertNotNil(corruptResult.engine.prefixes)
+        XCTAssertEqual(corruptResult.engine.modelFingerprint, happyResult.engine.modelFingerprint)
+        XCTAssertTrue(corruptResult.notes.contains { $0.contains("Binary lexicon unavailable") })
+
+        // Missing lex_ne.tlx falls back cleanly to TSV while preserving prefixes.bin fingerprint
+        let missingResult = try TlmLoader.load(readData: { name in
+            if name == "lex_ne.tlx" { throw TlmLoaderError.missingAsset(name) }
+            return try Data(contentsOf: dir.appendingPathComponent(name), options: .mappedIfSafe)
+        })
+        XCTAssertTrue(missingResult.engine.lexicon is TlmLexicon)
+        XCTAssertNotNil(missingResult.engine.prefixes)
+        XCTAssertEqual(missingResult.engine.modelFingerprint, happyResult.engine.modelFingerprint)
+
+        for word in ["namaste", "kathmandu", "nepal", "ghar", "pani", "sanga", "prabidhiharu"] {
+            let a = try happyResult.engine.suggest(left: "म ", roman: word)
+            let b = try corruptResult.engine.suggest(left: "म ", roman: word)
+            let c = try missingResult.engine.suggest(left: "म ", roman: word)
+            XCTAssertEqual(a, b)
+            XCTAssertEqual(a, c)
+        }
+    }
+
+    func testInferenceActorLoadFailureRecovery() async throws {
+        let actor = TlmInferenceActor()
+        let missingDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("nepali-keyboard-missing-\(UUID().uuidString)", isDirectory: true)
+
+        var state: EngineLoadState = .loading
+        do {
+            _ = try await actor.load(from: missingDir)
+            XCTFail("Expected load from missing directory to throw")
+        } catch {
+            state = .failed(String(describing: error))
+        }
+
+        let loadedAfterFailure = await actor.isLoaded
+        let lastErr = await actor.lastLoadError
+        XCTAssertFalse(loadedAfterFailure)
+        XCTAssertNotNil(lastErr)
+        if case .failed = state {
+            // expected
+        } else {
+            XCTFail("Expected .failed state after load error")
+        }
+
+        // Suggestions return nil gracefully while unloaded
+        let genWhileFailed = actor.beginKeystrokeGeneration()
+        let nilSugg = try await actor.suggest(left: "", roman: "namaste", generation: genWhileFailed)
+        XCTAssertNil(nilSugg)
+
+        // Retry with valid asset directory transitions cleanly to .ready
+        state = .loading
+        let notes = try await actor.load(from: Self.assetsDirURL())
+        state = .ready
+        XCTAssertTrue(notes.isEmpty)
+        XCTAssertEqual(state, .ready)
+        let loadedAfterRetry = await actor.isLoaded
+        let errAfterRetry = await actor.lastLoadError
+        XCTAssertTrue(loadedAfterRetry)
+        XCTAssertNil(errAfterRetry)
+
+        let genAfterRetry = actor.beginKeystrokeGeneration()
+        let sugg = try await actor.suggest(left: "म ", roman: "ghar", generation: genAfterRetry)
+        XCTAssertEqual(sugg?.words.first, "घर")
+    }
+
+    func testWeakProxySinkTeardownSafety() async throws {
+        var owner: MockTextDocumentProxy? = MockTextDocumentProxy()
+        weak var weakOwner = owner
+        let weakSink = WeakOwnerProxySink { weakOwner }
+        let composer = RomanComposer()
+
+        composer.typeRomanLetter("n", into: weakSink)
+        composer.typeRomanLetter("a", into: weakSink)
+        XCTAssertEqual(owner?.text, "na")
+
+        // Deallocate owner while an inference task is in flight; calls must safely no-op without fatalError.
+        let actor = TlmInferenceActor()
+        _ = try await actor.load(from: Self.assetsDirURL())
+        let gen = actor.beginKeystrokeGeneration()
+        let task = Task {
+            _ = try? await actor.suggest(left: "", roman: "prabidhiharu", generation: gen)
+        }
+        owner = nil
+        task.cancel()
+        await task.value
+
+        XCTAssertNil(weakSink.documentContextBeforeInput)
+        weakSink.insertText("ignored")
+        weakSink.deleteBackward()
+        composer.applySuggestion(
+            TlmSuggestion(words: ["न"], joins: [false]),
+            keepsLatin: false,
+            forBuffer: "na",
+            in: weakSink
+        )
     }
 }

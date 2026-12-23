@@ -14,8 +14,8 @@ public enum TlmLoaderError: Error, CustomStringConvertible {
     }
 }
 
-/// Loads `HybridEngine` from packed assets (`s2s.tlmw`, `ctx.tlmw`, `prefixes.bin`, `lex_ne.tsv`, `direct_ne.tsv`, `config.json`, `vocab.json`, `ctx_vocab.txt`).
-/// Binary weight and prefix files are memory-mapped with `.mappedIfSafe` to stay well within iOS keyboard extension RAM limits.
+/// Loads `HybridEngine` from packed assets (`s2s.tlmw`, `ctx.tlmw`, `prefixes.bin`, `lex_ne.tlx`, `lex_ne.tsv`, `direct_ne.tsv`, `config.json`, `vocab.json`, `ctx_vocab.txt`).
+/// Binary weight, lexicon, and prefix files are memory-mapped with `.mappedIfSafe` to stay well within iOS keyboard extension RAM limits.
 public enum TlmLoader {
     public struct LoadResult {
         public let engine: HybridEngine
@@ -81,8 +81,21 @@ public enum TlmLoader {
         )
 
         let lexData = try modelFile("lex_ne.tsv")
-        let lexText = String(decoding: lexData, as: UTF8.self)
-        let lex = TlmLexicon(text: lexText)
+        var sourceCrc = TlmCRC32()
+        sourceCrc.update(lexData)
+        let lex: TlmLexiconProtocol
+        do {
+            let tlxData = try readData("lex_ne.tlx")
+            lex = try MappedTlmLexicon(
+                data: tlxData,
+                expectedSourceSize: lexData.count,
+                expectedSourceCRC32: sourceCrc.value
+            )
+        } catch {
+            notes.append("Binary lexicon unavailable, using TSV fallback: \(error)")
+            let lexText = String(decoding: lexData, as: UTF8.self)
+            lex = TlmLexicon(text: lexText)
+        }
 
         let directData = try modelFile("direct_ne.tsv")
         let directText = String(decoding: directData, as: UTF8.self)
