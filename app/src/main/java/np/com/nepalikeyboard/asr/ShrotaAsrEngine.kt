@@ -8,6 +8,8 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
 import java.util.concurrent.locks.ReentrantReadWriteLock
@@ -126,7 +128,15 @@ class ShrotaAsrEngine private constructor(
         private var pcmPendingLen = 0
         private val chunkScratch = FloatArray(chunkSamples)
 
+        // Reusable direct native-order feature buffer and input map for session.run.
+        private var featsDirectBuf: FloatBuffer = allocateDirectFloatBuffer(meta.chunkFrames * 4 * meta.nMels)
+        private val inputsMap = HashMap<String, OnnxTensor>(8)
+
         // Native ONNX Runtime state caches carried across chunks.
+        // Before the first chunk runs, the six cache tensors are owned directly by this session
+        // (retainedResult == null). After each successful chunk, retainedResult owns the six
+        // output cache tensors and is released only once the next chunk's outputs are bound.
+        private var retainedResult: OrtSession.Result? = null
         private var offsetTensor: OnnxTensor? = null
         private var cacheK: OnnxTensor? = null
         private var cacheV: OnnxTensor? = null
@@ -143,32 +153,41 @@ class ShrotaAsrEngine private constructor(
         private fun initZeroCaches() {
             closeCaches()
             val dHead = meta.dHead
-            offsetTensor = OnnxTensor.createTensor(env, LongBuffer.wrap(longArrayOf(0L)), longArrayOf(1L))
-            cacheK = OnnxTensor.createTensor(
-                env,
-                FloatBuffer.allocate(meta.nLayers * 1 * meta.nHeads * meta.maxCacheLen * dHead),
-                longArrayOf(meta.nLayers.toLong(), 1L, meta.nHeads.toLong(), meta.maxCacheLen.toLong(), dHead.toLong()),
-            )
-            cacheV = OnnxTensor.createTensor(
-                env,
-                FloatBuffer.allocate(meta.nLayers * 1 * meta.nHeads * meta.maxCacheLen * dHead),
-                longArrayOf(meta.nLayers.toLong(), 1L, meta.nHeads.toLong(), meta.maxCacheLen.toLong(), dHead.toLong()),
-            )
-            cacheConv = OnnxTensor.createTensor(
-                env,
-                FloatBuffer.allocate(meta.nLayers * 1 * meta.dModel * meta.convCacheLen),
-                longArrayOf(meta.nLayers.toLong(), 1L, meta.dModel.toLong(), meta.convCacheLen.toLong()),
-            )
-            cacheSub1 = OnnxTensor.createTensor(
-                env,
-                FloatBuffer.allocate(1 * meta.nMels * 1),
-                longArrayOf(1L, meta.nMels.toLong(), 1L),
-            )
-            cacheSub2 = OnnxTensor.createTensor(
-                env,
-                FloatBuffer.allocate(1 * meta.dModel * 1),
-                longArrayOf(1L, meta.dModel.toLong(), 1L),
-            )
+            try {
+                offsetTensor = OnnxTensor.createTensor(
+                    env,
+                    allocateDirectLongBuffer(1),
+                    longArrayOf(1L),
+                )
+                cacheK = OnnxTensor.createTensor(
+                    env,
+                    allocateDirectFloatBuffer(meta.nLayers * 1 * meta.nHeads * meta.maxCacheLen * dHead),
+                    longArrayOf(meta.nLayers.toLong(), 1L, meta.nHeads.toLong(), meta.maxCacheLen.toLong(), dHead.toLong()),
+                )
+                cacheV = OnnxTensor.createTensor(
+                    env,
+                    allocateDirectFloatBuffer(meta.nLayers * 1 * meta.nHeads * meta.maxCacheLen * dHead),
+                    longArrayOf(meta.nLayers.toLong(), 1L, meta.nHeads.toLong(), meta.maxCacheLen.toLong(), dHead.toLong()),
+                )
+                cacheConv = OnnxTensor.createTensor(
+                    env,
+                    allocateDirectFloatBuffer(meta.nLayers * 1 * meta.dModel * meta.convCacheLen),
+                    longArrayOf(meta.nLayers.toLong(), 1L, meta.dModel.toLong(), meta.convCacheLen.toLong()),
+                )
+                cacheSub1 = OnnxTensor.createTensor(
+                    env,
+                    allocateDirectFloatBuffer(1 * meta.nMels * 1),
+                    longArrayOf(1L, meta.nMels.toLong(), 1L),
+                )
+                cacheSub2 = OnnxTensor.createTensor(
+                    env,
+                    allocateDirectFloatBuffer(1 * meta.dModel * 1),
+                    longArrayOf(1L, meta.dModel.toLong(), 1L),
+                )
+            } catch (t: Throwable) {
+                closeCaches()
+                throw t
+            }
         }
 
         fun reset() {
@@ -258,77 +277,130 @@ class ShrotaAsrEngine private constructor(
 
             val t0 = System.nanoTime()
             val featFloats = usableFrames * meta.nMels
-            val featsTensor = OnnxTensor.createTensor(
-                env,
-                FloatBuffer.wrap(melChunk.data, 0, featFloats),
-                longArrayOf(1L, usableFrames.toLong(), meta.nMels.toLong()),
-            )
-
-            val inputs = mapOf(
-                "feats" to featsTensor,
-                "offset" to checkNotNull(offsetTensor),
-                "cache_k" to checkNotNull(cacheK),
-                "cache_v" to checkNotNull(cacheV),
-                "cache_conv" to checkNotNull(cacheConv),
-                "cache_sub1" to checkNotNull(cacheSub1),
-                "cache_sub2" to checkNotNull(cacheSub2),
-            )
+            if (featsDirectBuf.capacity() < featFloats) {
+                featsDirectBuf = allocateDirectFloatBuffer(featFloats)
+            }
+            featsDirectBuf.clear()
+            featsDirectBuf.put(melChunk.data, 0, featFloats)
+            featsDirectBuf.flip()
 
             var emitted = false
-            sessionLock.read {
-                check(!isEngineClosed()) { "ShrotaAsrEngine has been closed" }
-                session.run(inputs).use { results ->
-                    val logpTensor = results.get("logp").get() as OnnxTensor
-                    val shape = logpTensor.info.shape
-                    val tFrames = shape[1].toInt()
-                    val logpBuf = logpTensor.floatBuffer
-                    emitted = decoder.decodeLogProbs(logpBuf, tFrames)
+            OnnxTensor.createTensor(
+                env,
+                featsDirectBuf,
+                longArrayOf(1L, usableFrames.toLong(), meta.nMels.toLong()),
+            ).use { featsTensor ->
+                sessionLock.read {
+                    check(!isEngineClosed()) { "ShrotaAsrEngine has been closed" }
+                    inputsMap["feats"] = featsTensor
+                    inputsMap["offset"] = checkNotNull(offsetTensor)
+                    inputsMap["cache_k"] = checkNotNull(cacheK)
+                    inputsMap["cache_v"] = checkNotNull(cacheV)
+                    inputsMap["cache_conv"] = checkNotNull(cacheConv)
+                    inputsMap["cache_sub1"] = checkNotNull(cacheSub1)
+                    inputsMap["cache_sub2"] = checkNotNull(cacheSub2)
 
-                    // Copy updated cache tensors out of OrtSession.Result before `results.use` closes them.
-                    val nextOffset = copyLongTensor(results.get("new_offset").get() as OnnxTensor)
-                    val nextK = copyFloatTensor(results.get("new_cache_k").get() as OnnxTensor)
-                    val nextV = copyFloatTensor(results.get("new_cache_v").get() as OnnxTensor)
-                    val nextConv = copyFloatTensor(results.get("new_cache_conv").get() as OnnxTensor)
-                    val nextSub1 = copyFloatTensor(results.get("new_cache_sub1").get() as OnnxTensor)
-                    val nextSub2 = copyFloatTensor(results.get("new_cache_sub2").get() as OnnxTensor)
+                    val newResults = try {
+                        session.run(inputsMap)
+                    } finally {
+                        inputsMap.clear()
+                    }
 
-                    closeCaches()
-                    offsetTensor = nextOffset
-                    cacheK = nextK
-                    cacheV = nextV
-                    cacheConv = nextConv
-                    cacheSub1 = nextSub1
-                    cacheSub2 = nextSub2
+                    var transferred = false
+                    try {
+                        val logpTensor = newResults.get("logp").get() as OnnxTensor
+                        val shape = logpTensor.info.shape
+                        val tFrames = shape[1].toInt()
+                        val logpBuf = logpTensor.floatBuffer
+                        emitted = decoder.decodeLogProbs(logpBuf, tFrames)
+
+                        // Bind the six native cache output tensors directly from newResults for zero-copy handoff.
+                        val nextOffset = newResults.get("new_offset").get() as OnnxTensor
+                        val nextK = newResults.get("new_cache_k").get() as OnnxTensor
+                        val nextV = newResults.get("new_cache_v").get() as OnnxTensor
+                        val nextConv = newResults.get("new_cache_conv").get() as OnnxTensor
+                        val nextSub1 = newResults.get("new_cache_sub1").get() as OnnxTensor
+                        val nextSub2 = newResults.get("new_cache_sub2").get() as OnnxTensor
+
+                        val prevResult = retainedResult
+                        val prevOffset = offsetTensor
+                        val prevK = cacheK
+                        val prevV = cacheV
+                        val prevConv = cacheConv
+                        val prevSub1 = cacheSub1
+                        val prevSub2 = cacheSub2
+
+                        retainedResult = newResults
+                        offsetTensor = nextOffset
+                        cacheK = nextK
+                        cacheV = nextV
+                        cacheConv = nextConv
+                        cacheSub1 = nextSub1
+                        cacheSub2 = nextSub2
+                        transferred = true
+
+                        releaseCaches(prevResult, prevOffset, prevK, prevV, prevConv, prevSub1, prevSub2)
+                    } finally {
+                        if (!transferred) {
+                            runCatching { newResults.close() }
+                        }
+                    }
                 }
             }
-            featsTensor.close()
             val computeMs = (System.nanoTime() - t0) / 1_000_000.0
             return emitted to computeMs
         }
 
-        private fun copyFloatTensor(src: OnnxTensor): OnnxTensor {
-            val srcBuf = src.floatBuffer
-            val copy = FloatBuffer.allocate(srcBuf.remaining())
-            copy.put(srcBuf)
-            copy.flip()
-            return OnnxTensor.createTensor(env, copy, src.info.shape)
-        }
+        private fun allocateDirectFloatBuffer(count: Int): FloatBuffer =
+            ByteBuffer.allocateDirect(count * Float.SIZE_BYTES)
+                .order(ByteOrder.nativeOrder())
+                .asFloatBuffer()
 
-        private fun copyLongTensor(src: OnnxTensor): OnnxTensor {
-            val srcBuf = src.longBuffer
-            val copy = LongBuffer.allocate(srcBuf.remaining())
-            copy.put(srcBuf)
-            copy.flip()
-            return OnnxTensor.createTensor(env, copy, src.info.shape)
-        }
+        private fun allocateDirectLongBuffer(count: Int): LongBuffer =
+            ByteBuffer.allocateDirect(count * Long.SIZE_BYTES)
+                .order(ByteOrder.nativeOrder())
+                .asLongBuffer()
 
         private fun closeCaches() {
-            offsetTensor?.close(); offsetTensor = null
-            cacheK?.close(); cacheK = null
-            cacheV?.close(); cacheV = null
-            cacheConv?.close(); cacheConv = null
-            cacheSub1?.close(); cacheSub1 = null
-            cacheSub2?.close(); cacheSub2 = null
+            val prevResult = retainedResult
+            val prevOffset = offsetTensor
+            val prevK = cacheK
+            val prevV = cacheV
+            val prevConv = cacheConv
+            val prevSub1 = cacheSub1
+            val prevSub2 = cacheSub2
+
+            retainedResult = null
+            offsetTensor = null
+            cacheK = null
+            cacheV = null
+            cacheConv = null
+            cacheSub1 = null
+            cacheSub2 = null
+
+            releaseCaches(prevResult, prevOffset, prevK, prevV, prevConv, prevSub1, prevSub2)
+        }
+
+        private fun releaseCaches(
+            result: OrtSession.Result?,
+            offset: OnnxTensor?,
+            k: OnnxTensor?,
+            v: OnnxTensor?,
+            conv: OnnxTensor?,
+            sub1: OnnxTensor?,
+            sub2: OnnxTensor?,
+        ) {
+            if (result != null) {
+                // Output cache tensors belong to OrtSession.Result and are closed together with it.
+                runCatching { result.close() }
+            } else {
+                runCatching { offset?.close() }
+                runCatching { k?.close() }
+                runCatching { v?.close() }
+                runCatching { conv?.close() }
+                runCatching { sub1?.close() }
+                runCatching { sub2?.close() }
+            }
         }
 
         override fun close() {
