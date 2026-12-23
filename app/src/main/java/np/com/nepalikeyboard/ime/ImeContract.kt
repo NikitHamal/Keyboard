@@ -5,6 +5,7 @@ import np.com.nepalikeyboard.data.ClipboardEntry
 import np.com.nepalikeyboard.data.OneHandedSide
 import np.com.nepalikeyboard.data.SettingsSnapshot
 import np.com.nepalikeyboard.engine.Candidate
+import np.com.nepalikeyboard.handwriting.InkStroke
 import np.com.nepalikeyboard.keyboard.FeedbackConfig
 import np.com.nepalikeyboard.keyboard.KeyDef
 import np.com.nepalikeyboard.keyboard.KeyboardLayout
@@ -45,6 +46,47 @@ enum class ImePanel {
 
     /** On-device Shrota Swara Nepali voice typing panel. */
     VOICE,
+
+    /** On-demand offline Devanagari handwriting pad panel. */
+    HANDWRITING,
+}
+
+/** Lifecycle status of the Devanagari handwriting pad session. */
+enum class HandwritingStatus {
+    IDLE,
+    MODEL_NOT_DOWNLOADED,
+    DOWNLOADING_MODEL,
+    LOADING_MODEL,
+    READY,
+    RECOGNIZING,
+    ERROR,
+}
+
+/** Typed error codes for handwriting recognition and model download. */
+enum class HandwritingErrorCode {
+    MODEL_LOAD_FAILED,
+    RECOGNITION_FAILED,
+    DOWNLOAD_NETWORK_ERROR,
+    DOWNLOAD_HTTP_ERROR,
+    DOWNLOAD_INTEGRITY_FAILED,
+}
+
+/** UI state rendered by the in-window HandwritingPanel. */
+@Immutable
+data class HandwritingState(
+    val status: HandwritingStatus = HandwritingStatus.IDLE,
+    val strokeCount: Int = 0,
+    val usingBasicMode: Boolean = false,
+    val errorCode: HandwritingErrorCode? = null,
+    val downloadProgress: Float = 0f,
+    val downloadedMb: Int = 0,
+    val totalMb: Int = 4,
+    /** Monotonic counter incremented when the controller requests clearing the canvas. */
+    val clearToken: Int = 0,
+    /** Monotonic counter incremented when the controller requests popping the last stroke. */
+    val undoToken: Int = 0,
+) {
+    val canUndo: Boolean get() = strokeCount > 0
 }
 
 /** Lifecycle status of the built-in Shrota Swara voice typing session. */
@@ -216,6 +258,7 @@ data class ImeUiState(
 
     val write: WriteToolsState = WriteToolsState(),
     val voice: VoiceTypingState = VoiceTypingState(),
+    val handwriting: HandwritingState = HandwritingState(),
     val undo: UndoSnapshot? = null,
 
     /** Full settings snapshot, forwarded so the keyboard window can theme itself. */
@@ -363,4 +406,31 @@ interface KeyboardActionSink : ImeKeySink {
 
     /** Reverts the last swipe-delete or writing-tool replacement. */
     fun onUndoRequested() = Unit
+
+    /** Reports completed handwriting canvas strokes for offline Devanagari recognition. */
+    fun onHandwritingStrokesChanged(strokes: List<InkStroke>) = Unit
+
+    /** Removes the last stroke drawn on the handwriting canvas. */
+    fun onHandwritingUndoRequested() = Unit
+
+    /** Clears all strokes on the handwriting canvas. */
+    fun onHandwritingClearRequested() = Unit
+
+    /** Commits top handwriting candidate (if any) and inserts a space. */
+    fun onHandwritingSpaceRequested() = Unit
+
+    /** Deletes one grapheme cluster from the editor while in handwriting mode. */
+    fun onHandwritingBackspaceRequested() = Unit
+
+    /** Downloads the compact Devanagari handwriting ONNX model on demand via WorkManager. */
+    fun onHandwritingDownloadRequested() = Unit
+
+    /** Cancels an active handwriting model download. */
+    fun onHandwritingCancelDownloadRequested() = Unit
+
+    /** Switches the handwriting panel to the built-in offline basic stroke matcher. */
+    fun onHandwritingUseBasicModeRequested() = Unit
+
+    /** Closes the handwriting panel and returns to the key grid. */
+    fun onHandwritingCloseRequested() = Unit
 }
