@@ -71,7 +71,7 @@ fun main() {
         val expectedFingerprint = TlmPrefixTable.Fingerprint().apply {
             add(File(dir, "config.json").readBytes())
             add(File(dir, "vocab.json").readBytes())
-            add(File(dir, "s2s.tlmw").readBytes())
+            add((File(dir, "s2s.q8_0.gguf").takeIf { it.isFile } ?: File(dir, "s2s.tlmw")).readBytes())
             add(tsvBytes)
             add(File(dir, "direct_ne.tsv").readBytes())
         }.value

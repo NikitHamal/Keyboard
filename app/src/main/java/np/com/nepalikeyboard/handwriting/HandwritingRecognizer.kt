@@ -1,12 +1,5 @@
 package np.com.nepalikeyboard.handwriting
 
-import ai.onnxruntime.OnnxTensor
-import ai.onnxruntime.OrtEnvironment
-import ai.onnxruntime.OrtSession
-import kotlinx.serialization.json.Json
-import np.com.nepalikeyboard.util.KeyboardLog
-import java.io.File
-import java.nio.FloatBuffer
 import kotlin.math.exp
 import kotlin.math.ln
 
@@ -129,113 +122,6 @@ object CtcInkDecoder {
             .map { it.key }
             .distinct()
             .take(maxResults)
-    }
-}
-
-/**
- * On-device ONNX Runtime recognizer for the downloaded Devanagari digital-ink model.
- *
- * Feeds `[1, T, 4]` stroke features from [StrokeNormalizer] into the cached ONNX
- * session and decodes top-5 Devanagari candidates with [CtcInkDecoder].
- */
-class OnnxHandwritingRecognizer private constructor(
-    private val env: OrtEnvironment,
-    private val session: OrtSession,
-    private val inputName: String,
-    private val labels: List<String>,
-) : HandwritingRecognizer {
-
-    private val lock = Any()
-    @Volatile
-    private var closed = false
-
-    override fun recognize(strokes: List<InkStroke>, maxResults: Int): List<String> {
-        if (closed || strokes.isEmpty() || maxResults <= 0) return emptyList()
-        val (features, steps) = StrokeNormalizer.extractFeatureTensor(strokes)
-        if (steps <= 0 || features.isEmpty()) return emptyList()
-
-        return synchronized(lock) {
-            if (closed) return emptyList()
-            val shape = longArrayOf(1L, steps.toLong(), StrokeNormalizer.FEATURE_DIM.toLong())
-            OnnxTensor.createTensor(env, FloatBuffer.wrap(features), shape).use { inputTensor ->
-                session.run(mapOf(inputName to inputTensor)).use { result ->
-                    val raw = result[0].value
-                    val logits: Array<FloatArray> = when (raw) {
-                        is Array<*> -> extractLogits(raw)
-                        else -> emptyArray()
-                    }
-                    if (logits.isEmpty()) {
-                        DevanagariStrokeMatcher.recognize(strokes, maxResults)
-                    } else {
-                        val decoded = CtcInkDecoder.decodeTopK(logits, labels, maxResults = maxResults)
-                        if (decoded.isEmpty()) {
-                            DevanagariStrokeMatcher.recognize(strokes, maxResults)
-                        } else {
-                            decoded
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    override fun close() {
-        synchronized(lock) {
-            if (closed) return
-            closed = true
-            runCatching { session.close() }
-                .onFailure { error -> KeyboardLog.w("Handwriting ONNX session close failed: ${error.message}") }
-        }
-    }
-
-    companion object {
-        /** Default Devanagari CTC vocabulary (index 0 = blank) used when no external `labels.json` is present. */
-        val DEFAULT_DEVANAGARI_LABELS: List<String> = buildList {
-            add("") // 0: CTC blank
-            // Independent vowels, consonants, signs, matras, danda, and Devanagari digits
-            val chars =
-                "अआइईउऊऋएऐओऔकखगघङचछजझञटठडढणतथदधनपफबभमयरलवशषसहक्षत्रज्ञ" +
-                    "ािीुूृेैोौंःँ्।" +
-                    "०१२३४५६७८९"
-            for (ch in chars) add(ch.toString())
-        }
-
-        fun loadFromFile(modelFile: File, labelsFile: File? = null): OnnxHandwritingRecognizer {
-            val env = OrtEnvironment.getEnvironment()
-            val options = OrtSession.SessionOptions().apply {
-                setIntraOpNumThreads(2)
-                setInterOpNumThreads(1)
-            }
-            val session = env.createSession(modelFile.absolutePath, options)
-            val inputName = session.inputNames.firstOrNull() ?: "strokes"
-            val labels = loadLabels(labelsFile)
-            return OnnxHandwritingRecognizer(env, session, inputName, labels)
-        }
-
-        private fun loadLabels(labelsFile: File?): List<String> {
-            if (labelsFile != null && labelsFile.isFile) {
-                val parsed = runCatching {
-                    Json.decodeFromString<List<String>>(labelsFile.readText(Charsets.UTF_8))
-                }.getOrNull()
-                if (!parsed.isNullOrEmpty()) return parsed
-            }
-            return DEFAULT_DEVANAGARI_LABELS
-        }
-
-        @Suppress("UNCHECKED_CAST")
-        private fun extractLogits(raw: Array<*>): Array<FloatArray> {
-            if (raw.isEmpty()) return emptyArray()
-            val first = raw[0]
-            // Shape [1, T, V]
-            if (first is Array<*> && first.isNotEmpty() && first[0] is FloatArray) {
-                return first as Array<FloatArray>
-            }
-            // Shape [T, V]
-            if (first is FloatArray) {
-                return raw as Array<FloatArray>
-            }
-            return emptyArray()
-        }
     }
 }
 

@@ -170,13 +170,14 @@ object TlmLoader {
             val ctxHeads = cfg.optInt("ctx_heads", 4)
 
             val neuralFuture = pool.submit(Callable {
-                val bytes = read("s2s.tlmw")
+                val bytes = runCatching { read("s2s.q8_0.gguf") }.getOrElse { read("s2s.tlmw") }
                 bytes to KtNeural(bytes, srcVocab, tgtVocab, maxSrc, d, h, enc, dec, lower = lower)
             })
             val ctxFuture = if (hasCtx) {
                 pool.submit(Callable<CtxScorer> {
                     val words = read.text("ctx_vocab.txt").lines().dropLastWhile { it.isEmpty() }
-                    KtCtx(read("ctx.tlmw"), words, ctxHeads)
+                    val ctxBytes = runCatching { read("ctx.q8_0.gguf") }.getOrElse { read("ctx.tlmw") }
+                    KtCtx(ctxBytes, words, ctxHeads)
                 })
             } else {
                 null

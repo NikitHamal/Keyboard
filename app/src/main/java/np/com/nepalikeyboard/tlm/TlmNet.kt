@@ -65,6 +65,40 @@ internal object TlmNative {
         cancelFlagPtr: Long,
         expectedGen: Long,
     ): Int
+
+    // Custom C++17/NEON GGUF v3 engine (tlm_gguf_jni.cpp inside libtlm_neon.so)
+    @JvmStatic external fun loadGgufModel(bytes: ByteArray): Long
+    @JvmStatic external fun freeGgufModel(modelPtr: Long)
+    @JvmStatic external fun nativeGgufEncode(modelPtr: Long, srcIds: IntArray, cancelFlagPtr: Long, expectedGen: Long): Long
+    @JvmStatic external fun freeGgufEnc(encPtr: Long)
+    @JvmStatic external fun nativeGgufScore(
+        modelPtr: Long, encPtr: Long,
+        flatTokens: IntArray, offsets: IntArray, outScores: FloatArray,
+        cancelFlagPtr: Long, expectedGen: Long,
+    ): Int
+    @JvmStatic external fun nativeGgufBeam(
+        modelPtr: Long, encPtr: Long, k: Int,
+        outTokens: IntArray, outScores: FloatArray,
+        cancelFlagPtr: Long, expectedGen: Long,
+    ): Int
+
+    @JvmStatic external fun loadGgufCtx(bytes: ByteArray): Long
+    @JvmStatic external fun freeGgufCtx(ctxPtr: Long)
+    @JvmStatic external fun nativeGgufCtxScore(
+        ctxPtr: Long,
+        win: IntArray,
+        cand: IntArray,
+        outLogits: FloatArray,
+        cancelFlagPtr: Long,
+        expectedGen: Long,
+    ): Int
+
+    fun isGgufBytes(bytes: ByteArray): Boolean =
+        bytes.size >= 4 &&
+            bytes[0] == 'G'.code.toByte() &&
+            bytes[1] == 'G'.code.toByte() &&
+            bytes[2] == 'U'.code.toByte() &&
+            bytes[3] == 'F'.code.toByte()
 }
 
 /** Shared native atomic generation flag polled lock-free by C++ encode/score/beam loops. */
@@ -102,6 +136,14 @@ internal class TlmWeights(bytes: ByteArray) {
     private val t = HashMap<String, Tensor>()
 
     init {
+        if (TlmNative.isGgufBytes(bytes)) {
+            parseGguf(bytes)
+        } else {
+            parseTlmw(bytes)
+        }
+    }
+
+    private fun parseTlmw(bytes: ByteArray) {
         val b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
         require(b.get() == 'T'.code.toByte() && b.get() == 'L'.code.toByte() && b.get() == 'W'.code.toByte() && b.get() == '1'.code.toByte()) { "bad tlmw magic" }
         val n = b.int
@@ -136,6 +178,109 @@ internal class TlmWeights(bytes: ByteArray) {
                 }
             }
         }
+    }
+
+    private fun parseGguf(bytes: ByteArray) {
+        val b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        b.position(4) // skip "GGUF"
+        val version = b.int
+        require(version == 2 || version == 3) { "unsupported GGUF version $version" }
+        val tensorCount = b.long.toInt()
+        val kvCount = b.long.toInt()
+        var alignment = 32
+
+        fun readStr(): String {
+            val len = b.long.toInt()
+            val arr = ByteArray(len)
+            b.get(arr)
+            return String(arr, Charsets.UTF_8)
+        }
+
+        fun skipValue(vtype: Int) {
+            when (vtype) {
+                0, 1, 7 -> b.position(b.position() + 1)
+                2, 3 -> b.position(b.position() + 2)
+                4, 5, 6 -> b.position(b.position() + 4)
+                8 -> {
+                    val len = b.long.toInt()
+                    b.position(b.position() + len)
+                }
+                9 -> {
+                    val elemType = b.int
+                    val count = b.long.toInt()
+                    repeat(count) { skipValue(elemType) }
+                }
+                10, 11, 12 -> b.position(b.position() + 8)
+                else -> error("unsupported GGUF kv type $vtype")
+            }
+        }
+
+        repeat(kvCount) {
+            val key = readStr()
+            val vtype = b.int
+            if (key == "general.alignment" && (vtype == 4 || vtype == 5)) {
+                alignment = b.int.coerceAtLeast(1)
+            } else {
+                skipValue(vtype)
+            }
+        }
+
+        class Entry(val name: String, val dims: IntArray, val ggmlType: Int, val offset: Int)
+        val entries = ArrayList<Entry>(tensorCount)
+        repeat(tensorCount) {
+            val name = readStr()
+            val nd = b.int
+            val ne = IntArray(nd) { b.long.toInt() }
+            // GGUF stores dims innermost-first [ne0, ne1, ...]; reverse to row-major [rows, cols].
+            val dims = if (nd == 2) intArrayOf(ne[1], ne[0]) else ne
+            val ggmlType = b.int
+            val off = b.long.toInt()
+            entries.add(Entry(name, dims, ggmlType, off))
+        }
+
+        val dataStart = ((b.position() + alignment - 1) / alignment) * alignment
+        val scales = HashMap<String, FloatArray>()
+        val rawI8 = ArrayList<Pair<Entry, ByteArray>>()
+
+        for (e in entries) {
+            val cnt = e.dims.fold(1) { acc, v -> acc * v }
+            val pos = dataStart + e.offset
+            when (e.ggmlType) {
+                0 -> { // F32
+                    b.position(pos)
+                    val f = FloatArray(cnt)
+                    b.asFloatBuffer().get(f)
+                    if (e.name.endsWith(".scale")) {
+                        scales[e.name.removeSuffix(".scale")] = f
+                    } else {
+                        t[e.name] = Tensor(e.dims, f, null, null)
+                    }
+                }
+                24 -> { // I8
+                    val q = ByteArray(cnt)
+                    System.arraycopy(bytes, pos, q, 0, cnt)
+                    rawI8.add(e to q)
+                }
+                else -> error("unsupported GGUF tensor type ${e.ggmlType} for ${e.name}")
+            }
+        }
+
+        for ((e, q) in rawI8) {
+            val baseName = e.name.removeSuffix(".weight")
+            val sc = scales[baseName] ?: error("missing scale tensor for ${e.name}")
+            if (sc.size == 1) {
+                val s = sc[0]
+                t[e.name] = Tensor(e.dims, FloatArray(q.size) { q[it] * s }, null, null)
+            } else {
+                // Per-row quantized embedding (e.g. ctx emb.weight + emb.scale).
+                val tensor = Tensor(e.dims, null, q, sc)
+                t[e.name] = tensor
+                if (e.name == "emb.weight") t["emb"] = tensor
+            }
+        }
+
+        // Alias GGUF tensor names expected by KotlinCtx.
+        t["pos.weight"]?.let { if (!t.containsKey("pos")) t["pos"] = it }
     }
 
     operator fun get(name: String): Tensor = t[name] ?: error("missing tensor $name")
@@ -490,9 +635,15 @@ class KtNeural(
     val lower: Boolean = false,
     forceKotlin: Boolean = false,
 ) : Neural, AutoCloseable {
+    private val isGguf: Boolean = TlmNative.isGgufBytes(bytes)
+
     @Volatile
     private var modelPtr: Long = if (!forceKotlin && TlmNative.available) {
-        TlmNative.loadModel(bytes, d, heads, nEnc, nDec, tgt.size, TlmTuning.maxHelperThreads)
+        if (isGguf) {
+            TlmNative.loadGgufModel(bytes)
+        } else {
+            TlmNative.loadModel(bytes, d, heads, nEnc, nDec, tgt.size, TlmTuning.maxHelperThreads)
+        }
     } else {
         0L
     }
@@ -508,13 +659,13 @@ class KtNeural(
     override var cancelFlagPtr: Long = 0L
     override var expectedGeneration: Long = 0L
 
-    internal class NativeEnc(@Volatile var ptr: Long) : AutoCloseable {
+    internal class NativeEnc(@Volatile var ptr: Long, val isGguf: Boolean = false) : AutoCloseable {
         @Synchronized
         override fun close() {
             val p = ptr
             if (p != 0L) {
                 ptr = 0L
-                TlmNative.freeEnc(p)
+                if (isGguf) TlmNative.freeGgufEnc(p) else TlmNative.freeEnc(p)
             }
         }
     }
@@ -545,7 +696,7 @@ class KtNeural(
         val p = modelPtr
         if (p != 0L) {
             modelPtr = 0L
-            TlmNative.freeModel(p)
+            if (isGguf) TlmNative.freeGgufModel(p) else TlmNative.freeModel(p)
         }
         pool?.shutdownNow()
     }
@@ -560,10 +711,14 @@ class KtNeural(
         val mp = modelPtr
         if (mp != 0L) {
             if (stale?.invoke() == true) throw TlmStale()
-            val encPtr = TlmNative.nativeEncode(mp, src, cancelFlagPtr, expectedGeneration)
+            val encPtr = if (isGguf) {
+                TlmNative.nativeGgufEncode(mp, src, cancelFlagPtr, expectedGeneration)
+            } else {
+                TlmNative.nativeEncode(mp, src, cancelFlagPtr, expectedGeneration)
+            }
             if (encPtr == TlmNative.ENC_CANCELLED) throw TlmStale()
             if (encPtr == 0L) error("nativeEncode failed")
-            return NativeEnc(encPtr)
+            return NativeEnc(encPtr, isGguf)
         }
         return net!!.encode(src, stale)
     }
@@ -632,7 +787,11 @@ class KtNeural(
             }
             offsets[n] = pos
             if (ok == 0) return out
-            val st = TlmNative.nativeScore(mp, encPtr, flat, offsets, out, cancelFlagPtr, expectedGeneration)
+            val st = if (isGguf) {
+                TlmNative.nativeGgufScore(mp, encPtr, flat, offsets, out, cancelFlagPtr, expectedGeneration)
+            } else {
+                TlmNative.nativeScore(mp, encPtr, flat, offsets, out, cancelFlagPtr, expectedGeneration)
+            }
             if (st == TlmNative.STATUS_CANCELLED) throw TlmStale()
             if (st != TlmNative.STATUS_OK) error("nativeScore failed: $st")
             return out
@@ -705,7 +864,11 @@ class KtNeural(
             val tokNeeded = k * TlmNative.BEAM_MAX_LEN
             val outTokens = nativeBeamTokens?.takeIf { it.size >= tokNeeded } ?: IntArray(tokNeeded).also { nativeBeamTokens = it }
             val outScores = nativeBeamScores?.takeIf { it.size >= k } ?: FloatArray(k).also { nativeBeamScores = it }
-            val len = TlmNative.nativeBeam(mp, encPtr, k, outTokens, outScores, cancelFlagPtr, expectedGeneration)
+            val len = if (isGguf) {
+                TlmNative.nativeGgufBeam(mp, encPtr, k, outTokens, outScores, cancelFlagPtr, expectedGeneration)
+            } else {
+                TlmNative.nativeBeam(mp, encPtr, k, outTokens, outScores, cancelFlagPtr, expectedGeneration)
+            }
             if (len == TlmNative.STATUS_CANCELLED) throw TlmStale()
             if (len <= 0) error("nativeBeam failed: $len")
             val out = LinkedHashMap<String, Float>()
@@ -820,9 +983,11 @@ class KtCtx(
 ) : CtxScorer, AutoCloseable {
     override val vocab: Map<String, Int> = words.withIndex().associate { it.value to it.index }
 
+    private val isGguf: Boolean = TlmNative.isGgufBytes(bytes)
+
     @Volatile
     private var ctxPtr: Long = if (!forceKotlin && TlmNative.available) {
-        TlmNative.loadCtx(bytes, heads)
+        if (isGguf) TlmNative.loadGgufCtx(bytes) else TlmNative.loadCtx(bytes, heads)
     } else {
         0L
     }
@@ -946,7 +1111,7 @@ class KtCtx(
         val p = ctxPtr
         if (p != 0L) {
             ctxPtr = 0L
-            TlmNative.freeCtx(p)
+            if (isGguf) TlmNative.freeGgufCtx(p) else TlmNative.freeCtx(p)
         }
     }
 
@@ -956,7 +1121,11 @@ class KtCtx(
         if (p != 0L) {
             if (stale?.invoke() == true) throw TlmStale()
             val out = FloatArray(cand.size)
-            val st = TlmNative.nativeCtxScore(p, win, cand, out, cancelFlagPtr, expectedGeneration)
+            val st = if (isGguf) {
+                TlmNative.nativeGgufCtxScore(p, win, cand, out, cancelFlagPtr, expectedGeneration)
+            } else {
+                TlmNative.nativeCtxScore(p, win, cand, out, cancelFlagPtr, expectedGeneration)
+            }
             if (st == TlmNative.STATUS_CANCELLED) throw TlmStale()
             if (st != TlmNative.STATUS_OK) error("nativeCtxScore failed: $st")
             return out
