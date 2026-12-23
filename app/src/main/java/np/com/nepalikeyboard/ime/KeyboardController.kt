@@ -1813,7 +1813,7 @@ internal class KeyboardController(
             np.com.nepalikeyboard.asr.ModelDownloadPhase.FAILED -> {
                 if (previous.isActive || voice.status == VoiceStatus.DOWNLOADING_MODEL) {
                     voiceManager.showError(
-                        message = progress.errorMessage ?: "Could not download voice model. Check your connection.",
+                        errorCode = VoiceErrorCode.DOWNLOAD_NETWORK_ERROR,
                         systemFallbackAvailable = fallbackAvailable,
                     )
                 }

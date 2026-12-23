@@ -5,6 +5,7 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Process
+import np.com.nepalikeyboard.ime.VoiceErrorCode
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
@@ -20,7 +21,7 @@ import kotlin.math.max
 interface VoiceAudioCapture {
     interface Listener {
         fun onAudioChunk(pcm: FloatArray, length: Int, meterLevel: Float, db: Double = Double.NaN)
-        fun onError(message: String, cause: Throwable? = null)
+        fun onError(errorCode: VoiceErrorCode, detail: String? = null, cause: Throwable? = null)
     }
 
     val isRecording: Boolean
@@ -214,7 +215,7 @@ class VoiceAudioRecorder internal constructor(
 
         val minBufBytes = backend.getMinBufferSize(sampleRate)
         if (minBufBytes == AudioRecord.ERROR || minBufBytes == AudioRecord.ERROR_BAD_VALUE) {
-            failSession(session, "Audio hardware unavailable")
+            failSession(session, VoiceErrorCode.AUDIO_HARDWARE_UNAVAILABLE, detail = "minBufBytes=$minBufBytes")
             return
         }
 
@@ -222,7 +223,7 @@ class VoiceAudioRecorder internal constructor(
         val bufferBytes = max(minBufBytes * 2, readChunkSamples * 2 * 4)
         val handle = backend.create(sampleRate, bufferBytes)
         if (handle == null) {
-            failSession(session, "Could not initialize microphone")
+            failSession(session, VoiceErrorCode.MIC_INIT_FAILED)
             return
         }
 
@@ -240,7 +241,7 @@ class VoiceAudioRecorder internal constructor(
             try {
                 if (!managed.handle.startRecording()) {
                     if (session.active.get()) {
-                        session.listener?.onError("Microphone failed to start")
+                        session.listener?.onError(VoiceErrorCode.MIC_START_FAILED)
                     }
                     return@Thread
                 }
@@ -255,14 +256,14 @@ class VoiceAudioRecorder internal constructor(
                         session.listener?.onAudioChunk(floatBuf, read, chunkLevel.meterLevel, chunkLevel.db)
                     } else if (read < 0) {
                         if (session.active.get()) {
-                            session.listener?.onError("Microphone read error ($read)")
+                            session.listener?.onError(VoiceErrorCode.MIC_READ_ERROR, detail = "read=$read")
                         }
                         break
                     }
                 }
             } catch (error: Throwable) {
                 if (session.active.get()) {
-                    session.listener?.onError(error.message ?: "Microphone capture failed", error)
+                    session.listener?.onError(VoiceErrorCode.MIC_CAPTURE_FAILED, detail = error.message, cause = error)
                 }
             } finally {
                 if (session.active.compareAndSet(true, false)) {
@@ -283,7 +284,11 @@ class VoiceAudioRecorder internal constructor(
         thread.start()
     }
 
-    private fun failSession(session: CaptureSession, message: String) {
+    private fun failSession(
+        session: CaptureSession,
+        errorCode: VoiceErrorCode,
+        detail: String? = null,
+    ) {
         val listener = session.listener
         val stillActive = session.active.compareAndSet(true, false)
         session.listener = null
@@ -291,7 +296,7 @@ class VoiceAudioRecorder internal constructor(
             running.set(false)
         }
         if (stillActive) {
-            listener?.onError(message)
+            listener?.onError(errorCode, detail)
         }
     }
 

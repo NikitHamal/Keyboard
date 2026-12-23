@@ -1,5 +1,6 @@
 package np.com.nepalikeyboard.asr
 
+import np.com.nepalikeyboard.ime.VoiceErrorCode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -99,7 +100,7 @@ class VoiceAudioRecorderTest {
                         if (stopped.get()) chunksAfterStop.incrementAndGet()
                     }
 
-                    override fun onError(message: String, cause: Throwable?) {
+                    override fun onError(errorCode: VoiceErrorCode, detail: String?, cause: Throwable?) {
                         if (stopped.get()) errorsAfterStop.incrementAndGet()
                     }
                 },
@@ -171,8 +172,8 @@ class VoiceAudioRecorderTest {
             val listenerErrors = CopyOnWriteArrayList<String>()
             val listener = object : VoiceAudioCapture.Listener {
                 override fun onAudioChunk(pcm: FloatArray, length: Int, meterLevel: Float, db: Double) {}
-                override fun onError(message: String, cause: Throwable?) {
-                    listenerErrors.add(message)
+                override fun onError(errorCode: VoiceErrorCode, detail: String?, cause: Throwable?) {
+                    listenerErrors.add(detail ?: errorCode.name)
                 }
             }
 
@@ -272,7 +273,7 @@ class VoiceAudioRecorderTest {
                             receivedLatch.countDown()
                         }
 
-                        override fun onError(message: String, cause: Throwable?) {}
+                        override fun onError(errorCode: VoiceErrorCode, detail: String?, cause: Throwable?) {}
                     },
                 ),
             )

@@ -1,6 +1,7 @@
 package np.com.nepalikeyboard.asr
 
 import android.content.Context
+import np.com.nepalikeyboard.ime.VoiceErrorCode
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -9,6 +10,14 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.CancellationException
+
+/** Typed download exception carrying a [VoiceErrorCode] for localized UI display. */
+class AsrDownloadException(
+    val errorCode: VoiceErrorCode,
+    val httpStatusCode: Int? = null,
+    message: String,
+    cause: Throwable? = null,
+) : IOException(message, cause)
 
 /**
  * Manages on-demand download, HTTP Range resume, SHA-256 verification, and local
@@ -269,7 +278,11 @@ object AsrModelStore {
                 }
 
                 if (code != HttpURLConnection.HTTP_OK && code != HttpURLConnection.HTTP_PARTIAL) {
-                    throw IOException("Download failed (HTTP $code)")
+                    throw AsrDownloadException(
+                        errorCode = VoiceErrorCode.DOWNLOAD_HTTP_ERROR,
+                        httpStatusCode = code,
+                        message = "Download failed (HTTP $code)",
+                    )
                 }
 
                 val isResuming = code == HttpURLConnection.HTTP_PARTIAL && existingBytes > 0L
@@ -316,7 +329,10 @@ object AsrModelStore {
                     // The completed file failed integrity verification; discard it so the next
                     // attempt starts cleanly rather than resuming a corrupt file.
                     runCatching { tmpFile.delete() }
-                    throw IOException("Downloaded model failed integrity check")
+                    throw AsrDownloadException(
+                        errorCode = VoiceErrorCode.DOWNLOAD_INTEGRITY_FAILED,
+                        message = "Downloaded model failed integrity check",
+                    )
                 }
 
                 return promoteTempFile(tmpFile, target, marker, version)
@@ -324,7 +340,10 @@ object AsrModelStore {
                 connection?.disconnect()
             }
         }
-        throw IOException("Download failed after range reset")
+        throw AsrDownloadException(
+            errorCode = VoiceErrorCode.DOWNLOAD_NETWORK_ERROR,
+            message = "Download failed after range reset",
+        )
     }
 
     internal fun parseContentRangeTotal(contentRange: String?): Long? {
