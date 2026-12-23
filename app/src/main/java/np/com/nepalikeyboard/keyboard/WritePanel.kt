@@ -65,7 +65,15 @@ fun WritePanel(
             Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 ToolChip(stringResource(R.string.write_fix), stringResource(R.string.write_fix_ne), write.tool == WriteTool.FIX, tokens) { sink.onWriteToolRequested(WriteTool.FIX) }
             }
-            ActionChip(stringResource(R.string.key_letters), primary = false, tokens = tokens) { sink.onPanelRequested(ImePanel.WRITE) }
+            PanelActionChip(
+                label = stringResource(R.string.key_letters),
+                tokens = tokens,
+                onClick = { sink.onPanelRequested(ImePanel.WRITE) },
+                primary = false,
+                height = tokens.toolbarHeight - 6.dp,
+                horizontalPadding = 14.dp,
+                textStyle = latinStyle(12.sp, FontWeight.SemiBold),
+            )
         }
 
         val message = when (write.status) {
@@ -117,7 +125,15 @@ fun WritePanel(
                 modifier = Modifier.weight(1f),
             )
             if (write.status == WriteStatus.READY) {
-                ActionChip(stringResource(R.string.write_replace), primary = true, tokens = tokens) { sink.onWriteApply() }
+                PanelActionChip(
+                    label = stringResource(R.string.write_replace),
+                    tokens = tokens,
+                    onClick = { sink.onWriteApply() },
+                    primary = true,
+                    height = tokens.toolbarHeight - 6.dp,
+                    horizontalPadding = 14.dp,
+                    textStyle = latinStyle(12.sp, FontWeight.SemiBold),
+                )
             }
         }
     }
@@ -137,26 +153,5 @@ private fun ToolChip(label: String, nepali: String, selected: Boolean, tokens: K
         val color = if (selected) tokens.suggestionChipSelectedText else tokens.functionKeyLabel
         Text(text = label, style = latinStyle(12.sp, FontWeight.SemiBold), color = color, maxLines = 1)
         Text(text = nepali, style = devanagariStyle(12.sp, lineHeightMultiplier = 1.3f), color = color, maxLines = 1)
-    }
-}
-
-@Composable
-private fun ActionChip(label: String, primary: Boolean, tokens: KeyboardTokens, onClick: () -> Unit) {
-    Box(
-        modifier = Modifier
-            .height(tokens.toolbarHeight - 6.dp)
-            .clip(RoundedCornerShape(tokens.functionCornerRadius))
-            .background(if (primary) tokens.suggestionChipSelected else tokens.functionKeyBackground)
-            .clickable(onClick = onClick)
-            .semantics { role = Role.Button }
-            .padding(horizontal = 14.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            style = latinStyle(12.sp, FontWeight.SemiBold),
-            color = if (primary) tokens.suggestionChipSelectedText else tokens.functionKeyLabel,
-            maxLines = 1,
-        )
     }
 }

@@ -75,7 +75,7 @@ fun EmojiPanel(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            PanelBackButton(
+            PanelActionChip(
                 label = stringResource(R.string.key_letters),
                 tokens = tokens,
                 onClick = { sink.onPanelRequested(ImePanel.EMOJI) },
@@ -87,7 +87,7 @@ fun EmojiPanel(
                 modifier = Modifier.weight(1f),
             )
             if (state.emojiCategory == EmojiCategory.RECENT && !searching && entries.isNotEmpty()) {
-                PanelBackButton(
+                PanelActionChip(
                     label = stringResource(R.string.emoji_recent_clear),
                     tokens = tokens,
                     onClick = { sink.onClearEmojiRecents() },
@@ -220,36 +220,6 @@ private fun CategoryChip(
             text = label,
             style = latinStyle(13.sp, FontWeight.Medium),
             color = if (selected) tokens.suggestionChipSelectedText else tokens.functionKeyLabel,
-            maxLines = 1,
-        )
-    }
-}
-
-/**
- * Panel close chip.
- *
- * [label] is shown to the user; the panel it closes is passed as the click
- * action so the toggle in the controller always resolves to "close".
- */
-@Composable
-private fun PanelBackButton(
-    label: String,
-    tokens: KeyboardTokens,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .height(tokens.toolbarHeight - 4.dp)
-            .clip(RoundedCornerShape(tokens.functionCornerRadius))
-            .background(tokens.functionKeyBackground)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            style = latinStyle(13.sp, FontWeight.Medium),
-            color = tokens.functionKeyLabel,
             maxLines = 1,
         )
     }
