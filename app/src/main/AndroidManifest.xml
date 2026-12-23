@@ -5,9 +5,10 @@
     <!--
       PRIVACY BY DESIGN — ON-DEVICE TYPING & VOICE INFERENCE, ZERO TELEMETRY.
       - INTERNET is used strictly for the optional, user-initiated one-time download
-        of the Shrota Swara Nepali voice model (~30 MB) from GitHub so the APK stays
-        under 20 MB. Typing, transliteration, suggestions, and voice inference itself
-        run 100% on-device with zero telemetry or network calls.
+        of the Shrota Swara Nepali voice model (~30 MB) and the Devanagari handwriting
+        model (~4 MB) from GitHub so the APK stays under 20 MB. Typing, transliteration,
+        suggestions, handwriting, and voice inference itself run 100% on-device with
+        zero telemetry or network calls.
       - RECORD_AUDIO is used strictly for on-device Shrota Swara Nepali voice typing;
         audio never leaves the phone and is discarded immediately after local inference.
       - Haptics use View.performHapticFeedback (no VIBRATE permission).

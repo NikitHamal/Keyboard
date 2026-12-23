@@ -142,6 +142,24 @@ internal class KeyboardController(
         isAedReady = { runtime.isAedRescorerReady() },
     )
 
+    private var handwriting = HandwritingState()
+    private var handwritingDownloadProgress = np.com.nepalikeyboard.asr.ModelDownloadProgress(
+        totalBytes = np.com.nepalikeyboard.handwriting.HandwritingModelStore.MODEL_SIZE_BYTES,
+    )
+    private var handwritingDownloadObserverJob: Job? = null
+    private val handwritingManager = np.com.nepalikeyboard.handwriting.HandwritingManager(
+        scope = scope,
+        isModelReady = { runtime.isHandwritingModelReady() },
+        loadOnnxRecognizer = { runtime.getOrLoadHandwritingRecognizer() },
+        onStateChanged = { next ->
+            handwriting = next
+            publish()
+        },
+        onCandidatesRecognized = { recognized ->
+            applyHandwritingCandidates(recognized)
+        },
+    )
+
     private var undo: UndoSnapshot? = null
     private var swipeDeleteGestureActive = false
 
@@ -261,6 +279,7 @@ internal class KeyboardController(
         cancelPendingSpace()
         voiceManager.cancel()
         closeVoiceOnFinalCommit = false
+        handwritingManager.deactivate()
         inputViewVisible = true
         panel = ImePanel.NONE
         clearWrite()
@@ -306,6 +325,7 @@ internal class KeyboardController(
         cancelPendingSpace()
         voiceManager.cancel()
         closeVoiceOnFinalCommit = false
+        deactivateHandwritingAndRelease()
         inputViewVisible = false
         composer.reset(host.inputConnection)
         panel = ImePanel.NONE
@@ -335,6 +355,10 @@ internal class KeyboardController(
         voiceManager.cancel()
         closeVoiceOnFinalCommit = false
         if (panel == ImePanel.VOICE) panel = ImePanel.NONE
+        if (panel == ImePanel.HANDWRITING) {
+            deactivateHandwritingAndRelease()
+            panel = ImePanel.NONE
+        }
         composer.reset(host.inputConnection)
         clearUndo()
         candidates = emptyList()
@@ -358,6 +382,10 @@ internal class KeyboardController(
         voiceManager.cancel()
         closeVoiceOnFinalCommit = false
         if (panel == ImePanel.VOICE) panel = ImePanel.NONE
+        if (panel == ImePanel.HANDWRITING) {
+            deactivateHandwritingAndRelease()
+            panel = ImePanel.NONE
+        }
         emojiQuery = ""
         emojiSearchActive = false
         inputViewVisible = false
@@ -377,6 +405,9 @@ internal class KeyboardController(
     fun onDestroy() {
         cancelPendingSpace()
         voiceManager.destroy()
+        handwritingDownloadObserverJob?.cancel()
+        handwritingDownloadObserverJob = null
+        deactivateHandwritingAndRelease()
         inputViewVisible = false
         clipboardObserving = false
         runtime.clipboard.stopObservation()
@@ -1030,6 +1061,23 @@ internal class KeyboardController(
         flushPendingSpace()
         clearUndo()
         val ic = host.inputConnection ?: return
+        if (candidate.kind == CandidateKind.HANDWRITING) {
+            composer.commitText(
+                ic = ic,
+                text = candidate.text,
+                addSpaceAfter = false,
+                devanagariDigits = false,
+            )
+            learnWord(candidate.text, roman = "")
+            lastCommittedWord = candidate.text
+            composingPreview = ""
+            justInsertedDanda = false
+            candidates = emptyList()
+            handwritingManager.clearCanvas()
+            updateShiftAfterEdit()
+            publish()
+            return
+        }
         if (candidate.kind == CandidateKind.UTILITY) {
             // Replace the matched trigger span atomically and never learn utility outputs.
             composer.commitUtility(
@@ -1120,6 +1168,7 @@ internal class KeyboardController(
             activeNepaliMode = next
         }
         if (next == mode) {
+            if (panel == ImePanel.HANDWRITING) deactivateHandwritingAndRelease()
             panel = ImePanel.NONE
             emojiSearchActive = false
             clearWrite()
@@ -1136,6 +1185,7 @@ internal class KeyboardController(
         composingPreview = ""
         shift = if (next == KeyboardMode.NATIVE) ShiftState.OFF else initialShift()
         candidates = emptyList()
+        if (panel == ImePanel.HANDWRITING) deactivateHandwritingAndRelease()
         panel = ImePanel.NONE
         emojiSearchActive = false
         clearWrite()
@@ -1379,10 +1429,35 @@ internal class KeyboardController(
     }
 
     private fun togglePanel(target: ImePanel) {
+        if (target == ImePanel.HANDWRITING && host.editorDescriptor.sensitive) return
         val next = if (panel == target) ImePanel.NONE else target
         if (panel == ImePanel.VOICE && next != ImePanel.VOICE) {
             voiceManager.cancel()
             closeVoiceOnFinalCommit = false
+        }
+        if (panel == ImePanel.HANDWRITING && next != ImePanel.HANDWRITING) {
+            deactivateHandwritingAndRelease()
+            candidates = emptyList()
+        }
+        if (next == ImePanel.HANDWRITING) {
+            host.inputConnection?.let { ic ->
+                if (composer.hasRomanInput) {
+                    commitRoman(ic, correctedWord = bestCommitForm())
+                }
+            }
+            candidates = emptyList()
+            panel = ImePanel.HANDWRITING
+            emojiSearchActive = false
+            clearWrite()
+            ensureHandwritingDownloadObserver()
+            handwritingManager.activate(
+                downloadActive = handwritingDownloadProgress.isActive,
+                downloadProgress = handwritingDownloadProgress.fraction,
+                downloadedMb = handwritingDownloadProgress.downloadedMb,
+                totalMb = handwritingDownloadProgress.totalMb,
+            )
+            publish()
+            return
         }
         panel = next
         emojiSearchActive = false
@@ -1965,6 +2040,175 @@ internal class KeyboardController(
         }
     }
 
+    // -----------------------------------------------------------------------
+    // Handwriting pad (on-demand offline Devanagari ink recognition)
+    // -----------------------------------------------------------------------
+
+    private fun ensureHandwritingDownloadObserver() {
+        if (handwritingDownloadObserverJob != null) return
+        handwritingDownloadObserverJob = scope.launch {
+            runtime.observeHandwritingDownload().collect { progress ->
+                applyHandwritingDownloadProgress(progress)
+            }
+        }
+    }
+
+    private fun applyHandwritingDownloadProgress(progress: np.com.nepalikeyboard.asr.ModelDownloadProgress) {
+        val previous = handwritingDownloadProgress
+        handwritingDownloadProgress = progress
+        if (panel != ImePanel.HANDWRITING) return
+        when (progress.phase) {
+            np.com.nepalikeyboard.asr.ModelDownloadPhase.ENQUEUED,
+            np.com.nepalikeyboard.asr.ModelDownloadPhase.RUNNING,
+            -> {
+                handwritingManager.showDownloading(
+                    progress = progress.fraction,
+                    downloadedMb = progress.downloadedMb,
+                    totalMb = progress.totalMb,
+                )
+            }
+
+            np.com.nepalikeyboard.asr.ModelDownloadPhase.SUCCEEDED -> {
+                if (handwriting.status == HandwritingStatus.DOWNLOADING_MODEL ||
+                    handwriting.status == HandwritingStatus.MODEL_NOT_DOWNLOADED
+                ) {
+                    handwritingManager.loadOnnxModel()
+                }
+            }
+
+            np.com.nepalikeyboard.asr.ModelDownloadPhase.FAILED -> {
+                if (previous.isActive || handwriting.status == HandwritingStatus.DOWNLOADING_MODEL) {
+                    handwritingManager.showError(HandwritingErrorCode.DOWNLOAD_NETWORK_ERROR)
+                }
+            }
+
+            np.com.nepalikeyboard.asr.ModelDownloadPhase.CANCELLED,
+            np.com.nepalikeyboard.asr.ModelDownloadPhase.IDLE,
+            -> {
+                if (handwriting.status == HandwritingStatus.DOWNLOADING_MODEL) {
+                    if (runtime.isHandwritingModelReady()) {
+                        handwritingManager.loadOnnxModel()
+                    } else {
+                        handwritingManager.showModelNotDownloaded(
+                            downloadedMb = progress.downloadedMb,
+                            totalMb = progress.totalMb,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun applyHandwritingCandidates(recognized: List<String>) {
+        if (panel != ImePanel.HANDWRITING || host.editorDescriptor.sensitive) return
+        candidates = recognized.take(np.com.nepalikeyboard.handwriting.HandwritingManager.MAX_CANDIDATES)
+            .mapIndexed { idx, text ->
+                Candidate(
+                    text = text,
+                    kind = CandidateKind.HANDWRITING,
+                    score = Int.MAX_VALUE - idx,
+                )
+            }
+        candidatesLoading = false
+        publish()
+    }
+
+    private fun deactivateHandwritingAndRelease() {
+        handwritingManager.deactivate()
+        scope.launch(Dispatchers.IO) {
+            runtime.releaseHandwritingRecognizer()
+        }
+    }
+
+    override fun onHandwritingStrokesChanged(strokes: List<np.com.nepalikeyboard.handwriting.InkStroke>) {
+        if (panel != ImePanel.HANDWRITING || host.editorDescriptor.sensitive) return
+        handwritingManager.onStrokesChanged(strokes)
+    }
+
+    override fun onHandwritingUndoRequested() {
+        if (panel != ImePanel.HANDWRITING) return
+        handwritingManager.undoLastStroke()
+    }
+
+    override fun onHandwritingClearRequested() {
+        if (panel != ImePanel.HANDWRITING) return
+        handwritingManager.clearCanvas()
+    }
+
+    override fun onHandwritingSpaceRequested() {
+        if (panel != ImePanel.HANDWRITING) return
+        val ic = host.inputConnection ?: return
+        clearUndo()
+        val topCandidate = candidates.firstOrNull { it.kind == CandidateKind.HANDWRITING }
+        if (handwritingManager.hasStrokes && topCandidate != null) {
+            composer.commitText(ic, topCandidate.text, addSpaceAfter = true, devanagariDigits = false)
+            learnWord(topCandidate.text, roman = "")
+            lastCommittedWord = topCandidate.text
+            candidates = emptyList()
+            handwritingManager.clearCanvas()
+            updateShiftAfterEdit()
+            publish()
+        } else {
+            composer.commitText(ic, " ", addSpaceAfter = false, devanagariDigits = false)
+            lastCommittedWord = null
+            updateShiftAfterEdit()
+            publish()
+        }
+    }
+
+    override fun onHandwritingBackspaceRequested() {
+        if (panel != ImePanel.HANDWRITING) return
+        handleBackspace()
+    }
+
+    override fun onHandwritingDownloadRequested() {
+        if (host.editorDescriptor.sensitive) return
+        ensureHandwritingDownloadObserver()
+        if (runtime.isHandwritingModelReady()) {
+            handwritingManager.loadOnnxModel()
+            return
+        }
+        panel = ImePanel.HANDWRITING
+        val initialBytes = maxOf(
+            handwritingDownloadProgress.downloadedBytes,
+            runtime.partialHandwritingDownloadBytes(),
+        )
+        val initialProgress = np.com.nepalikeyboard.asr.ModelDownloadProgress(
+            phase = np.com.nepalikeyboard.asr.ModelDownloadPhase.ENQUEUED,
+            downloadedBytes = initialBytes,
+            totalBytes = np.com.nepalikeyboard.handwriting.HandwritingModelStore.MODEL_SIZE_BYTES,
+        )
+        handwritingManager.showDownloading(
+            progress = initialProgress.fraction,
+            downloadedMb = initialProgress.downloadedMb,
+            totalMb = initialProgress.totalMb,
+        )
+        runtime.startHandwritingModelDownload(wifiOnly = snapshot.voiceDownloadWifiOnly)
+    }
+
+    override fun onHandwritingCancelDownloadRequested() {
+        if (handwriting.status == HandwritingStatus.DOWNLOADING_MODEL || handwritingDownloadProgress.isActive) {
+            runtime.cancelHandwritingModelDownload()
+        }
+        handwritingManager.showModelNotDownloaded()
+    }
+
+    override fun onHandwritingUseBasicModeRequested() {
+        if (host.editorDescriptor.sensitive) return
+        panel = ImePanel.HANDWRITING
+        handwritingManager.activateBasicMode()
+    }
+
+    override fun onHandwritingCloseRequested() {
+        if (panel == ImePanel.HANDWRITING) {
+            deactivateHandwritingAndRelease()
+            candidates = emptyList()
+            panel = ImePanel.NONE
+            publish()
+            refreshCandidates()
+        }
+    }
+
     override fun onOneHandedChanged(side: OneHandedSide) {
         oneHanded = side
         scope.launch { runtime.settings.setOneHanded(side) }
@@ -2131,6 +2375,7 @@ internal class KeyboardController(
             emojiCategory = emojiCategory,
             write = write,
             voice = voice,
+            handwriting = handwriting,
             undo = if (host.editorDescriptor.sensitive) null else undo,
             theme = snapshot,
         )

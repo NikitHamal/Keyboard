@@ -23,6 +23,7 @@ import np.com.nepalikeyboard.engine.unicode.Graphemes
 import np.com.nepalikeyboard.ime.CompositionController
 import np.com.nepalikeyboard.ime.EditorDescriptor
 import np.com.nepalikeyboard.ime.EmojiSearchRouter
+import np.com.nepalikeyboard.ime.HandwritingState
 import np.com.nepalikeyboard.ime.ImePanel
 import np.com.nepalikeyboard.ime.ImeRuntime
 import np.com.nepalikeyboard.ime.ImeUiState
@@ -119,6 +120,26 @@ class SandboxController(
     private var lastCommit = ""
     private var write = WriteToolsState()
     private var writeJob: Job? = null
+    private var handwriting = HandwritingState()
+    private val handwritingManager = np.com.nepalikeyboard.handwriting.HandwritingManager(
+        scope = scope,
+        isModelReady = { runtime.isHandwritingModelReady() },
+        loadOnnxRecognizer = { runtime.getOrLoadHandwritingRecognizer() },
+        onStateChanged = { next ->
+            handwriting = next
+            publish()
+        },
+        onCandidatesRecognized = { recognized ->
+            if (panel == ImePanel.HANDWRITING) {
+                candidates = recognized.take(np.com.nepalikeyboard.handwriting.HandwritingManager.MAX_CANDIDATES)
+                    .mapIndexed { idx, text ->
+                        Candidate(text = text, kind = CandidateKind.HANDWRITING, score = Int.MAX_VALUE - idx)
+                    }
+                candidatesLoading = false
+                publish()
+            }
+        },
+    )
 
     init {
         runtime.ensureLexicon()
@@ -518,10 +539,20 @@ class SandboxController(
     }
 
     private fun togglePanel(target: ImePanel) {
-        panel = if (panel == target) ImePanel.NONE else target
+        val next = if (panel == target) ImePanel.NONE else target
+        if (panel == ImePanel.HANDWRITING && next != ImePanel.HANDWRITING) {
+            handwritingManager.deactivate()
+            candidates = emptyList()
+        }
+        panel = next
         emojiSearchActive = false
         if (panel != ImePanel.WRITE) { writeJob?.cancel(); write = WriteToolsState() }
         if (panel == ImePanel.EMOJI || panel == ImePanel.NONE) emojiQuery = ""
+        if (panel == ImePanel.HANDWRITING) {
+            if (roman.isNotEmpty()) commitRoman(corrected = null)
+            candidates = emptyList()
+            handwritingManager.activateBasicMode()
+        }
         publish()
     }
 
@@ -645,6 +676,14 @@ class SandboxController(
     }
 
     override fun onCandidateSelected(candidate: Candidate) {
+        if (candidate.kind == CandidateKind.HANDWRITING) {
+            insert(candidate.text)
+            lastCommit = candidate.text
+            candidates = emptyList()
+            handwritingManager.clearCanvas()
+            publish()
+            return
+        }
         if (candidate.kind == CandidateKind.UTILITY) {
             roman.setLength(0)
             preview = ""
@@ -712,6 +751,54 @@ class SandboxController(
     override fun onSwitchInputMethod() = Unit
 
     override fun onVoiceInputRequested() = Unit
+
+    override fun onHandwritingStrokesChanged(strokes: List<np.com.nepalikeyboard.handwriting.InkStroke>) {
+        if (panel != ImePanel.HANDWRITING) return
+        handwritingManager.onStrokesChanged(strokes)
+    }
+
+    override fun onHandwritingUndoRequested() {
+        if (panel != ImePanel.HANDWRITING) return
+        handwritingManager.undoLastStroke()
+    }
+
+    override fun onHandwritingClearRequested() {
+        if (panel != ImePanel.HANDWRITING) return
+        handwritingManager.clearCanvas()
+    }
+
+    override fun onHandwritingSpaceRequested() {
+        if (panel != ImePanel.HANDWRITING) return
+        val top = candidates.firstOrNull { it.kind == CandidateKind.HANDWRITING }
+        if (handwritingManager.hasStrokes && top != null) {
+            insert(top.text + " ")
+            lastCommit = top.text
+            candidates = emptyList()
+            handwritingManager.clearCanvas()
+        } else {
+            insert(" ")
+        }
+        publish()
+    }
+
+    override fun onHandwritingBackspaceRequested() {
+        if (panel != ImePanel.HANDWRITING) return
+        handleBackspace()
+    }
+
+    override fun onHandwritingUseBasicModeRequested() {
+        panel = ImePanel.HANDWRITING
+        handwritingManager.activateBasicMode()
+    }
+
+    override fun onHandwritingCloseRequested() {
+        if (panel == ImePanel.HANDWRITING) {
+            handwritingManager.deactivate()
+            candidates = emptyList()
+            panel = ImePanel.NONE
+            publish()
+        }
+    }
 
     override fun onCandidatesReady(generation: Long, candidates: List<Candidate>, predictionOnly: Boolean, isFinal: Boolean) {
         if (generation != this.generation) return
@@ -843,6 +930,7 @@ class SandboxController(
             emojiSearchActive = emojiSearchActive,
             emojiCategory = emojiCategory,
             write = write,
+            handwriting = handwriting,
             theme = snapshot,
         )
         if (next != current) _state.value = next
