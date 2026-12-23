@@ -68,6 +68,8 @@ data class VoiceTypingState(
     val isSpeaking: Boolean = false,
     val errorMessage: String? = null,
     val systemFallbackAvailable: Boolean = false,
+    val permissionPermanentlyDenied: Boolean = false,
+    val silenceTimedOut: Boolean = false,
     val downloadProgress: Float = 0f,
     val downloadedMb: Int = 0,
     val totalMb: Int = 30,
@@ -307,8 +309,11 @@ interface KeyboardActionSink : ImeKeySink {
     /** Stops recording and commits the transcribed text. */
     fun onVoiceStopRequested() = Unit
 
-    /** Cancels voice typing and returns to the key grid without committing. */
+    /** Cancels voice typing (or an active model download) and returns to the key grid. */
     fun onVoiceCancelRequested() = Unit
+
+    /** Closes the voice panel and returns to the key grid without cancelling an active model download. */
+    fun onVoiceClosePanelRequested() = Unit
 
     /** Starts or restarts listening from inside the voice panel. */
     fun onVoiceRestartRequested() = Unit
@@ -318,6 +323,9 @@ interface KeyboardActionSink : ImeKeySink {
 
     /** Requests RECORD_AUDIO permission from inside the voice panel. */
     fun onVoicePermissionRequested() = Unit
+
+    /** Opens Android App Details settings to recover from permanently denied microphone permission. */
+    fun onVoiceOpenAppSettingsRequested() = Unit
 
     /** Downloads the Shrota Swara Nepali voice model (~30 MB) on demand. */
     fun onVoiceDownloadRequested() = Unit

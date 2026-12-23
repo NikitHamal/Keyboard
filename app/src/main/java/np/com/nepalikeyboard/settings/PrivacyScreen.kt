@@ -40,6 +40,7 @@ fun PrivacyScreen(writer: SettingsWriter, onSetup: () -> Unit, modifier: Modifie
             writer.clearLearning()
             runtime.clipboard.clearAll()
             runtime.emoji.clear()
+            runtime.deleteVoiceModel()
             writer.resetAll()
             confirm = false
             erased = true
