@@ -1,5 +1,6 @@
 package np.com.nepalikeyboard.keyboard
 
+import androidx.annotation.StringRes
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -8,6 +9,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -53,18 +56,35 @@ import androidx.compose.ui.unit.sp
 import np.com.nepalikeyboard.R
 import np.com.nepalikeyboard.ime.ImeUiState
 import np.com.nepalikeyboard.ime.KeyboardActionSink
+import np.com.nepalikeyboard.ime.VoiceErrorCode
 import np.com.nepalikeyboard.ime.VoiceStatus
 import np.com.nepalikeyboard.ui.theme.KeyboardTokens
 import np.com.nepalikeyboard.ui.theme.LocalKeyboardTokens
 import np.com.nepalikeyboard.ui.theme.devanagariStyle
 import np.com.nepalikeyboard.ui.theme.latinStyle
 
+@StringRes
+internal fun voiceErrorMessageRes(code: VoiceErrorCode?): Int = when (code) {
+    VoiceErrorCode.MODEL_UNAVAILABLE -> R.string.voice_error_model_unavailable
+    VoiceErrorCode.AUDIO_HARDWARE_UNAVAILABLE -> R.string.voice_error_audio_hardware
+    VoiceErrorCode.MIC_INIT_FAILED -> R.string.voice_error_mic_init
+    VoiceErrorCode.MIC_START_FAILED -> R.string.voice_error_mic_start
+    VoiceErrorCode.MIC_READ_ERROR -> R.string.voice_error_mic_read
+    VoiceErrorCode.MIC_CAPTURE_FAILED -> R.string.voice_error_mic_capture
+    VoiceErrorCode.RECOGNITION_FAILED -> R.string.voice_error_recognition
+    VoiceErrorCode.DOWNLOAD_NETWORK_ERROR -> R.string.voice_error_download_network
+    VoiceErrorCode.DOWNLOAD_HTTP_ERROR -> R.string.voice_error_download_server
+    VoiceErrorCode.DOWNLOAD_INTEGRITY_FAILED -> R.string.voice_error_download_integrity
+    null -> R.string.voice_status_error
+}
+
 /**
- * In-window on-device Shrota Swara Nepali voice typing panel.
+ * In-window on-device Nepali voice typing panel.
  *
  * Rendered directly inside [KeyboardHost]'s IME window (never a Compose Popup or Dialog)
  * so focus stays in the target editor throughout dictation.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun VoicePanel(
     state: ImeUiState,
@@ -99,6 +119,7 @@ fun VoicePanel(
                 style = latinStyle(13.sp, FontWeight.SemiBold),
                 color = tokens.functionKeyLabel,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             val statusLabel = when (voice.status) {
                 VoiceStatus.MODEL_NOT_DOWNLOADED -> stringResource(R.string.voice_status_download_needed)
@@ -180,7 +201,10 @@ fun VoicePanel(
                             color = tokens.iconTint,
                             textAlign = TextAlign.Center,
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
                             PanelActionChip(
                                 label = stringResource(R.string.voice_download_action),
                                 tokens = tokens,
@@ -259,7 +283,10 @@ fun VoicePanel(
                             color = tokens.iconTint,
                             textAlign = TextAlign.Center,
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
                             PanelActionChip(
                                 label = stringResource(
                                     if (voice.permissionPermanentlyDenied) {
@@ -303,12 +330,15 @@ fun VoicePanel(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = voice.errorMessage ?: stringResource(R.string.voice_status_error),
+                            text = stringResource(voiceErrorMessageRes(voice.errorCode)),
                             style = latinStyle(13.sp),
                             color = tokens.iconTint,
                             textAlign = TextAlign.Center,
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
                             PanelActionChip(
                                 label = stringResource(R.string.voice_retry),
                                 tokens = tokens,
@@ -367,8 +397,6 @@ fun VoicePanel(
                                 voice.status == VoiceStatus.PROCESSING -> stringResource(R.string.voice_status_processing)
                                 voice.status == VoiceStatus.IDLE && voice.silenceTimedOut ->
                                     stringResource(R.string.voice_silence_timeout)
-                                voice.status == VoiceStatus.IDLE && !voice.errorMessage.isNullOrBlank() ->
-                                    voice.errorMessage
                                 else -> stringResource(R.string.voice_hint_speak)
                             },
                             style = devanagariStyle(14.sp),
@@ -687,6 +715,7 @@ private fun VoicePunctuationKey(
             style = devanagariStyle(16.sp, FontWeight.Medium),
             color = tokens.functionKeyLabel,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

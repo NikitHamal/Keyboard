@@ -8,6 +8,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import np.com.nepalikeyboard.ime.VoiceErrorCode
 import np.com.nepalikeyboard.ime.VoiceStatus
 import np.com.nepalikeyboard.ime.VoiceTypingState
 import org.junit.Assert.assertEquals
@@ -55,8 +56,8 @@ class VoiceTypingManagerTest {
             listener?.onAudioChunk(pcm, pcm.size, level)
         }
 
-        fun fail(message: String) {
-            listener?.onError(message)
+        fun fail(errorCode: VoiceErrorCode, detail: String? = null) {
+            listener?.onError(errorCode, detail)
         }
     }
 
@@ -82,7 +83,33 @@ class VoiceTypingManagerTest {
             val last = manager.state
             assertEquals(VoiceStatus.ERROR, last.status)
             assertTrue(last.systemFallbackAvailable)
-            assertNotNull(last.errorMessage)
+            assertEquals(VoiceErrorCode.MODEL_UNAVAILABLE, last.errorCode)
+        } finally {
+            manager.destroy()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun showError_setsTypedErrorCodeAndPreservesFallback() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val manager = VoiceTypingManager(
+            scope = scope,
+            loadEngine = { null },
+            onStateChanged = {},
+            onFinalTranscript = {},
+            recorderFactory = { FakeCapture() },
+        )
+        try {
+            manager.showError(VoiceErrorCode.DOWNLOAD_HTTP_ERROR, systemFallbackAvailable = true)
+            assertEquals(VoiceStatus.ERROR, manager.state.status)
+            assertEquals(VoiceErrorCode.DOWNLOAD_HTTP_ERROR, manager.state.errorCode)
+            assertTrue(manager.state.systemFallbackAvailable)
+
+            manager.showError(VoiceErrorCode.DOWNLOAD_INTEGRITY_FAILED, systemFallbackAvailable = false)
+            assertEquals(VoiceStatus.ERROR, manager.state.status)
+            assertEquals(VoiceErrorCode.DOWNLOAD_INTEGRITY_FAILED, manager.state.errorCode)
+            assertFalse(manager.state.systemFallbackAvailable)
         } finally {
             manager.destroy()
             scope.cancel()

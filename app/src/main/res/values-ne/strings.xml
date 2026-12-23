@@ -1,0 +1,357 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">नेपाली किबोर्ड</string>
+    <string name="ime_service_label">नेपाली किबोर्ड</string>
+
+    <!-- IME subtypes -->
+    <string name="subtype_nepali_roman">नेपाली (रोमनाइज्ड)</string>
+    <string name="subtype_nepali_native">नेपाली (देवनागरी)</string>
+    <string name="subtype_english">अंग्रेजी (QWERTY)</string>
+
+    <!-- ============================ IME surface ============================ -->
+    <string name="key_space">स्पेस</string>
+    <string name="key_shift">शिफ्ट</string>
+    <string name="key_backspace">मेट्नुहोस्</string>
+    <string name="key_enter">इन्टर</string>
+    <string name="key_emoji">इमोजी</string>
+    <string name="key_clipboard">क्लिपबोर्ड</string>
+    <string name="key_settings">किबोर्ड सेटिङ</string>
+    <string name="key_hide">किबोर्ड लुकाउनुहोस्</string>
+    <string name="key_one_handed">एक हात मोड</string>
+    <string name="key_expand">किबोर्ड फैलाउनुहोस्</string>
+    <string name="key_switch_side">पक्ष बदल्नुहोस्</string>
+    <string name="key_language_switch">भाषा बदल्नुहोस्</string>
+    <string name="key_layout">लेआउट</string>
+    <string name="key_change_mode">टाइपिङ मोड बदल्नुहोस्। हाल: %1$s</string>
+    <string name="key_more_actions">थप किबोर्ड कार्यहरू</string>
+    <string name="key_write_tools">लेखन उपकरण</string>
+    <string name="key_voice">भ्वाइस टाइपिङ</string>
+
+    <string name="voice_title">भ्वाइस टाइपिङ</string>
+    <string name="voice_status_download_needed">मोडेल डाउनलोड भएको छैन</string>
+    <string name="voice_status_downloading">डाउनलोड हुँदै %1$d%%</string>
+    <string name="voice_status_loading">भ्वाइस टाइपिङ खुल्दै…</string>
+    <string name="voice_status_listening">सुन्दैछु…</string>
+    <string name="voice_status_processing">सकिँदैछ…</string>
+    <string name="voice_status_ready">बोल्न माइक थिच्नुहोस्</string>
+    <string name="voice_status_permission">माइक्रोफोन अनुमति चाहिन्छ</string>
+    <string name="voice_status_error">भ्वाइस टाइपिङ त्रुटि</string>
+    <string name="voice_hint_speak">नेपालीमा बोल्नुहोस्… (फोनमै, गोप्य)</string>
+    <string name="voice_download_body">छिटो र अफलाइन भ्वाइस टाइपिङका लागि नेपाली भ्वाइस मोडेल (~३० MB) एकपटक डाउनलोड गर्नुहोस्। तपाईंको आवाज फोनमै रहन्छ।</string>
+    <string name="voice_download_action">डाउनलोड (~३० MB)</string>
+    <string name="voice_downloading_progress">भ्वाइस मोडेल डाउनलोड हुँदै… %1$d / %2$d MB</string>
+    <string name="voice_downloading_hint">एकपटक मात्र डाउनलोड गर्नुपर्छ। त्यसपछि भ्वाइस टाइपिङ पूर्ण रूपमा अफलाइन चल्छ।</string>
+    <string name="voice_permission_body">छिटो र अफलाइन नेपाली भ्वाइस टाइपिङका लागि माइक्रोफोन अनुमति दिनुहोस्। तपाईंको आवाज फोनमै रहन्छ।</string>
+    <string name="voice_permission_allow">माइक अनुमति दिनुहोस्</string>
+    <string name="voice_done">सकियो</string>
+    <string name="voice_speak">बोल्नुहोस्</string>
+    <string name="voice_retry">फेरि प्रयास गर्नुहोस्</string>
+    <string name="voice_cancel">रद्द गर्नुहोस्</string>
+    <string name="voice_system_fallback">प्रणाली भ्वाइस</string>
+    <string name="voice_error_model_unavailable">यो फोनमा भ्वाइस टाइपिङ उपलब्ध भएन। भ्वाइस मोडेल फेरि डाउनलोड गरेर प्रयास गर्नुहोस्।</string>
+    <string name="voice_error_audio_hardware">अहिले माइक्रोफोन उपलब्ध छैन। अडियो प्रयोग गरिरहेका अन्य एप बन्द गरेर फेरि प्रयास गर्नुहोस्।</string>
+    <string name="voice_error_mic_init">माइक्रोफोन खोल्न सकिएन। माइक्रोफोन अनुमति जाँचेर फेरि प्रयास गर्नुहोस्।</string>
+    <string name="voice_error_mic_start">रेकर्डिङ सुरु गर्न सकिएन। फेरि प्रयास गर्नुहोस् थिच्नुहोस्।</string>
+    <string name="voice_error_mic_read">माइक्रोफोन जडान टुट्यो। बोल्न जारी राख्न फेरि प्रयास गर्नुहोस् थिच्नुहोस्।</string>
+    <string name="voice_error_mic_capture">माइक्रोफोनबाट आवाज लिन सकिएन। फेरि प्रयास गर्नुहोस् थिच्नुहोस्।</string>
+    <string name="voice_error_recognition">तपाईंको बोली बुझ्न सकिएन। फेरि प्रयास गर्नुहोस् र स्पष्टसँग बोल्नुहोस्।</string>
+    <string name="voice_error_download_network">भ्वाइस मोडेल डाउनलोड हुन सकेन। इन्टरनेट जडान जाँचेर फेरि प्रयास गर्नुहोस्।</string>
+    <string name="voice_error_download_server">अहिले भ्वाइस मोडेल सर्भरमा जडान हुन सकेन। कृपया केही समयपछि फेरि प्रयास गर्नुहोस्।</string>
+    <string name="voice_error_download_integrity">डाउनलोड भएको भ्वाइस मोडेल अपूरो भयो। राम्ररी डाउनलोड गर्न फेरि प्रयास गर्नुहोस् थिच्नुहोस्।</string>
+    <string name="ime_startup_error">नेपाली किबोर्ड सुरु हुन सकेन। कृपया किबोर्ड फेरि खोल्नुहोस् वा क्र्यास लग हेर्न %1$s &gt; %2$s खोल्नुहोस्।</string>
+
+    <string name="write_fix">सुधार्नुहोस्</string>
+    <string name="write_replace">बदल्नुहोस्</string>
+    <string name="write_hint">छानिएको पाठ वा पूरै बक्स जाँच्न सुधार्नुहोस् थिच्नुहोस्। कुनै पनि विवरण फोनबाहिर जाँदैन।</string>
+    <string name="write_working">जाँचिँदैछ…</string>
+    <string name="write_no_text">सुधार्ने पाठ छैन। पहिले केही नेपाली पाठ लेख्नुहोस् वा छान्नुहोस्।</string>
+    <string name="write_unchanged">ठीक छ। बदल्नुपर्ने केही छैन।</string>
+    <string name="write_scope_selection">छानिएको पाठ</string>
+    <string name="write_scope_field">पूरै पाठ</string>
+    <string name="undo_action">पूर्ववत्</string>
+
+    <string name="action_default">इन्टर</string>
+    <string name="action_none">इन्टर</string>
+    <string name="action_go">जानुहोस्</string>
+    <string name="action_search">खोज्नुहोस्</string>
+    <string name="action_send">पठाउनुहोस्</string>
+    <string name="action_next">अर्को</string>
+    <string name="action_previous">अघिल्लो</string>
+    <string name="action_done">सकियो</string>
+
+
+    <string name="secure_field_notice">गोप्य बक्स। सिकाइ बन्द छ।</string>
+    <string name="clipboard_secure_notice">गोप्य बक्समा क्लिपबोर्ड इतिहास उपलब्ध हुँदैन</string>
+    <string name="clipboard_empty">अहिलेसम्म केही कपी गरिएको छैन। जुनसुकै एपमा पाठ कपी गरेपछि यहाँ देखिन्छ।</string>
+    <string name="clipboard_clear_all">सबै मेटाउनुहोस्</string>
+    <string name="clipboard_remove_item">हटाउनुहोस्</string>
+    <string name="clipboard_pin_item">पिन गर्नुहोस्</string>
+    <string name="clipboard_header">क्लिपबोर्ड इतिहास</string>
+
+    <string name="emoji_search_hint">इमोजी खोज्नुहोस्</string>
+    <string name="emoji_empty">खोजीसँग मिल्ने इमोजी भेटिएन।</string>
+    <string name="emoji_category_recent">भर्खरका</string>
+    <string name="emoji_category_smileys">अनुहार</string>
+    <string name="emoji_category_people">मानिस</string>
+    <string name="emoji_category_animals">जनावर</string>
+    <string name="emoji_category_food">खाना</string>
+    <string name="emoji_category_travel">यात्रा</string>
+    <string name="emoji_category_activities">गतिविधि</string>
+    <string name="emoji_category_objects">वस्तुहरू</string>
+    <string name="emoji_category_symbols">चिह्नहरू</string>
+    <string name="emoji_category_flags">झण्डा</string>
+    <string name="emoji_recent_clear">भर्खरका मेटाउनुहोस्</string>
+
+    <string name="one_handed_left">बायाँ</string>
+    <string name="one_handed_right">दायाँ</string>
+    <string name="one_handed_off">पूरै चौडाइ</string>
+
+    <string name="language_roman">नेपाली (रोमन)</string>
+
+    <string name="layout_sheet_title">किबोर्ड लेआउट र लिपि</string>
+    <string name="current_layout">हालको लेआउट</string>
+
+    <!-- ========================= Settings activity ========================= -->
+    <string name="settings_title">नेपाली किबोर्ड</string>
+    <string name="settings_subtitle">नेपाली र अंग्रेजीका लागि अफलाइन, गोप्य, फोनमै चल्ने टाइपिङ</string>
+
+    <string name="nav_setup">किबोर्ड सेटअप</string>
+    <string name="nav_typing">टाइपिङ</string>
+    <string name="nav_layout">लेआउट</string>
+    <string name="nav_feedback">आवाज र कम्पन</string>
+    <string name="nav_dictionary">शब्दकोश</string>
+    <string name="nav_privacy">गोपनीयता</string>
+
+    <!-- Onboarding -->
+    <string name="onboarding_step_of">चरण %1$d / %2$d</string>
+    <string name="onboarding_back">पछाडि</string>
+
+
+    <string name="onboarding_enable_title">नेपाली किबोर्ड चालु गर्नुहोस्</string>
+    <string name="onboarding_enable_body">एन्ड्रोइड सेटिङमा गएर नेपाली किबोर्ड चालु गर्नुहोस्। त्यसपछि छान्नका लागि यहाँ फर्कनुहोस्।</string>
+    <string name="onboarding_enable_action">किबोर्ड सेटिङ खोल्नुहोस्</string>
+
+    <string name="onboarding_select_title">नेपाली किबोर्ड छान्नुहोस्</string>
+    <string name="onboarding_select_body">सूचीबाट नेपाली किबोर्ड छान्नुहोस्। तपाईं जुनसुकै बेला अर्को किबोर्डमा फर्कन सक्नुहुन्छ।</string>
+    <string name="onboarding_select_action">किबोर्ड छान्नुहोस्</string>
+
+    <string name="onboarding_done_body">जुनसुकै लेख्ने ठाउँ खोलेर टाइप गर्न सुरु गर्नुहोस्। रोमनमा dhanyabad, gyaan वा kshya लेखेर हेर्नुहोस्। क्याप्स लकका लागि शिफ्ट थिचिराख्नुहोस्, कर्सर सार्न स्पेसबारमा औँला सार्नुहोस्, र पूरै शब्द मेट्न डिलिटबाट बायाँ स्वाइप गर्नुहोस्।</string>
+
+
+    <!-- Typing sandbox -->
+    <string name="sandbox_title">टाइपिङ अभ्यास</string>
+    <string name="sandbox_hint">namaste वा dhanyabad लेखेर हेर्नुहोस्</string>
+    <string name="sandbox_clear">मेटाउनुहोस्</string>
+    <string name="sandbox_engine_loading">शब्दकोश खुल्दैछ…</string>
+
+    <!-- Layout section -->
+    <string name="setting_keyboard_height">किबोर्डको उचाइ</string>
+    <string name="setting_keyboard_height_desc">तपाईंको हातलाई सहज हुने गरी कुञ्जीको उचाइ मिलाउनुहोस्।</string>
+    <string name="setting_default_layout">पूर्वनिर्धारित लेआउट</string>
+    <string name="setting_number_row">अङ्क पङ्क्ति</string>
+    <string name="setting_number_row_desc">अक्षरहरूमाथि सधैँ देखिने ०–९ को पङ्क्ति देखाउनुहोस्।</string>
+    <string name="setting_one_handed">एक हात मोड</string>
+    <string name="setting_one_handed_desc">बूढी औँलाले सहजै टाइप गर्न किबोर्डलाई एक छेउमा सार्नुहोस्।</string>
+    <string name="setting_suggestions">सुझाव र अनुमान</string>
+    <string name="setting_suggestions_desc">किबोर्डमाथि शब्द सुझाव पट्टी देखाउनुहोस्।</string>
+    <string name="setting_smart_utilities">नेपाली स्मार्ट सुविधाहरू</string>
+    <string name="setting_smart_utilities_desc">विक्रम संवत् मिति, रुपैयाँको अक्षर रूप र जग्गा नाप रूपान्तरणका सुझाव देखाउनुहोस्।</string>
+    <string name="setting_auto_capitalization">स्वतः ठूलो अक्षर</string>
+    <string name="setting_auto_capitalization_desc">वाक्यको पहिलो अंग्रेजी अक्षर स्वतः ठूलो बनाउनुहोस्।</string>
+    <string name="setting_auto_correct">स्वतः सुधार</string>
+    <string name="setting_auto_correct_desc">स्पष्ट हिज्जे गल्तीमा शब्दकोशको शीर्ष सुझाव प्रयोग गर्नुहोस्।</string>
+    <string name="setting_devanagari_numerals">देवनागरी अङ्क</string>
+    <string name="setting_devanagari_numerals_desc">नेपाली लेआउटमा 0 1 2 को सट्टा ० १ २ … टाइप गर्नुहोस्।</string>
+    <string name="setting_show_toolbar">टुलबार पङ्क्ति</string>
+    <string name="setting_show_toolbar_desc">कुञ्जीमाथि इमोजी, लेखन उपकरण, क्लिपबोर्ड र सेटिङ देखाउनुहोस्।</string>
+
+    <!-- Gestures section -->
+    <string name="setting_cursor_drag">कर्सर सार्नुहोस्</string>
+    <string name="setting_cursor_drag_desc">स्पेसबारमा औँला बायाँ वा दायाँ सार्नुहोस्।</string>
+    <string name="setting_swipe_delete">पूरै शब्द मेट्नुहोस्</string>
+    <string name="setting_swipe_delete_desc">डिलिट कुञ्जीबाट बायाँतिर स्वाइप गर्नुहोस्।</string>
+    <string name="setting_cursor_sensitivity">कर्सर सर्ने गति</string>
+    <string name="setting_long_press_symbols">चिह्नका लागि थिचिराख्नुहोस्</string>
+    <string name="setting_long_press_symbols_desc">अङ्क, मात्रा र थप चिह्न पाउन कुञ्जी थिचिराख्नुहोस्।</string>
+
+    <!-- Theme section -->
+    <string name="setting_theme_mode">रूपरङ्ग</string>
+    <string name="setting_dynamic_color">वालपेपर रङ प्रयोग गर्नुहोस्</string>
+    <string name="setting_dynamic_color_desc">तल कुनै रङ प्यालेट छान्दा यो बन्द हुन्छ।</string>
+    <string name="setting_palette">रङहरू</string>
+    <string name="setting_key_rounding">कुनाको गोलाइ</string>
+    <string name="theme_system">प्रणाली</string>
+    <string name="theme_light">उज्यालो</string>
+    <string name="theme_dark">अँध्यारो</string>
+    <string name="theme_amoled">गाढा कालो</string>
+    <string name="palette_himalaya">हिमालय</string>
+    <string name="palette_rhododendron">लालीगुराँस</string>
+    <string name="palette_mustard">तोरीबारी</string>
+    <string name="palette_indigo">काठमाडौँ निलो</string>
+
+    <!-- Feedback section -->
+    <string name="feedback_section_vibration">कम्पन</string>
+    <string name="feedback_section_sound">आवाज</string>
+    <string name="setting_haptics">कुञ्जी थिच्दा कम्पन</string>
+    <string name="setting_show_gestures_header">इशाराहरू</string>
+    <string name="setting_haptics_desc">प्रत्येक कुञ्जी र इशारामा हल्का कम्पन।</string>
+    <string name="setting_sound">कुञ्जी थिच्दा आवाज</string>
+    <string name="setting_sound_desc">प्रत्येक कुञ्जीमा प्रणालीअनुसार हल्का क्लिक आवाज बजाउनुहोस्।</string>
+    <string name="feedback_light">हल्का</string>
+    <string name="feedback_medium">मध्यम</string>
+    <string name="feedback_strong">कड़ा</string>
+
+    <!-- Dictionary -->
+    <string name="dictionary_title">व्यक्तिगत शब्दकोश</string>
+    <string name="dictionary_body">तपाईंले बारम्बार प्रयोग गर्ने नाम र शब्द थप्नुहोस्। टाइप गर्दा सुझाव पाउन रोमन हिज्जे पनि राख्न सक्नुहुन्छ।</string>
+    <string name="dictionary_add">शब्द थप्नुहोस्</string>
+    <string name="dictionary_word_hint">देवनागरीमा शब्द</string>
+    <string name="dictionary_roman_hint">रोमन हिज्जे (ऐच्छिक)</string>
+    <string name="dictionary_empty">अहिलेसम्म व्यक्तिगत शब्द थपिएको छैन।</string>
+    <string name="dictionary_learned_header">सिकेका शब्दहरू (%1$d)</string>
+    <string name="dictionary_clear_learning">सबै शब्द बिर्सनुहोस्</string>
+
+    <!-- Privacy -->
+    <string name="privacy_title">तपाईंको डेटा</string>
+    <string name="privacy_no_internet">टाइपिङ, सुझाव, लेखन उपकरण र भ्वाइस पहिचान सबै तपाईंको फोनमै चल्छन्, कुनै डेटा संकलन हुँदैन। ऐच्छिक नेपाली भ्वाइस मोडेल एकपटक डाउनलोड गर्दा मात्र इन्टरनेट प्रयोग हुन्छ।</string>
+    <string name="privacy_on_device">यही फोनमा सुरक्षित</string>
+    <string name="privacy_no_retention">सेभ गरिएका शब्द, सिकेका हिज्जे, क्लिपबोर्ड इतिहास र भर्खरका इमोजी यहीँ रहन्छन्। अभ्यास पाठ बाहिर निस्कँदा मेटिन्छ।</string>
+    <string name="privacy_secure_fields">पासवर्ड र अन्य गोप्य बक्समा सुझाव, सिकाइ र क्लिपबोर्ड स्वतः बन्द रहन्छन्।</string>
+    <string name="privacy_reset_title">रिसेट</string>
+    <string name="privacy_reset_body">पूर्वनिर्धारित सेटिङ फर्काउनुहोस् र सेभ तथा सिकेका शब्द, क्लिपबोर्ड इतिहास र भर्खरका इमोजी मेटाउनुहोस्। यो कार्य पूर्ववत् गर्न सकिँदैन।</string>
+    <string name="privacy_reset_action">किबोर्ड रिसेट गर्नुहोस्</string>
+    <string name="privacy_reset_done">किबोर्ड रिसेट भयो</string>
+    <string name="about_version">संस्करण %1$s</string>
+    <string name="about_build">बिल्ड प्रकार · %1$s</string>
+
+    <string name="common_cancel">रद्द गर्नुहोस्</string>
+    <string name="common_save">सेभ गर्नुहोस्</string>
+    <string name="common_close">बन्द गर्नुहोस्</string>
+    <string name="common_default">पूर्वनिर्धारित</string>
+    <string name="setting_join_padayog">नेपाली विभक्ति स्वतः जोड्नुहोस्</string>
+    <string name="setting_join_padayog_desc">नेपालीमा शब्द र विभक्ति जोड्नुहोस्, जस्तै “ram ko” लेख्दा रामको बन्छ।</string>
+    <string name="tinylm_ready">टाइपिङ इन्जिन तयार \u00B7 फोनमै \u00B7 अफलाइन</string>
+    <string name="tinylm_loading">टाइपिङ इन्जिन तयार हुँदै\u2026</string>
+    <string name="setting_app_language">एपको भाषा</string>
+    <string name="setting_app_language_desc">मेनु, सेटिङ र किबोर्ड प्यानलका लागि भाषा छान्नुहोस्।</string>
+    <string name="app_language_system">प्रणालीअनुसार</string>
+
+    <string name="nav_home">गृहपृष्ठ</string>
+    <string name="nav_style">शैली</string>
+    <string name="nav_words">शब्दहरू</string>
+    <string name="nav_settings">सेटिङ</string>
+    <string name="nav_about">बारेमा</string>
+    <string name="nav_diagnostics">निदान</string>
+    <string name="keyboard_group">किबोर्ड</string>
+    <string name="layout_summary">भाषा, कुञ्जी पङ्क्ति, उचाइ र एक हात मोड</string>
+    <string name="typing_summary">सुझाव, इशारा र क्लिपबोर्ड इतिहास</string>
+    <string name="feedback_summary">कुञ्जीको आवाज र कम्पन मिलाउनुहोस्</string>
+    <string name="privacy_summary">स्थानीय भण्डारण, गोप्य बक्स र रिसेट</string>
+    <string name="diagnostics_summary">टाइपिङ गति, शब्दकोश र क्र्यास लग</string>
+    <string name="about_summary">एप विवरण</string>
+    <string name="app_id">एप्लिकेसन आईडी</string>
+    <string name="keyboard_active">नेपाली किबोर्ड सक्रिय छ</string>
+    <string name="home_hint">रोमन मोडमा namaste लेखेर स्पेस थिच्दा नमस्ते लेखिन्छ।</string>
+    <string name="try_keyboard">आफ्नो किबोर्ड परीक्षण गर्नुहोस्</string>
+    <string name="practice_summary">सेटअप गर्नुअघि नै शब्द सेभ नगरी कुञ्जी चलाएर हेर्नुहोस्।</string>
+    <string name="home_privacy">अफलाइन चल्छ</string>
+    <string name="home_privacy_detail">तपाईंले टाइप गरेको कुरा यही फोनमै रहन्छ।</string>
+    <string name="choose_input">किबोर्ड बदल्नुहोस्</string>
+    <string name="engine_title">टाइपिङ इन्जिन</string>
+    <string name="engine_model">फोनमै चल्ने इन्जिन</string>
+    <string name="engine_waiting">खुल्दैछ…</string>
+    <string name="engine_ensemble">तयार (उन्नत)</string>
+    <string name="engine_pro">तयार (सङ्क्षिप्त)</string>
+    <string name="engine_count">%1$d निर्मित · %2$d सिकेका</string>
+    <string name="engine_speed">सुझाव गति</string>
+    <string name="engine_no_keys">गति हेर्न केही शब्द टाइप गरेर ताजा गर्नुहोस्।</string>
+    <string name="refresh">ताजा गर्नुहोस्</string>
+    <string name="crash_log">क्र्यास लग</string>
+    <string name="crash_empty">कुनै क्र्यास रेकर्ड छैन।</string>
+    <string name="crash_copy">लग कपी गर्नुहोस्</string>
+    <string name="crash_share">लग सेयर गर्नुहोस्</string>
+    <string name="crash_clear">लग मेटाउनुहोस्</string>
+    <string name="key_shape">कुञ्जीको आकार</string>
+    <string name="key_preview">किबोर्ड पूर्वावलोकन</string>
+    <string name="transliteration_title">स्वतः नेपाली रूपान्तरण</string>
+    <string name="transliteration_description">उच्चारणअनुसार नेपाली टाइप गर्नुहोस्। रोमन अक्षरमै राख्न र चाहेको बेला मात्र सुझाव छान्न यो बन्द गर्नुहोस्।</string>
+    <string name="practice_start">यहाँ टाइप गर्नुहोस्</string>
+    <string name="practice_preview">तपाईंको पाठ यहाँ देखिन्छ र बाहिर निस्कँदा मेटिन्छ।</string>
+    <string name="transliteration_on">स्वतः नेपाली: चालु</string>
+    <string name="transliteration_off">स्वतः नेपाली: बन्द</string>
+    <string name="transliteration_on_short">नेपाली बनाउन स्पेस, विरामचिह्न वा सुझाव थिच्नुहोस्</string>
+    <string name="transliteration_off_short">अंग्रेजी पाठ राख्नुहोस्; नेपाली बनाउन सुझाव थिच्नुहोस्</string>
+    <string name="clipboard_off">क्लिपबोर्ड इतिहास बन्द छ। सेटिङको टाइपिङ खण्डबाट चालु गर्नुहोस्।</string>
+    <string name="clipboard_unpin">पिन हटाउनुहोस्</string>
+    <string name="recent_empty">भर्खर प्रयोग गरेका इमोजी यहाँ देखिनेछन्।</string>
+    <string name="show_candidates">सुझाव देखाउनुहोस्</string>
+    <string name="show_tools">किबोर्ड उपकरण देखाउनुहोस्</string>
+    <string name="one_handed_width">कुञ्जी क्षेत्रको चौडाइ</string>
+    <string name="roman_short">रोमन</string>
+    <string name="saved_words">सेभ गरिएका शब्द (%1$d)</string>
+    <string name="remove_word">%1$s हटाउनुहोस्</string>
+    <string name="forget_explanation">यसले तपाईंले सेभ गरेका शब्द र किबोर्डले सिकेका सबै कुरा मेटाउँछ। यसलाई पूर्ववत् गर्न सकिँदैन।</string>
+    <string name="test_feedback">कुञ्जी थिचेर हेर्नुहोस्</string>
+    <string name="keyboard_size">आकार</string>
+    <string name="typing_help">टाइपिङ सहायता</string>
+    <string name="clipboard_description">छिटो पेस्ट गर्न भर्खर कपी गरिएका पाठ यही फोनमा राख्नुहोस्।</string>
+    <string name="secure_title">गोप्य बक्सहरू</string>
+
+    <!-- Phonetic guide -->
+    <string name="nav_guide">ध्वन्यात्मक गाइड</string>
+    <string name="guide_summary">स्वर, व्यञ्जन, संयुक्ताक्षर र विशेष चिह्नहरू</string>
+    <string name="guide_button">गाइड</string>
+    <string name="guide_tab_vowels">स्वर</string>
+    <string name="guide_tab_consonants">व्यञ्जन</string>
+    <string name="guide_tab_specials">विशेष</string>
+    <string name="guide_intro">नेपाली लेख्न रोमन अक्षरमा उच्चारणअनुसार टाइप गर्नुहोस्। तल स्वर, व्यञ्जन, संयुक्ताक्षर र विशेष चिह्न हेर्नुहोस्।</string>
+    <string name="guide_ksha_label">संयुक्ताक्षर क्ष</string>
+    <string name="guide_tra_label">संयुक्ताक्षर त्र</string>
+    <string name="guide_gya_label">संयुक्ताक्षर ज्ञ</string>
+    <string name="guide_shra_label">संयुक्ताक्षर श्र</string>
+    <string name="guide_ri_label">स्वर ऋ</string>
+    <string name="guide_halanta_label">हलन्त (आधा अक्षर)</string>
+    <string name="guide_chandrabindu_label">चन्द्रबिन्दु</string>
+    <string name="guide_chandrabindu_roman">अनुनासिक</string>
+    <string name="guide_anusvara_label">अनुस्वार</string>
+    <string name="guide_danda_label">पूर्ण विराम</string>
+    <string name="guide_danda_roman">. वा |</string>
+    <string name="setting_nepanglish_chat_keep">अंग्रेजी च्याट शब्द राख्नुहोस्</string>
+    <string name="setting_nepanglish_chat_keep_desc">lmao, idk, ngl, bro र lol जस्ता च्याट शब्द अंग्रेजीमै राख्नुहोस्। सुझावमा देवनागरी पनि उपलब्ध रहन्छ।</string>
+    <string name="chat_keep_on">अंग्रेजी च्याट: राख्ने</string>
+    <string name="chat_keep_off">अंग्रेजी च्याट: नेपालीमा</string>
+    <string name="voice_cancel_download">डाउनलोड रद्द गर्नुहोस्</string>
+    <string name="voice_permission_denied_body">माइक्रोफोन अनुमति अस्वीकार गरिएको छ। आवाज टाइपको लागि माइक्रोफोन पहुँच खोल्न एप सेटिङ खोल्नुहोस्।</string>
+    <string name="voice_permission_open_settings">एप सेटिङ खोल्नुहोस्</string>
+    <string name="voice_silence_timeout">कुनै आवाज सुनिएन। फेरि प्रयास गर्न बोल्नुहोस् थिच्नुहोस्।</string>
+    <string name="voice_status_no_speech">कुनै आवाज सुनिएन</string>
+    <string name="voice_punct_danda">पूर्णविराम थप्नुहोस्</string>
+    <string name="voice_punct_comma">अल्पविराम थप्नुहोस्</string>
+    <string name="voice_punct_question">प्रश्नवाचक चिह्न थप्नुहोस्</string>
+    <string name="voice_punct_newline">नयाँ हरफ थप्नुहोस्</string>
+    <string name="voice_aed_download_chip">+AED (5.5 MB)</string>
+    <string name="voice_aed_downloading">AED…</string>
+    <string name="emoji_search_clear">खोजी मेटाउनुहोस्</string>
+    <string name="emoji_search_back">इमोजीमा फर्कनुहोस्</string>
+    <string name="emoji_skin_tone_picker">छालाको रङ छान्नुहोस्</string>
+    <string name="nav_voice">आवाज टाइप</string>
+    <string name="voice_settings_summary">अफलाइन नेपाली आवाज मोडेल, वाइ-फाइ र भण्डारण</string>
+    <string name="voice_model_card_title">नेपाली आवाज मोडेल</string>
+    <string name="voice_model_card_subtitle">%1$s · यो फोनमा १००%% अफलाइन</string>
+    <string name="voice_model_status_ready">डाउनलोड भइसकेको र तयार छ (डिस्कमा %1$s)</string>
+    <string name="voice_model_status_not_downloaded">अहिलेसम्म डाउनलोड भएको छैन</string>
+    <string name="voice_model_status_partial">रोकिएको छ (डिस्कमा %1$s सुरक्षित)</string>
+    <string name="voice_model_status_waiting_wifi">वाइ-फाइको प्रतीक्षामा… %1$d / %2$d MB</string>
+    <string name="voice_model_background_hint">एप बदले पनि पृष्ठभूमिमा जारी रहन्छ</string>
+    <string name="voice_model_download_action">आवाज मोडेल डाउनलोड (~३० MB)</string>
+    <string name="voice_model_resume_action">डाउनलोड जारी राख्नुहोस्</string>
+    <string name="voice_model_retry_action">डाउनलोड फेरि प्रयास गर्नुहोस्</string>
+    <string name="voice_model_wifi_only">वाइ-फाइमा मात्र डाउनलोड गर्नुहोस्</string>
+    <string name="voice_model_mic_permission">माइक्रोफोन अनुमति</string>
+    <string name="voice_model_mic_allowed">अनुमति छ</string>
+    <string name="voice_model_mic_not_allowed">अनुमति छैन</string>
+    <string name="voice_model_app_settings">एप सेटिङ</string>
+    <string name="voice_model_delete_action">डाउनलोड गरिएको मोडेल मेटाउनुहोस्</string>
+    <string name="voice_model_delete_confirm">भण्डारण खाली गर्न यो फोनबाट डाउनलोड गरिएको नेपाली आवाज मोडेल हटाउने हो? तपाईं पछि फेरि डाउनलोड गर्न सक्नुहुन्छ।</string>
+    <string name="voice_model_deleted">आवाज मोडेल मेटाइयो</string>
+</resources>

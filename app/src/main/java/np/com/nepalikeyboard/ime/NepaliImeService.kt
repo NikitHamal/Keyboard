@@ -23,11 +23,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import np.com.nepalikeyboard.R
 import np.com.nepalikeyboard.keyboard.KeyboardHost
 import np.com.nepalikeyboard.settings.SettingsActivity
 import np.com.nepalikeyboard.ui.theme.NepaliKeyboardTheme
+import np.com.nepalikeyboard.util.AppLocaleManager
 import np.com.nepalikeyboard.util.CrashLog
 import np.com.nepalikeyboard.util.KeyboardLog
+import np.com.nepalikeyboard.util.ProvideAppLocale
 
 /**
  * The input method service.
@@ -138,12 +141,14 @@ class NepaliImeService : InputMethodService(), ImeHost {
             setContent {
                 val uiState by keyboardController.state.collectAsStateWithLifecycle()
                 val navInset = navInsetPx.intValue
-                NepaliKeyboardTheme(snapshot = uiState.theme) {
-                    KeyboardHost(
-                        state = uiState,
-                        sink = keyboardController,
-                        bottomInsetPx = navInset,
-                    )
+                ProvideAppLocale(uiState.theme.appLanguage) {
+                    NepaliKeyboardTheme(snapshot = uiState.theme) {
+                        KeyboardHost(
+                            state = uiState,
+                            sink = keyboardController,
+                            bottomInsetPx = navInset,
+                        )
+                    }
                 }
             }
         }
@@ -151,12 +156,23 @@ class NepaliImeService : InputMethodService(), ImeHost {
         return root
     }
 
-    private fun fallbackView(error: Throwable): View = android.widget.TextView(this).apply {
-        text = "Keyboard failed to start:\n${error::class.java.simpleName}: ${error.message}\n(see Settings > More > Crash log)"
-        setPadding(32, 32, 32, 32)
-        setTextColor(Color.WHITE)
-        setBackgroundColor(Color.DKGRAY)
-        textSize = 13f
+    private fun fallbackView(error: Throwable): View {
+        val localizedContext = if (::runtime.isInitialized) {
+            AppLocaleManager.wrapContext(this, runtime.settings.current.appLanguage)
+        } else {
+            this
+        }
+        return android.widget.TextView(localizedContext).apply {
+            text = localizedContext.getString(
+                R.string.ime_startup_error,
+                localizedContext.getString(R.string.nav_settings),
+                localizedContext.getString(R.string.nav_diagnostics),
+            )
+            setPadding(32, 32, 32, 32)
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.DKGRAY)
+            textSize = 13f
+        }
     }
 
     override fun onStartInput(info: EditorInfo?, restarting: Boolean) {
@@ -171,6 +187,12 @@ class NepaliImeService : InputMethodService(), ImeHost {
         super.onStartInputView(info, restarting)
         if (info != null) {
             currentDescriptor = EditorDescriptor.from(info)
+        }
+        val systemLocale = AppLocaleManager.readSystemAppLocale(this)
+        if (systemLocale != null && systemLocale != runtime.settings.current.appLanguage) {
+            serviceScope.launch {
+                runtime.settings.setAppLanguage(systemLocale)
+            }
         }
         bridge?.onInputViewShown()
         applyCurrentHeight()
