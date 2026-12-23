@@ -51,6 +51,12 @@
     <string name="voice_retry">Try again</string>
     <string name="voice_cancel">Cancel</string>
     <string name="voice_system_fallback">System voice</string>
+    <string name="voice_punct_danda">Insert purna biram</string>
+    <string name="voice_punct_comma">Insert comma</string>
+    <string name="voice_punct_question">Insert question mark</string>
+    <string name="voice_punct_newline">Insert new line</string>
+    <string name="voice_aed_download_chip">+AED (5.5 MB)</string>
+    <string name="voice_aed_downloading">AED…</string>
 
     <string name="write_fix">Fix</string>
     <string name="write_replace">Replace</string>

@@ -71,6 +71,8 @@ data class VoiceTypingState(
     val downloadProgress: Float = 0f,
     val downloadedMb: Int = 0,
     val totalMb: Int = 30,
+    val aedRescorerReady: Boolean = false,
+    val aedDownloading: Boolean = false,
 )
 
 /** The on-device writing tools (see `tlm/TextTools.kt`). */
@@ -311,11 +313,17 @@ interface KeyboardActionSink : ImeKeySink {
     /** Deletes the last committed word/character from inside the voice panel. */
     fun onVoiceBackspaceRequested() = Unit
 
+    /** Inserts a quick punctuation symbol or newline (`।`, `,`, `?`, `\n`) without closing voice mode. */
+    fun onVoicePunctuationRequested(symbol: String) = Unit
+
     /** Requests RECORD_AUDIO permission from inside the voice panel. */
     fun onVoicePermissionRequested() = Unit
 
     /** Downloads the Shrota Swara Nepali voice model (~30 MB) on demand. */
     fun onVoiceDownloadRequested() = Unit
+
+    /** Downloads the optional Shrota Swara AED rescorer (~5.49 MB) on demand. */
+    fun onVoiceAedDownloadRequested() = Unit
 
     /** Hands off to an enabled system voice IME subtype as a fallback. */
     fun onVoiceSystemFallbackRequested() = Unit
