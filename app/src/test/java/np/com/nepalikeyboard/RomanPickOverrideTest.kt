@@ -269,6 +269,19 @@ class RomanPickOverrideTest {
         repo.awaitSnapshot()
         assertNull(repo.preferredRomanOverride("sharma"))
 
+        // Incognito (noPersonalizedLearning) field must never record an override either.
+        assertFalse(
+            KeyboardController.recordExplicitRomanSelection(
+                learning = repo,
+                roman = "sharma",
+                candidate = candidate3,
+                sensitive = false,
+                noPersonalizedLearning = true,
+            ),
+        )
+        repo.awaitSnapshot()
+        assertNull(repo.preferredRomanOverride("sharma"))
+
         // Non-sensitive explicit selection records the override.
         assertTrue(
             KeyboardController.recordExplicitRomanSelection(

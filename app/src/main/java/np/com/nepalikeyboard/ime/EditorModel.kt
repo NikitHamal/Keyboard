@@ -32,6 +32,7 @@ enum class EditorKind {
 data class EditorDescriptor(
     val kind: EditorKind,
     val sensitive: Boolean,
+    val noPersonalizedLearning: Boolean = false,
     val autoCorrectAllowed: Boolean,
     val sentenceCapitalization: Boolean,
     val multiline: Boolean,
@@ -47,10 +48,18 @@ data class EditorDescriptor(
         get() = multiline || noEnterAction || action == EditorInfo.IME_ACTION_NONE ||
             action == EditorInfo.IME_ACTION_UNSPECIFIED
 
+    /**
+     * True when the editor allows persisting user typing data (personal dictionary,
+     * bigrams, explicit Roman overrides, emoji recents, and clipboard capture).
+     */
+    val learningAllowed: Boolean
+        get() = !sensitive && !noPersonalizedLearning
+
     companion object {
         val Text = EditorDescriptor(
             kind = EditorKind.TEXT,
             sensitive = false,
+            noPersonalizedLearning = false,
             autoCorrectAllowed = true,
             sentenceCapitalization = true,
             multiline = false,
@@ -73,7 +82,7 @@ data class EditorDescriptor(
                 val variation = inputType and InputType.TYPE_MASK_VARIATION
                 val clazz = inputType and InputType.TYPE_MASK_CLASS
 
-                val sensitive = isSensitive(inputType, info)
+                val sensitive = isSensitive(inputType)
                 val kind = classify(clazz, variation, sensitive)
                 val multiline = (inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0 &&
                     (clazz == InputType.TYPE_CLASS_TEXT)
@@ -87,6 +96,7 @@ data class EditorDescriptor(
                 EditorDescriptor(
                     kind = kind,
                     sensitive = sensitive,
+                    noPersonalizedLearning = personalizedLearningBlocked,
                     autoCorrectAllowed = !sensitive && !personalizedLearningBlocked &&
                         (clazz == InputType.TYPE_CLASS_TEXT),
                     sentenceCapitalization =
@@ -105,7 +115,7 @@ data class EditorDescriptor(
             }
         }
 
-        private fun isSensitive(inputType: Int, info: EditorInfo): Boolean {
+        private fun isSensitive(inputType: Int): Boolean {
             val variation = inputType and InputType.TYPE_MASK_VARIATION
             val clazz = inputType and InputType.TYPE_MASK_CLASS
             if (clazz == InputType.TYPE_CLASS_TEXT) {
@@ -121,9 +131,6 @@ data class EditorDescriptor(
             ) {
                 return true
             }
-            // Fields that explicitly opt out of personalized learning are treated
-            // as sensitive: no suggestions, no learning, no clipboard capture.
-            if ((info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0) return true
             return false
         }
 
