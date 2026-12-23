@@ -73,27 +73,58 @@ public enum KeyboardTheme: String, CaseIterable, Identifiable, Sendable {
 }
 
 public final class KeyboardPreferences: ObservableObject {
+    public static let appGroupIdentifier = "group.np.com.nepalikeyboard.ios"
     public static let themeKey = "nepali_keyboard_theme"
     public static let padayogKey = "nepali_keyboard_join_padayog"
 
+    public static func sharedDefaults() -> UserDefaults {
+        UserDefaults(suiteName: appGroupIdentifier) ?? .standard
+    }
+
     private let defaults: UserDefaults
+    private var isReloading = false
 
     @Published public var theme: KeyboardTheme {
-        didSet { defaults.set(theme.rawValue, forKey: Self.themeKey) }
+        didSet {
+            guard !isReloading else { return }
+            defaults.set(theme.rawValue, forKey: Self.themeKey)
+        }
     }
 
     @Published public var joinPadayog: Bool {
-        didSet { defaults.set(joinPadayog, forKey: Self.padayogKey) }
+        didSet {
+            guard !isReloading else { return }
+            defaults.set(joinPadayog, forKey: Self.padayogKey)
+        }
     }
 
-    public init(defaults: UserDefaults = .standard) {
+    public init(defaults: UserDefaults = KeyboardPreferences.sharedDefaults()) {
         self.defaults = defaults
-        let storedTheme = defaults.string(forKey: Self.themeKey).flatMap(KeyboardTheme.init(rawValue:)) ?? .system
-        self.theme = storedTheme
-        if defaults.object(forKey: Self.padayogKey) != nil {
-            self.joinPadayog = defaults.bool(forKey: Self.padayogKey)
-        } else {
-            self.joinPadayog = true
+        self.theme = Self.readTheme(from: defaults)
+        self.joinPadayog = Self.readJoinPadayog(from: defaults)
+    }
+
+    public func reload() {
+        let nextTheme = Self.readTheme(from: defaults)
+        let nextJoinPadayog = Self.readJoinPadayog(from: defaults)
+        isReloading = true
+        defer { isReloading = false }
+        if theme != nextTheme {
+            theme = nextTheme
         }
+        if joinPadayog != nextJoinPadayog {
+            joinPadayog = nextJoinPadayog
+        }
+    }
+
+    private static func readTheme(from defaults: UserDefaults) -> KeyboardTheme {
+        defaults.string(forKey: themeKey).flatMap(KeyboardTheme.init(rawValue:)) ?? .system
+    }
+
+    private static func readJoinPadayog(from defaults: UserDefaults) -> Bool {
+        if defaults.object(forKey: padayogKey) != nil {
+            return defaults.bool(forKey: padayogKey)
+        }
+        return true
     }
 }
