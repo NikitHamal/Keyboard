@@ -34,7 +34,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
 
     private let composer = RomanComposer()
     private let inference = TlmInferenceActor()
-    private let preferences = KeyboardPreferences()
+    private let preferences: KeyboardPreferences
     private var activeTask: Task<Void, Never>?
     private var ignoreNextTextChange = false
 
@@ -46,12 +46,21 @@ final class KeyboardExtensionViewModel: ObservableObject {
         return ctrl.textDocumentProxy
     }
 
-    init(controller: KeyboardViewController) {
+    init(controller: KeyboardViewController, preferences: KeyboardPreferences = KeyboardPreferences()) {
         self.controller = controller
+        self.preferences = preferences
         self.theme = preferences.theme
         self.composer.joinPadayog = preferences.joinPadayog
         self.composer.isRomanizedNepali = true
         loadEngineInBackground()
+    }
+
+    func reloadPreferences() {
+        preferences.reload()
+        if theme != preferences.theme {
+            theme = preferences.theme
+        }
+        composer.joinPadayog = preferences.joinPadayog
     }
 
     private func loadEngineInBackground() {
@@ -245,9 +254,16 @@ public final class KeyboardViewController: UIInputViewController {
         hostingController = host
     }
 
+    public override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        viewModel?.showGlobeKey = needsInputModeSwitchKey
+        viewModel?.reloadPreferences()
+    }
+
     public override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
         viewModel?.showGlobeKey = needsInputModeSwitchKey
+        viewModel?.reloadPreferences()
         viewModel?.handleExternalTextChange()
     }
 }
