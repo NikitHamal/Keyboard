@@ -14,8 +14,8 @@
     <string name="key_shift_locked">Caps lock</string>
     <string name="key_backspace">Delete</string>
     <string name="key_enter">Enter</string>
-    <string name="key_symbols">\?123</string>
-    <string name="key_letters">ABC</string>
+    <string name="key_symbols" translatable="false">\?123</string>
+    <string name="key_letters" translatable="false">ABC</string>
     <string name="key_emoji">Emoji</string>
     <string name="key_clipboard">Clipboard</string>
     <string name="key_settings">Keyboard settings</string>
@@ -30,27 +30,38 @@
     <string name="key_write_tools">Writing tools</string>
     <string name="key_voice">Voice typing</string>
 
-    <string name="voice_title">Shrota Swara</string>
+    <string name="voice_title">Voice typing</string>
     <string name="voice_status_download_needed">Model not downloaded</string>
     <string name="voice_status_downloading">Downloading %1$d%%</string>
-    <string name="voice_status_loading">Loading Shrota Swara…</string>
+    <string name="voice_status_loading">Loading voice typing…</string>
     <string name="voice_status_listening">Listening…</string>
     <string name="voice_status_processing">Finishing…</string>
     <string name="voice_status_ready">Tap mic to speak</string>
     <string name="voice_status_permission">Microphone access needed</string>
     <string name="voice_status_error">Voice typing error</string>
-    <string name="voice_hint_speak">नेपालीमा बोल्नुहोस्… (On-device, private)</string>
-    <string name="voice_download_body">Download the Shrota Swara Nepali voice model (~30 MB) once for fast, offline voice typing. Audio never leaves your phone.</string>
+    <string name="voice_hint_speak">Speak in Nepali… (On-device, private)</string>
+    <string name="voice_download_body">Download the Nepali voice model (~30 MB) once for fast, offline voice typing. Audio never leaves your phone.</string>
     <string name="voice_download_action">Download (~30 MB)</string>
     <string name="voice_downloading_progress">Downloading voice model… %1$d / %2$d MB</string>
     <string name="voice_downloading_hint">One-time download. Voice typing runs 100% offline afterwards.</string>
-    <string name="voice_permission_body">Allow microphone access for fast, offline Nepali voice typing with Shrota Swara. Audio never leaves your phone.</string>
+    <string name="voice_permission_body">Allow microphone access for fast, offline Nepali voice typing. Audio never leaves your phone.</string>
     <string name="voice_permission_allow">Allow mic</string>
     <string name="voice_done">Done</string>
     <string name="voice_speak">Speak</string>
     <string name="voice_retry">Try again</string>
     <string name="voice_cancel">Cancel</string>
     <string name="voice_system_fallback">System voice</string>
+    <string name="voice_error_model_unavailable">Voice typing is unavailable on this device. Try downloading the voice model again.</string>
+    <string name="voice_error_audio_hardware">Microphone is unavailable right now. Close other apps using audio and try again.</string>
+    <string name="voice_error_mic_init">Could not open the microphone. Check microphone permissions and try again.</string>
+    <string name="voice_error_mic_start">Could not start recording. Tap Try again to retry.</string>
+    <string name="voice_error_mic_read">Microphone connection was interrupted. Tap Try again to continue speaking.</string>
+    <string name="voice_error_mic_capture">Could not capture audio from the microphone. Tap Try again to retry.</string>
+    <string name="voice_error_recognition">Could not process your speech. Tap Try again and speak clearly.</string>
+    <string name="voice_error_download_network">Could not download the voice model. Check your internet connection and try again.</string>
+    <string name="voice_error_download_server">The voice model server could not be reached right now. Please try again later.</string>
+    <string name="voice_error_download_integrity">The downloaded voice model was incomplete. Tap Try again to download it cleanly.</string>
+    <string name="ime_startup_error">Nepali Keyboard could not start. Please reopen the keyboard or open %1$s &gt; %2$s to view the crash log.</string>
 
     <string name="write_fix">Fix</string>
     <string name="write_replace">Replace</string>
@@ -102,8 +113,8 @@
     <string name="one_handed_right">Right</string>
     <string name="one_handed_off">Full width</string>
 
-    <string name="language_english">English</string>
-    <string name="language_nepali">नेपाली</string>
+    <string name="language_english" translatable="false">English</string>
+    <string name="language_nepali" translatable="false">नेपाली</string>
     <string name="language_roman">Nepali (Roman)</string>
 
     <string name="layout_sheet_title">Keyboard layout &amp; script</string>
@@ -250,10 +261,13 @@
     <string name="common_save">Save</string>
     <string name="common_close">Close</string>
     <string name="common_default">Default</string>
-    <string name="setting_join_padayog">Join postpositions (padayog)</string>
+    <string name="setting_join_padayog">Join Nepali suffixes</string>
     <string name="setting_join_padayog_desc">Join words in Nepali, like “ram ko” becoming रामको.</string>
-    <string name="tinylm_ready">TinyLM ready \u00B7 on-device \u00B7 offline</string>
-    <string name="tinylm_loading">TinyLM warming up\u2026</string>
+    <string name="tinylm_ready">Typing engine ready \u00B7 on-device \u00B7 offline</string>
+    <string name="tinylm_loading">Preparing typing engine\u2026</string>
+    <string name="setting_app_language">App language</string>
+    <string name="setting_app_language_desc">Choose the language used for menus, settings, and keyboard panels.</string>
+    <string name="app_language_system">System default</string>
 
     <string name="nav_home">Home</string>
     <string name="nav_style">Style</string>
@@ -269,22 +283,22 @@
     <string name="diagnostics_summary">Typing speed, dictionary and crash log</string>
     <string name="about_summary">App details</string>
     <string name="app_id">Application ID</string>
-    <string name="namaste">नमस्ते</string>
-    <string name="mark_latin">A</string>
-    <string name="mark_nepali">क</string>
+    <string name="namaste" translatable="false">नमस्ते</string>
+    <string name="mark_latin" translatable="false">A</string>
+    <string name="mark_nepali" translatable="false">क</string>
     <string name="keyboard_active">Nepali Keyboard is active</string>
     <string name="home_hint">In Roman mode, type namaste and press space to write नमस्ते.</string>
     <string name="try_keyboard">Try your keyboard</string>
-    <string name="try_example">mero naam…</string>
+    <string name="try_example" translatable="false">mero naam…</string>
     <string name="practice_summary">Try the keys without saving words, even before setup.</string>
     <string name="home_privacy">Works offline</string>
     <string name="home_privacy_detail">Your typing stays on this device.</string>
     <string name="choose_input">Switch keyboards</string>
     <string name="engine_title">Typing engine</string>
-    <string name="engine_model">TinyLM</string>
+    <string name="engine_model">On-device engine</string>
     <string name="engine_waiting">Loading…</string>
-    <string name="engine_ensemble">Ensemble</string>
-    <string name="engine_pro">v8 Compact</string>
+    <string name="engine_ensemble">Ready (Enhanced)</string>
+    <string name="engine_pro">Ready (Compact)</string>
     <string name="engine_count">%1$d built in · %2$d learned</string>
     <string name="engine_speed">Suggestion latency</string>
     <string name="engine_no_keys">Type a few words, then refresh to see the timing.</string>
@@ -301,8 +315,8 @@
     <string name="transliteration_description">Type Nepali phonetically. Turn this off to keep Roman letters and use suggestions when you want.</string>
     <string name="practice_start">Type here</string>
     <string name="practice_preview">Your text appears here and is cleared when you leave.</string>
-    <string name="transliteration_on">Turn off</string>
-    <string name="transliteration_off">Turn on</string>
+    <string name="transliteration_on">Auto-Nepali: On</string>
+    <string name="transliteration_off">Auto-Nepali: Off</string>
     <string name="transliteration_on_short">Press Space, punctuation, or tap a suggestion to convert</string>
     <string name="transliteration_off_short">Keep English text; tap a suggestion to convert</string>
     <string name="clipboard_off">Clipboard history is off. Turn it on in Settings under Typing.</string>
@@ -312,9 +326,9 @@
     <string name="show_tools">Show keyboard tools</string>
     <string name="one_handed_width">Key area width</string>
     <string name="roman_short">Roman</string>
-    <string name="write_fix_ne">शुद्ध</string>
+    <string name="write_fix_ne" translatable="false">शुद्ध</string>
     <string name="saved_words">Saved words (%1$d)</string>
-    <string name="word_hits">%1$s  ×%2$d</string>
+    <string name="word_hits" translatable="false">%1$s  ×%2$d</string>
     <string name="remove_word">Remove %1$s</string>
     <string name="forget_explanation">This deletes your saved words and everything the keyboard has learned. You cannot undo this.</string>
     <string name="test_feedback">Try a keypress</string>
@@ -332,29 +346,29 @@
     <string name="guide_tab_specials">Specials</string>
     <string name="guide_intro">Type Roman letters phonetically to write Nepali. Browse vowels, consonants, conjuncts and special marks below.</string>
     <string name="guide_ksha_label">Conjunct ksha</string>
-    <string name="guide_ksha_example">kshya → क्ष्य</string>
+    <string name="guide_ksha_example" translatable="false">kshya → क्ष्य</string>
     <string name="guide_tra_label">Conjunct tra</string>
-    <string name="guide_tra_example">patra → पत्र</string>
+    <string name="guide_tra_example" translatable="false">patra → पत्र</string>
     <string name="guide_gya_label">Conjunct gya</string>
-    <string name="guide_gya_example">gyaan → ज्ञान</string>
+    <string name="guide_gya_example" translatable="false">gyaan → ज्ञान</string>
     <string name="guide_shra_label">Conjunct shra</string>
-    <string name="guide_shra_example">shram → श्रम</string>
+    <string name="guide_shra_example" translatable="false">shram → श्रम</string>
     <string name="guide_ri_label">Vocalic ri</string>
-    <string name="guide_ri_example">rishi → ऋषि</string>
+    <string name="guide_ri_example" translatable="false">rishi → ऋषि</string>
     <string name="guide_halanta_label">Halanta (half-letter)</string>
-    <string name="guide_halanta_roman">c + c</string>
-    <string name="guide_halanta_example">namaste → नमस्ते</string>
+    <string name="guide_halanta_roman" translatable="false">c + c</string>
+    <string name="guide_halanta_example" translatable="false">namaste → नमस्ते</string>
     <string name="guide_chandrabindu_label">Chandrabindu</string>
     <string name="guide_chandrabindu_roman">nasal</string>
-    <string name="guide_chandrabindu_example">gaun → गाउँ</string>
+    <string name="guide_chandrabindu_example" translatable="false">gaun → गाउँ</string>
     <string name="guide_anusvara_label">Anusvara</string>
-    <string name="guide_anusvara_roman">n / M</string>
-    <string name="guide_anusvara_example">sanga → संग</string>
+    <string name="guide_anusvara_roman" translatable="false">n / M</string>
+    <string name="guide_anusvara_example" translatable="false">sanga → संग</string>
     <string name="guide_danda_label">Purna biram (full stop)</string>
     <string name="guide_danda_roman">. or |</string>
-    <string name="guide_danda_example">namaste. → नमस्ते।</string>
+    <string name="guide_danda_example" translatable="false">namaste. → नमस्ते।</string>
     <string name="setting_nepanglish_chat_keep">Keep English chat slang</string>
     <string name="setting_nepanglish_chat_keep_desc">Keep chat terms like lmao, idk, ngl, bro, and lol in English. Devanagari remains available in suggestions.</string>
-    <string name="chat_keep_on">Chat: EN</string>
-    <string name="chat_keep_off">Chat: ने</string>
+    <string name="chat_keep_on">English slang: Keep</string>
+    <string name="chat_keep_off">English slang: Convert</string>
 </resources>

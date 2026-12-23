@@ -59,6 +59,20 @@ enum class VoiceStatus {
     ERROR,
 }
 
+/** Typed error codes for voice typing, mapped to localized string resources in UI. */
+enum class VoiceErrorCode {
+    MODEL_UNAVAILABLE,
+    AUDIO_HARDWARE_UNAVAILABLE,
+    MIC_INIT_FAILED,
+    MIC_START_FAILED,
+    MIC_READ_ERROR,
+    MIC_CAPTURE_FAILED,
+    RECOGNITION_FAILED,
+    DOWNLOAD_NETWORK_ERROR,
+    DOWNLOAD_HTTP_ERROR,
+    DOWNLOAD_INTEGRITY_FAILED,
+}
+
 /** UI state rendered by the in-window VoicePanel. */
 @Immutable
 data class VoiceTypingState(
@@ -66,7 +80,7 @@ data class VoiceTypingState(
     val partialText: String = "",
     val meterLevel: Float = 0f,
     val isSpeaking: Boolean = false,
-    val errorMessage: String? = null,
+    val errorCode: VoiceErrorCode? = null,
     val systemFallbackAvailable: Boolean = false,
     val downloadProgress: Float = 0f,
     val downloadedMb: Int = 0,

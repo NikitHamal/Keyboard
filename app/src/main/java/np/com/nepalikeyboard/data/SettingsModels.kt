@@ -39,6 +39,7 @@ data class SettingsSnapshot(
     val cursorGlideSpeed: Float = 1.0f,
     val longPressSymbols: Boolean = true,
     val clipboardEnabled: Boolean = true,
+    val appLanguage: AppLanguage = AppLanguage.SYSTEM,
     val onboardingCompleted: Boolean = false,
     val schemaVersion: Int = SETTINGS_SCHEMA_VERSION,
 ) {
@@ -92,6 +93,25 @@ enum class LayoutPreference {
 
     /** Plain ASCII QWERTY. */
     ENGLISH,
+}
+
+/** Display language for companion app menus, settings, and IME panels. */
+enum class AppLanguage(val languageTag: String?) {
+    SYSTEM(null),
+    ENGLISH("en"),
+    NEPALI("ne");
+
+    companion object {
+        fun fromLanguageTag(tag: String?): AppLanguage {
+            if (tag.isNullOrBlank()) return SYSTEM
+            val lower = tag.trim().lowercase()
+            return when {
+                lower == "ne" || lower.startsWith("ne-") || lower.startsWith("ne_") -> NEPALI
+                lower == "en" || lower.startsWith("en-") || lower.startsWith("en_") -> ENGLISH
+                else -> SYSTEM
+            }
+        }
+    }
 }
 
 /** Reusable, allocation-free enum decoding for DataStore string values. */

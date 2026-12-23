@@ -1622,10 +1622,14 @@ internal class KeyboardController(
             } catch (_: java.util.concurrent.CancellationException) {
                 // User cancelled or panel closed.
             } catch (error: Throwable) {
-                KeyboardLog.e("Shrota Swara model download failed", error)
+                KeyboardLog.e("Voice model download failed", error)
                 if (panel == ImePanel.VOICE) {
+                    val errorCode = when (error) {
+                        is np.com.nepalikeyboard.asr.AsrDownloadException -> error.errorCode
+                        else -> VoiceErrorCode.DOWNLOAD_NETWORK_ERROR
+                    }
                     voiceManager.showError(
-                        message = error.message ?: "Could not download voice model. Check your connection.",
+                        errorCode = errorCode,
                         systemFallbackAvailable = fallbackAvailable,
                     )
                 }
