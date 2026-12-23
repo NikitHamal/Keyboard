@@ -115,6 +115,7 @@ internal class KeyboardController(
     private var clipboardObserving = false
     private var emojiRecents: List<String> = emptyList()
     private var emojiQuery = ""
+    private var emojiSearchActive = false
     private var emojiCategory: EmojiCategory = EmojiCategory.SMILEYS
 
     private var write = WriteToolsState()
@@ -261,6 +262,7 @@ internal class KeyboardController(
         candidates = emptyList()
         lastCommittedWord = null
         emojiQuery = ""
+        emojiSearchActive = false
         composingPreview = ""
         justInsertedDanda = false
         composer.reset(host.inputConnection)
@@ -280,6 +282,8 @@ internal class KeyboardController(
         inputViewVisible = false
         composer.reset(host.inputConnection)
         panel = ImePanel.NONE
+        emojiQuery = ""
+        emojiSearchActive = false
         clearWrite()
         clearUndo()
         showingSymbols = false
@@ -312,6 +316,7 @@ internal class KeyboardController(
         justInsertedDanda = false
         lastCommittedWord = null
         emojiQuery = ""
+        emojiSearchActive = false
         showingSymbols = false
         symbolsAlt = false
         devanagariAlt = false
@@ -328,6 +333,8 @@ internal class KeyboardController(
         voiceManager.cancel()
         closeVoiceOnFinalCommit = false
         if (panel == ImePanel.VOICE) panel = ImePanel.NONE
+        emojiQuery = ""
+        emojiSearchActive = false
         inputViewVisible = false
         composer.reset(host.inputConnection)
         composer.clearBuffer()
@@ -411,6 +418,11 @@ internal class KeyboardController(
     // -----------------------------------------------------------------------
 
     override fun onKeyPressed(key: KeyDef) {
+        val searchStep = EmojiSearchRouter.onKeyPressed(panel, emojiSearchActive, emojiQuery, key)
+        if (searchStep.outcome != EmojiSearchRouter.Outcome.PASS_THROUGH) {
+            applyEmojiSearchStep(searchStep)
+            return
+        }
         when (key.kind) {
             KeyKind.BACKSPACE -> {
                 flushPendingSpace()
@@ -421,6 +433,11 @@ internal class KeyboardController(
     }
 
     override fun onKeyReleased(key: KeyDef) {
+        val searchStep = EmojiSearchRouter.onKeyReleased(panel, emojiSearchActive, emojiQuery, key)
+        if (searchStep.outcome != EmojiSearchRouter.Outcome.PASS_THROUGH) {
+            applyEmojiSearchStep(searchStep)
+            return
+        }
         flushPendingSpace()
         when (key.kind) {
             KeyKind.CHARACTER -> typeCharacter(key.output)
@@ -441,6 +458,11 @@ internal class KeyboardController(
     }
 
     override fun onKeyLongPressed(key: KeyDef, option: String?) {
+        val searchStep = EmojiSearchRouter.onKeyLongPressed(panel, emojiSearchActive, emojiQuery, option)
+        if (searchStep.outcome != EmojiSearchRouter.Outcome.PASS_THROUGH) {
+            applyEmojiSearchStep(searchStep)
+            return
+        }
         flushPendingSpace()
         if (option != null) {
             if (key.kind == KeyKind.PERIOD || key.kind == KeyKind.COMMA) {
@@ -471,6 +493,7 @@ internal class KeyboardController(
     }
 
     override fun onCursorDrag(characters: Int) {
+        if (EmojiSearchRouter.isActive(panel, emojiSearchActive)) return
         flushPendingSpace()
         if (characters == 0) return
         val hadUndo = undo != null
@@ -480,6 +503,11 @@ internal class KeyboardController(
     }
 
     override fun onSwipeDelete(words: Int) {
+        val searchStep = EmojiSearchRouter.onSwipeDelete(panel, emojiSearchActive, emojiQuery, words)
+        if (searchStep.outcome != EmojiSearchRouter.Outcome.PASS_THROUGH) {
+            applyEmojiSearchStep(searchStep)
+            return
+        }
         flushPendingSpace()
         if (words <= 0) return
         val ic = host.inputConnection ?: return
@@ -526,6 +554,11 @@ internal class KeyboardController(
 
     /** `KEYCODE_DEL`: identical to pressing the on-screen Backspace. */
     fun hardwareBackspace() {
+        if (EmojiSearchRouter.isActive(panel, emojiSearchActive)) {
+            emojiQuery = EmojiSearchRouter.backspace(emojiQuery)
+            publish()
+            return
+        }
         flushPendingSpace()
         handleBackspace()
     }
@@ -547,12 +580,22 @@ internal class KeyboardController(
 
     /** `KEYCODE_ENTER` / `KEYCODE_NUMPAD_ENTER`. */
     fun hardwareEnter() {
+        if (EmojiSearchRouter.isActive(panel, emojiSearchActive)) {
+            emojiSearchActive = false
+            publish()
+            return
+        }
         flushPendingSpace()
         handleEnter()
     }
 
     /** `KEYCODE_SPACE`. */
     fun hardwareSpace() {
+        if (EmojiSearchRouter.isActive(panel, emojiSearchActive)) {
+            emojiQuery = EmojiSearchRouter.append(emojiQuery, " ")
+            publish()
+            return
+        }
         flushPendingSpace()
         handleSpace()
     }
@@ -1039,6 +1082,7 @@ internal class KeyboardController(
         }
         if (next == mode) {
             panel = ImePanel.NONE
+            emojiSearchActive = false
             clearWrite()
             publish()
             return
@@ -1054,6 +1098,7 @@ internal class KeyboardController(
         shift = if (next == KeyboardMode.NATIVE) ShiftState.OFF else initialShift()
         candidates = emptyList()
         panel = ImePanel.NONE
+        emojiSearchActive = false
         clearWrite()
         publish(layout = layoutForCurrentState())
         refreshCandidates()
@@ -1302,8 +1347,9 @@ internal class KeyboardController(
             closeVoiceOnFinalCommit = false
         }
         panel = next
+        emojiSearchActive = false
         if (panel != ImePanel.WRITE) clearWrite()
-        if (panel == ImePanel.EMOJI) emojiQuery = ""
+        if (panel == ImePanel.EMOJI || next == ImePanel.NONE) emojiQuery = ""
         publish()
     }
 
@@ -1451,10 +1497,45 @@ internal class KeyboardController(
         publish()
     }
 
+    override fun onEmojiSearchActiveChanged(active: Boolean) {
+        flushPendingSpace()
+        if (active) {
+            panel = ImePanel.EMOJI
+            emojiSearchActive = true
+            if (shift == ShiftState.AUTO) {
+                shift = ShiftState.OFF
+                publish(layout = layoutForCurrentState())
+                return
+            }
+        } else {
+            emojiSearchActive = false
+        }
+        publish()
+    }
+
+    override fun onEmojiBackspaceRequested() {
+        flushPendingSpace()
+        handleBackspace()
+    }
+
     override fun onEmojiCategoryChanged(category: EmojiCategory) {
         emojiCategory = category
         emojiQuery = ""
+        emojiSearchActive = false
         publish()
+    }
+
+    private fun applyEmojiSearchStep(step: EmojiSearchRouter.StepResult) {
+        emojiQuery = step.query
+        if (step.outcome == EmojiSearchRouter.Outcome.EXIT_SEARCH) {
+            emojiSearchActive = false
+        }
+        if (step.consumeTransientShift && (shift == ShiftState.AUTO || shift == ShiftState.ON)) {
+            shift = ShiftState.OFF
+            publish(layout = layoutForCurrentState())
+        } else {
+            publish()
+        }
     }
 
     override fun onEmojiSelected(emoji: String) {
@@ -1522,6 +1603,7 @@ internal class KeyboardController(
             }
         }
         clearWrite()
+        emojiSearchActive = false
         if (!runtime.hasAsrSupport) {
             panel = ImePanel.NONE
             publish()
@@ -1866,6 +1948,7 @@ internal class KeyboardController(
             clipboardEnabled = snapshot.clipboardEnabled && !editor.sensitive,
             emojiRecents = emojiRecents,
             emojiQuery = emojiQuery,
+            emojiSearchActive = emojiSearchActive,
             emojiCategory = emojiCategory,
             write = write,
             voice = voice,
