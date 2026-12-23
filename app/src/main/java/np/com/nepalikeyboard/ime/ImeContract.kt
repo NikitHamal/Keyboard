@@ -68,6 +68,7 @@ data class VoiceTypingState(
     val isSpeaking: Boolean = false,
     val errorMessage: String? = null,
     val systemFallbackAvailable: Boolean = false,
+    val permissionPermanentlyDenied: Boolean = false,
     val downloadProgress: Float = 0f,
     val downloadedMb: Int = 0,
     val totalMb: Int = 30,

@@ -46,6 +46,8 @@
     <string name="voice_downloading_hint">One-time download. Voice typing runs 100% offline afterwards.</string>
     <string name="voice_permission_body">Allow microphone access for fast, offline Nepali voice typing with Shrota Swara. Audio never leaves your phone.</string>
     <string name="voice_permission_allow">Allow mic</string>
+    <string name="voice_permission_settings_body">Microphone access is blocked for Nepali Keyboard. Open app settings and allow Microphone to use voice typing.</string>
+    <string name="voice_permission_open_settings">Open settings</string>
     <string name="voice_done">Done</string>
     <string name="voice_speak">Speak</string>
     <string name="voice_retry">Try again</string>

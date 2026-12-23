@@ -168,8 +168,16 @@ internal class VoiceTypingManager(
         stopInternal(commitFinal = false, nextStatus = VoiceStatus.IDLE, systemFallbackAvailable = currentState.systemFallbackAvailable)
     }
 
-    fun showPermissionRequired(systemFallbackAvailable: Boolean) {
-        stopInternal(commitFinal = false, nextStatus = VoiceStatus.PERMISSION_REQUIRED, systemFallbackAvailable = systemFallbackAvailable)
+    fun showPermissionRequired(
+        systemFallbackAvailable: Boolean,
+        permanentlyDenied: Boolean = false,
+    ) {
+        stopInternal(
+            commitFinal = false,
+            nextStatus = VoiceStatus.PERMISSION_REQUIRED,
+            systemFallbackAvailable = systemFallbackAvailable,
+            permissionPermanentlyDenied = permanentlyDenied,
+        )
     }
 
     fun showModelNotDownloaded(systemFallbackAvailable: Boolean) {
@@ -329,6 +337,7 @@ internal class VoiceTypingManager(
         commitFinal: Boolean,
         nextStatus: VoiceStatus,
         systemFallbackAvailable: Boolean,
+        permissionPermanentlyDenied: Boolean = false,
     ) {
         if (!commitFinal) {
             generation++
@@ -350,6 +359,7 @@ internal class VoiceTypingManager(
                 isSpeaking = false,
                 errorMessage = null,
                 systemFallbackAvailable = systemFallbackAvailable,
+                permissionPermanentlyDenied = permissionPermanentlyDenied,
             ),
         )
     }

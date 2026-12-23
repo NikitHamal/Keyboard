@@ -9,19 +9,27 @@ import android.os.Bundle
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 
+/** Outcome of a runtime `RECORD_AUDIO` permission request. */
+enum class VoicePermissionResult {
+    GRANTED,
+    DENIED,
+    PERMANENTLY_DENIED,
+}
+
 /**
  * Lightweight transparent trampoline activity for requesting `RECORD_AUDIO`
  * from an `InputMethodService` (services cannot invoke `requestPermissions` directly).
  *
  * Reports the outcome via [VoicePermissionBridge] so the keyboard resumes voice
- * typing automatically on grant, or offers the system voice IME fallback on denial.
+ * typing automatically on grant, offers app settings on permanent denial, or offers
+ * the system voice IME fallback.
  */
 class VoicePermissionActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (hasRecordAudioPermission(this)) {
-            VoicePermissionBridge.notifyResult(granted = true)
+            VoicePermissionBridge.notifyResult(VoicePermissionResult.GRANTED)
             finish()
             return
         }
@@ -39,14 +47,33 @@ class VoicePermissionActivity : Activity() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == REQUEST_CODE_RECORD_AUDIO) {
-            val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
-            VoicePermissionBridge.notifyResult(granted = granted)
+            val result = resolvePermissionResult(
+                grantResults = grantResults,
+                shouldShowRationale = {
+                    ActivityCompat.shouldShowRequestPermissionRationale(
+                        this,
+                        Manifest.permission.RECORD_AUDIO,
+                    )
+                },
+            )
+            VoicePermissionBridge.notifyResult(result)
         }
         finish()
     }
 
     companion object {
         private const val REQUEST_CODE_RECORD_AUDIO = 4207
+
+        internal fun resolvePermissionResult(
+            grantResults: IntArray,
+            shouldShowRationale: () -> Boolean,
+        ): VoicePermissionResult = when {
+            grantResults.isEmpty() -> VoicePermissionResult.DENIED
+            grantResults[0] == PackageManager.PERMISSION_GRANTED -> VoicePermissionResult.GRANTED
+            grantResults[0] == PackageManager.PERMISSION_DENIED && !shouldShowRationale() ->
+                VoicePermissionResult.PERMANENTLY_DENIED
+            else -> VoicePermissionResult.DENIED
+        }
 
         fun hasRecordAudioPermission(context: Context): Boolean =
             ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
@@ -70,15 +97,15 @@ class VoicePermissionActivity : Activity() {
  */
 object VoicePermissionBridge {
     @Volatile
-    private var pendingCallback: ((Boolean) -> Unit)? = null
+    private var pendingCallback: ((VoicePermissionResult) -> Unit)? = null
 
-    fun setListener(callback: ((Boolean) -> Unit)?) {
+    fun setListener(callback: ((VoicePermissionResult) -> Unit)?) {
         pendingCallback = callback
     }
 
-    fun notifyResult(granted: Boolean) {
+    fun notifyResult(result: VoicePermissionResult) {
         val cb = pendingCallback
         pendingCallback = null
-        cb?.invoke(granted)
+        cb?.invoke(result)
     }
 }

@@ -4,7 +4,9 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.inputmethodservice.InputMethodService
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
@@ -23,6 +25,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import np.com.nepalikeyboard.asr.VoicePermissionResult
 import np.com.nepalikeyboard.keyboard.KeyboardHost
 import np.com.nepalikeyboard.settings.SettingsActivity
 import np.com.nepalikeyboard.ui.theme.NepaliKeyboardTheme
@@ -338,14 +341,14 @@ class NepaliImeService : InputMethodService(), ImeHost {
     override fun hasRecordAudioPermission(): Boolean =
         np.com.nepalikeyboard.asr.VoicePermissionActivity.hasRecordAudioPermission(this)
 
-    override fun requestRecordAudioPermission(onResult: (Boolean) -> Unit) {
+    override fun requestRecordAudioPermission(onResult: (VoicePermissionResult) -> Unit) {
         if (hasRecordAudioPermission()) {
-            onResult(true)
+            onResult(VoicePermissionResult.GRANTED)
             return
         }
-        np.com.nepalikeyboard.asr.VoicePermissionBridge.setListener { granted ->
+        np.com.nepalikeyboard.asr.VoicePermissionBridge.setListener { result ->
             serviceScope.launch {
-                onResult(granted)
+                onResult(result)
             }
         }
         try {
@@ -353,7 +356,21 @@ class NepaliImeService : InputMethodService(), ImeHost {
         } catch (error: RuntimeException) {
             KeyboardLog.w("VoicePermissionActivity launch failed: ${error.message}")
             np.com.nepalikeyboard.asr.VoicePermissionBridge.setListener(null)
-            onResult(false)
+            onResult(VoicePermissionResult.DENIED)
+        }
+    }
+
+    override fun openAppPermissionSettings() {
+        try {
+            val intent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", packageName, null),
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+        } catch (error: RuntimeException) {
+            KeyboardLog.w("Unable to open app permission settings: ${error.message}")
         }
     }
 

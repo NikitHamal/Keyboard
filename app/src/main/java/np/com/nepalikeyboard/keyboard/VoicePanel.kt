@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
@@ -211,14 +212,26 @@ fun VoicePanel(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = stringResource(R.string.voice_permission_body),
+                            text = stringResource(
+                                if (voice.permissionPermanentlyDenied) {
+                                    R.string.voice_permission_settings_body
+                                } else {
+                                    R.string.voice_permission_body
+                                },
+                            ),
                             style = latinStyle(13.sp),
                             color = tokens.iconTint,
                             textAlign = TextAlign.Center,
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             VoiceActionChip(
-                                label = stringResource(R.string.voice_permission_allow),
+                                label = stringResource(
+                                    if (voice.permissionPermanentlyDenied) {
+                                        R.string.voice_permission_open_settings
+                                    } else {
+                                        R.string.voice_permission_allow
+                                    },
+                                ),
                                 primary = true,
                                 tokens = tokens,
                                 onClick = { sink.onVoicePermissionRequested() },
@@ -341,6 +354,7 @@ fun VoicePanel(
                     voice.status == VoiceStatus.DOWNLOADING_MODEL
                 VoicePrimaryMicButton(
                     status = voice.status,
+                    permissionPermanentlyDenied = voice.permissionPermanentlyDenied,
                     isListening = isListening,
                     isBusy = isBusy,
                     meterLevel = voice.meterLevel,
@@ -406,6 +420,7 @@ private fun VoiceWaveformBars(
 @Composable
 private fun VoicePrimaryMicButton(
     status: VoiceStatus,
+    permissionPermanentlyDenied: Boolean,
     isListening: Boolean,
     isBusy: Boolean,
     meterLevel: Float,
@@ -417,13 +432,20 @@ private fun VoicePrimaryMicButton(
         status == VoiceStatus.DOWNLOADING_MODEL -> stringResource(R.string.voice_cancel)
         isListening -> stringResource(R.string.voice_done)
         isBusy -> stringResource(R.string.voice_status_loading)
-        status == VoiceStatus.PERMISSION_REQUIRED -> stringResource(R.string.voice_permission_allow)
+        status == VoiceStatus.PERMISSION_REQUIRED -> stringResource(
+            if (permissionPermanentlyDenied) {
+                R.string.voice_permission_open_settings
+            } else {
+                R.string.voice_permission_allow
+            },
+        )
         else -> stringResource(R.string.voice_speak)
     }
     val icon = when {
         status == VoiceStatus.MODEL_NOT_DOWNLOADED -> Icons.Filled.Download
         status == VoiceStatus.DOWNLOADING_MODEL -> Icons.Filled.Close
         isListening -> Icons.Filled.Check
+        status == VoiceStatus.PERMISSION_REQUIRED && permissionPermanentlyDenied -> Icons.Filled.Settings
         status == VoiceStatus.PERMISSION_REQUIRED -> Icons.Filled.MicOff
         else -> Icons.Filled.Mic
     }

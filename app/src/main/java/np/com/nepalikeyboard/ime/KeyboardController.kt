@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import np.com.nepalikeyboard.asr.VoicePermissionResult
 import np.com.nepalikeyboard.data.ClipboardEntry
 import np.com.nepalikeyboard.data.LayoutPreference
 import np.com.nepalikeyboard.data.LearningRepository
@@ -1572,7 +1573,12 @@ internal class KeyboardController(
     }
 
     override fun onVoicePermissionRequested() {
-        requestVoicePermission()
+        handleVoicePermissionAction(
+            host = host,
+            permanentlyDenied = voice.permissionPermanentlyDenied,
+            onStartVoice = { startBuiltInVoice() },
+            onRequestPermission = { requestVoicePermission() },
+        )
     }
 
     override fun onVoiceDownloadRequested() {
@@ -1665,13 +1671,19 @@ internal class KeyboardController(
 
     private fun requestVoicePermission() {
         val fallbackAvailable = host.hasVoiceInputMethod()
-        host.requestRecordAudioPermission { granted ->
-            if (panel != ImePanel.VOICE) return@requestRecordAudioPermission
-            if (granted) {
-                voiceManager.start(systemFallbackAvailable = fallbackAvailable)
-            } else {
-                voiceManager.showPermissionRequired(systemFallbackAvailable = fallbackAvailable)
-            }
+        host.requestRecordAudioPermission { result ->
+            handleVoicePermissionResult(
+                result = result,
+                voicePanelOpen = panel == ImePanel.VOICE,
+                fallbackAvailable = fallbackAvailable,
+                onStartVoice = { fallback -> voiceManager.start(systemFallbackAvailable = fallback) },
+                onShowPermissionRequired = { fallback, permanentlyDenied ->
+                    voiceManager.showPermissionRequired(
+                        systemFallbackAvailable = fallback,
+                        permanentlyDenied = permanentlyDenied,
+                    )
+                },
+            )
         }
     }
 
@@ -2034,6 +2046,34 @@ internal class KeyboardController(
                 tlmBestText ?: bestCommitForm ?: phoneticFallback.ifEmpty { roman }
             } else {
                 composingFieldText
+            }
+        }
+
+        internal fun handleVoicePermissionAction(
+            host: ImeHost,
+            permanentlyDenied: Boolean,
+            onStartVoice: () -> Unit,
+            onRequestPermission: () -> Unit,
+        ) {
+            when {
+                host.hasRecordAudioPermission() -> onStartVoice()
+                permanentlyDenied -> host.openAppPermissionSettings()
+                else -> onRequestPermission()
+            }
+        }
+
+        internal fun handleVoicePermissionResult(
+            result: VoicePermissionResult,
+            voicePanelOpen: Boolean,
+            fallbackAvailable: Boolean,
+            onStartVoice: (Boolean) -> Unit,
+            onShowPermissionRequired: (Boolean, Boolean) -> Unit,
+        ) {
+            if (!voicePanelOpen) return
+            when (result) {
+                VoicePermissionResult.GRANTED -> onStartVoice(fallbackAvailable)
+                VoicePermissionResult.DENIED -> onShowPermissionRequired(fallbackAvailable, false)
+                VoicePermissionResult.PERMANENTLY_DENIED -> onShowPermissionRequired(fallbackAvailable, true)
             }
         }
     }

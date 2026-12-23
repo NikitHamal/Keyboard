@@ -3,6 +3,7 @@ package np.com.nepalikeyboard.ime
 import android.os.SystemClock
 import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
+import np.com.nepalikeyboard.asr.VoicePermissionResult
 import np.com.nepalikeyboard.engine.PhoneticEngine
 import np.com.nepalikeyboard.engine.unicode.Devanagari
 import np.com.nepalikeyboard.engine.unicode.Graphemes
@@ -39,7 +40,11 @@ interface ImeHost {
     fun hasRecordAudioPermission(): Boolean = false
 
     /** Launches the transparent runtime permission prompt and reports the result to [onResult]. */
-    fun requestRecordAudioPermission(onResult: (Boolean) -> Unit) = onResult(false)
+    fun requestRecordAudioPermission(onResult: (VoicePermissionResult) -> Unit) =
+        onResult(VoicePermissionResult.DENIED)
+
+    /** Opens Android app details settings so the user can re-enable blocked permissions. */
+    fun openAppPermissionSettings() = Unit
 }
 
 /**
