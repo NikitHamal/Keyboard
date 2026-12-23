@@ -54,6 +54,17 @@ internal object TlmNative {
     @JvmStatic external fun setCancelFlag(flagPtr: Long, generation: Long)
     @JvmStatic external fun getCancelFlag(flagPtr: Long): Long
     @JvmStatic external fun freeCancelFlag(flagPtr: Long)
+
+    @JvmStatic external fun loadCtx(bytes: ByteArray, heads: Int): Long
+    @JvmStatic external fun freeCtx(ctxPtr: Long)
+    @JvmStatic external fun nativeCtxScore(
+        ctxPtr: Long,
+        win: IntArray,
+        cand: IntArray,
+        outLogits: FloatArray,
+        cancelFlagPtr: Long,
+        expectedGen: Long,
+    ): Int
 }
 
 /** Shared native atomic generation flag polled lock-free by C++ encode/score/beam loops. */
@@ -796,109 +807,161 @@ class KtNeural(
     }
 }
 
-/** Stage 2: 3-layer bidirectional context scorer over an 11-word window (centre = <mask>). */
-class KtCtx(bytes: ByteArray, words: List<String>, private val heads: Int = 4) : CtxScorer {
+/**
+ * Stage 2: 3-layer bidirectional context scorer over an 11-word window (centre = <mask>).
+ * Backed by native C++ `TlmCtx` on Android (1 JNI call per score, row-quantized embeddings, lock-free cancellation)
+ * with automatic fallback to pure Kotlin on host JVMs or when [forceKotlin] is true.
+ */
+class KtCtx(
+    bytes: ByteArray,
+    words: List<String>,
+    private val heads: Int = 4,
+    forceKotlin: Boolean = false,
+) : CtxScorer, AutoCloseable {
     override val vocab: Map<String, Int> = words.withIndex().associate { it.value to it.index }
-    private val w = TlmWeights(bytes)
-    private val emb = w["emb"]
-    private val d = emb.dims[1]
-    private val pos = w.f("pos")
-    private val cbias = w.f("cbias")
-    private val nL = (0 until 16).count { w.has("blocks.$it.qkv.weight") }
-    private class Blk(val ln1: LNorm, val qkv: Lin, val o: Lin, val ln2: LNorm, val f1: Lin, val f2: Lin)
-    private val blocks = List(nL) { Blk(w.norm("blocks.$it.ln1"), w.lin("blocks.$it.qkv"), w.lin("blocks.$it.o"), w.norm("blocks.$it.ln2"), w.lin("blocks.$it.f1"), w.lin("blocks.$it.f2")) }
-    private val lnF = w.norm("ln")
-    private val proj = w.lin("proj")
-    private val W = pos.size / d
-    private val centre = W / 2
 
-    // scratch (score is @Synchronized)
-    private val x = FloatArray(W * d)
-    private val y = FloatArray(W * d)
-    private val qkv = FloatArray(W * 3 * d)
-    private val k = FloatArray(W * d)
-    private val v = FloatArray(W * d)
-    private val a = FloatArray(d)
-    private val tmp = FloatArray(d)
-    private val sc = FloatArray(W + 1)
-    private val ff = FloatArray(blocks[0].f1.nOut)
-    private val skip = BooleanArray(W)
-    private val hn = FloatArray(d)
-    private val h = FloatArray(d)
-    private val e = FloatArray(d)
-
-    private fun row(id: Int, out: FloatArray, off: Int) {
-        val s = emb.rowScale!![id]; val base = id * d; val q = emb.q!!
-        for (j in 0 until d) out[off + j] = q[base + j] * s
+    @Volatile
+    private var ctxPtr: Long = if (!forceKotlin && TlmNative.available) {
+        TlmNative.loadCtx(bytes, heads)
+    } else {
+        0L
     }
 
-    /**
-     * Padding positions (id 0) are masked as attention keys, so their rows never influence anything: they are not
-     * embedded, projected or fed forward at all (the right half of the window is always padding while typing).
-     */
-    /** Window ids wrapped for use as a map key. */
-    private class WinKey(val ids: IntArray) {
-        private val hash = ids.contentHashCode()
-        override fun hashCode() = hash
-        override fun equals(other: Any?) = other is WinKey && other.hash == hash && other.ids.contentEquals(ids)
+    val usesNativeEngine: Boolean get() = ctxPtr != 0L
+
+    override var stale: (() -> Boolean)? = null
+    override var cancelFlagPtr: Long = 0L
+    override var expectedGeneration: Long = 0L
+
+    /** Pure-Kotlin fallback state; never allocated when [ctxPtr] != 0L. */
+    private class KotlinCtx(bytes: ByteArray, private val heads: Int) {
+        private val w = TlmWeights(bytes)
+        private val emb = w["emb"]
+        private val d = emb.dims[1]
+        private val pos = w.f("pos")
+        private val cbias = w.f("cbias")
+        private val nL = (0 until 16).count { w.has("blocks.$it.qkv.weight") }
+        private class Blk(val ln1: LNorm, val qkv: Lin, val o: Lin, val ln2: LNorm, val f1: Lin, val f2: Lin)
+        private val blocks = List(nL) {
+            Blk(
+                w.norm("blocks.$it.ln1"), w.lin("blocks.$it.qkv"), w.lin("blocks.$it.o"),
+                w.norm("blocks.$it.ln2"), w.lin("blocks.$it.f1"), w.lin("blocks.$it.f2"),
+            )
+        }
+        private val lnF = w.norm("ln")
+        private val proj = w.lin("proj")
+        private val W = pos.size / d
+        private val centre = W / 2
+
+        private val x = FloatArray(W * d)
+        private val y = FloatArray(W * d)
+        private val qkv = FloatArray(W * 3 * d)
+        private val k = FloatArray(W * d)
+        private val v = FloatArray(W * d)
+        private val a = FloatArray(d)
+        private val tmp = FloatArray(d)
+        private val sc = FloatArray(W + 1)
+        private val ff = FloatArray(blocks[0].f1.nOut)
+        private val skip = BooleanArray(W)
+        private val hn = FloatArray(d)
+        private val h = FloatArray(d)
+        private val e = FloatArray(d)
+
+        private fun row(id: Int, out: FloatArray, off: Int) {
+            val s = emb.rowScale!![id]; val base = id * d; val q = emb.q!!
+            for (j in 0 until d) out[off + j] = q[base + j] * s
+        }
+
+        /** Window ids wrapped for use as a map key. */
+        private class WinKey(val ids: IntArray) {
+            private val hash = ids.contentHashCode()
+            override fun hashCode() = hash
+            override fun equals(other: Any?) = other is WinKey && other.hash == hash && other.ids.contentEquals(ids)
+        }
+
+        private val hCache = object : LinkedHashMap<WinKey, FloatArray>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<WinKey, FloatArray>) = size > 96
+        }
+
+        fun score(win: IntArray, cand: IntArray, stale: (() -> Boolean)?): FloatArray {
+            if (stale?.invoke() == true) throw TlmStale()
+            val key = WinKey(win.copyOf())
+            var hv = hCache[key]
+            if (hv == null) {
+                encodeWindow(win, stale)
+                hv = h.copyOf()
+                hCache[key] = hv
+            }
+            return FloatArray(cand.size) { ci ->
+                row(cand[ci], e, 0)
+                cbias[cand[ci]] + Nn.dot(hv, 0, e, 0, d)
+            }
+        }
+
+        /** Runs the window through the transformer; the projected centre vector is left in [h]. */
+        private fun encodeWindow(win: IntArray, stale: (() -> Boolean)?) {
+            if (stale?.invoke() == true) throw TlmStale()
+            val n = W
+            for (i in 0 until n) skip[i] = win[i] == 0
+            for (i in 0 until n) {
+                if (skip[i]) continue
+                row(win[i], x, i * d)
+                for (j in 0 until d) x[i * d + j] += pos[i * d + j]
+            }
+            for ((bi, b) in blocks.withIndex()) {
+                if (stale?.invoke() == true) throw TlmStale()
+                val last = bi == nL - 1
+                for (i in 0 until n) {
+                    if (skip[i]) continue
+                    if (stale?.invoke() == true) throw TlmStale()
+                    b.ln1.apply(x, i * d, y, i * d)
+                    b.qkv.mv(y, i * d, qkv, i * 3 * d)
+                    System.arraycopy(qkv, i * 3 * d + d, k, i * d, d)
+                    System.arraycopy(qkv, i * 3 * d + 2 * d, v, i * d, d)
+                }
+                for (i in 0 until n) {
+                    if (last && i != centre) continue
+                    if (skip[i]) continue
+                    if (stale?.invoke() == true) throw TlmStale()
+                    Nn.attend(qkv, i * 3 * d, k, v, n, a, 0, heads, d, sc, skip)
+                    b.o.mv(a, 0, tmp, 0)
+                    for (j in 0 until d) x[i * d + j] += tmp[j]
+                    b.ln2.apply(x, i * d, y, i * d)
+                    b.f1.mv(y, i * d, ff, 0)
+                    Nn.geluInPlace(ff, ff.size)
+                    b.f2.mv(ff, 0, tmp, 0)
+                    for (j in 0 until d) x[i * d + j] += tmp[j]
+                }
+            }
+            if (stale?.invoke() == true) throw TlmStale()
+            lnF.apply(x, centre * d, hn, 0)
+            proj.mv(hn, 0, h, 0)
+        }
     }
 
-    /**
-     * The transformer output for a window depends only on the words LEFT of the caret (the centre is a fixed mask token and
-     * the right half is padding), so it is identical for every letter typed in the same word. Caching it turns the
-     * per-keystroke context cost from a full 2-layer pass into one dot product per candidate - same numbers, no recompute.
-     */
-    private val hCache = object : LinkedHashMap<WinKey, FloatArray>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<WinKey, FloatArray>) = size > 96
+    private val kt: KotlinCtx? = if (ctxPtr != 0L) null else KotlinCtx(bytes, heads)
+
+    @Synchronized
+    override fun close() {
+        val p = ctxPtr
+        if (p != 0L) {
+            ctxPtr = 0L
+            TlmNative.freeCtx(p)
+        }
     }
 
     @Synchronized
     override fun score(win: IntArray, cand: IntArray): FloatArray {
-        val key = WinKey(win.copyOf())
-        var hv = hCache[key]
-        if (hv == null) {
-            encodeWindow(win)
-            hv = h.copyOf()
-            hCache[key] = hv
+        val p = ctxPtr
+        if (p != 0L) {
+            if (stale?.invoke() == true) throw TlmStale()
+            val out = FloatArray(cand.size)
+            val st = TlmNative.nativeCtxScore(p, win, cand, out, cancelFlagPtr, expectedGeneration)
+            if (st == TlmNative.STATUS_CANCELLED) throw TlmStale()
+            if (st != TlmNative.STATUS_OK) error("nativeCtxScore failed: $st")
+            return out
         }
-        return FloatArray(cand.size) { ci ->
-            row(cand[ci], e, 0)
-            cbias[cand[ci]] + Nn.dot(hv, 0, e, 0, d)
-        }
-    }
-
-    /** Runs the window through the transformer; the projected centre vector is left in [h]. */
-    private fun encodeWindow(win: IntArray) {
-        val n = W
-        for (i in 0 until n) skip[i] = win[i] == 0
-        for (i in 0 until n) {
-            if (skip[i]) continue
-            row(win[i], x, i * d)
-            for (j in 0 until d) x[i * d + j] += pos[i * d + j]
-        }
-        for ((bi, b) in blocks.withIndex()) {
-            val last = bi == nL - 1
-            for (i in 0 until n) {
-                if (skip[i]) continue
-                b.ln1.apply(x, i * d, y, i * d)
-                b.qkv.mv(y, i * d, qkv, i * 3 * d)
-                System.arraycopy(qkv, i * 3 * d + d, k, i * d, d)
-                System.arraycopy(qkv, i * 3 * d + 2 * d, v, i * d, d)
-            }
-            for (i in 0 until n) {
-                if (last && i != centre) continue
-                if (skip[i]) continue
-                Nn.attend(qkv, i * 3 * d, k, v, n, a, 0, heads, d, sc, skip)
-                b.o.mv(a, 0, tmp, 0)
-                for (j in 0 until d) x[i * d + j] += tmp[j]
-                b.ln2.apply(x, i * d, y, i * d)
-                b.f1.mv(y, i * d, ff, 0)
-                Nn.geluInPlace(ff, ff.size)
-                b.f2.mv(ff, 0, tmp, 0)
-                for (j in 0 until d) x[i * d + j] += tmp[j]
-            }
-        }
-        lnF.apply(x, centre * d, hn, 0)
-        proj.mv(hn, 0, h, 0)
+        val fallback = kt ?: error("KtCtx already closed")
+        return fallback.score(win, cand, stale)
     }
 }
