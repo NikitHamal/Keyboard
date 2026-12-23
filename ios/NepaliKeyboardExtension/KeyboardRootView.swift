@@ -1,9 +1,46 @@
 import SwiftUI
+import UIKit
 import NepaliKeyboardTLM
 
 struct KeyboardRootView: View {
     @ObservedObject var viewModel: KeyboardExtensionViewModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+
+    @State private var pressedKeyID: String?
+    @State private var pressedRowID: String?
+
+    private var isCompactHeight: Bool {
+        verticalSizeClass == .compact
+    }
+
+    private var stripHeight: CGFloat {
+        isCompactHeight ? 34 : 44
+    }
+
+    private var keyHeight: CGFloat {
+        isCompactHeight ? 33 : 42
+    }
+
+    private var rowSpacing: CGFloat {
+        isCompactHeight ? 6 : 9
+    }
+
+    private var keySpacing: CGFloat {
+        5
+    }
+
+    private var gridHorizontalPadding: CGFloat {
+        4
+    }
+
+    private var gridTopPadding: CGFloat {
+        isCompactHeight ? 6 : 8
+    }
+
+    private var gridBottomPadding: CGFloat {
+        isCompactHeight ? 4 : 6
+    }
 
     private static let keyGridHeight: CGFloat = 214
 
@@ -15,7 +52,9 @@ struct KeyboardRootView: View {
                 settingsPanel(palette: palette)
             } else {
                 candidateStrip(palette: palette)
+                    .zIndex(1)
                 keyGrid(palette: palette)
+                    .zIndex(2)
             }
         }
         .background(palette.background)
@@ -39,7 +78,10 @@ struct KeyboardRootView: View {
                             } label: {
                                 HStack(spacing: 4) {
                                     Text(chip.text)
-                                        .font(.system(size: 16, weight: chip.isPrimaryPick ? .semibold : .regular))
+                                        .font(.system(
+                                            size: isCompactHeight ? 14 : 16,
+                                            weight: chip.isPrimaryPick ? .semibold : .regular
+                                        ))
                                     if chip.joinPrev && !chip.isLiteral {
                                         Circle()
                                             .fill(chip.isPrimaryPick ? palette.primaryChipText.opacity(0.8) : palette.primaryChipBackground)
@@ -47,7 +89,7 @@ struct KeyboardRootView: View {
                                     }
                                 }
                                 .padding(.horizontal, 12)
-                                .padding(.vertical, 6)
+                                .padding(.vertical, isCompactHeight ? 4 : 6)
                                 .foregroundStyle(chip.isPrimaryPick ? palette.primaryChipText : palette.keyText)
                                 .background(
                                     RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -60,7 +102,7 @@ struct KeyboardRootView: View {
                 }
                 .padding(.leading, 8)
                 .padding(.trailing, 4)
-                .frame(height: 44)
+                .frame(height: stripHeight)
             }
 
             Button {
@@ -69,13 +111,13 @@ struct KeyboardRootView: View {
                 Image(systemName: "gearshape")
                     .font(.system(size: 17, weight: .medium))
                     .foregroundStyle(palette.subtleText)
-                    .frame(width: 40, height: 44)
+                    .frame(width: 40, height: stripHeight)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Keyboard Settings")
         }
-        .frame(height: 44)
+        .frame(height: stripHeight)
         .background(palette.stripBackground)
     }
 
@@ -183,37 +225,339 @@ struct KeyboardRootView: View {
             page: viewModel.page,
             shift: viewModel.shift,
             isRomanizedNepali: viewModel.isRomanizedNepali,
-            showGlobeKey: viewModel.showGlobeKey
+            showGlobeKey: viewModel.showGlobeKey,
+            returnKeyType: viewModel.returnKeyType
         )
-        return VStack(spacing: 8) {
-            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                HStack(spacing: 5) {
-                    ForEach(row) { key in
-                        keyButton(key, palette: palette)
+        let totalGridHeight = CGFloat(rows.count) * keyHeight
+            + CGFloat(max(0, rows.count - 1)) * rowSpacing
+
+        return GeometryReader { geo in
+            let totalWidth = geo.size.width
+            let unitKeyWidth = max(0, (totalWidth - 9 * keySpacing) / 10)
+            let halfKeyInset = (unitKeyWidth + keySpacing) / 2
+
+            VStack(spacing: rowSpacing) {
+                ForEach(rows) { row in
+                    let horizontalInset: CGFloat = row.hasHalfKeyInset ? halfKeyInset : 0
+                    let rowWidth = max(0, totalWidth - horizontalInset * 2)
+                    let totalWeight = row.keys.reduce(CGFloat(0)) { $0 + $1.weight }
+                    let totalSpacing = keySpacing * CGFloat(max(0, row.keys.count - 1))
+                    let usableWidth = max(0, rowWidth - totalSpacing)
+
+                    HStack(spacing: keySpacing) {
+                        ForEach(Array(row.keys.enumerated()), id: \.element.id) { keyIndex, key in
+                            let keyWidth = totalWeight > 0 ? usableWidth * (key.weight / totalWeight) : 0
+                            if key.action == .nextKeyboard {
+                                GlobeKeyView(
+                                    palette: palette,
+                                    iconSize: isCompactHeight ? 15 : 18,
+                                    attachTarget: { button in
+                                        viewModel.attachGlobeKeyTarget(to: button)
+                                    }
+                                )
+                                .frame(width: keyWidth, height: keyHeight)
+                            } else {
+                                let calloutAlignment = Self.calloutAlignment(
+                                    forIndex: keyIndex,
+                                    count: row.keys.count,
+                                    hasInset: row.hasHalfKeyInset
+                                )
+                                KeyCapView(
+                                    key: key,
+                                    palette: palette,
+                                    width: keyWidth,
+                                    height: keyHeight,
+                                    isCompactHeight: isCompactHeight,
+                                    calloutAlignment: calloutAlignment,
+                                    onPressChange: { pressed in
+                                        if pressed {
+                                            pressedKeyID = key.id
+                                            pressedRowID = row.id
+                                        } else if pressedKeyID == key.id {
+                                            pressedKeyID = nil
+                                            pressedRowID = nil
+                                        }
+                                    },
+                                    onTrigger: {
+                                        viewModel.handleKey(key.action)
+                                    }
+                                )
+                                .zIndex(pressedKeyID == key.id ? 100 : 0)
+                            }
+                        }
                     }
+                    .padding(.horizontal, horizontalInset)
+                    .frame(width: totalWidth, height: keyHeight)
+                    .zIndex(pressedRowID == row.id ? 100 : 0)
                 }
             }
         }
-        .padding(.horizontal, 4)
-        .padding(.top, 8)
-        .padding(.bottom, 6)
+        .frame(height: totalGridHeight)
+        .padding(.horizontal, gridHorizontalPadding)
+        .padding(.top, gridTopPadding)
+        .padding(.bottom, gridBottomPadding)
     }
 
-    private func keyButton(_ key: KeyboardKeyDef, palette: KeyboardTheme.Palette) -> some View {
-        Button {
-            viewModel.handleKey(key.action)
-        } label: {
-            Text(key.label)
-                .font(.system(size: key.isFunction ? 15 : 21, weight: .regular))
-                .foregroundStyle(palette.keyText)
-                .frame(maxWidth: .infinity)
-                .frame(height: 44)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .fill(key.isFunction ? palette.actionKeyFace : palette.keyFace)
-                )
+    private static func calloutAlignment(forIndex index: Int, count: Int, hasInset: Bool) -> Alignment {
+        guard !hasInset else { return .top }
+        if index == 0 {
+            return .topLeading
         }
-        .buttonStyle(.plain)
-        .layoutPriority(Double(key.weight))
+        if index == count - 1 {
+            return .topTrailing
+        }
+        return .top
+    }
+}
+
+private struct KeyCapView: View {
+    let key: KeyboardKeyDef
+    let palette: KeyboardTheme.Palette
+    let width: CGFloat
+    let height: CGFloat
+    let isCompactHeight: Bool
+    let calloutAlignment: Alignment
+    let onPressChange: (Bool) -> Void
+    let onTrigger: () -> Void
+
+    @State private var isPressed = false
+    @State private var didExitBounds = false
+    @State private var repeatTask: Task<Void, Never>?
+
+    private static let backspaceInitialDelayNs: UInt64 = 400_000_000
+    private static let backspaceRepeatIntervalNs: UInt64 = 80_000_000
+
+    private var backgroundColor: Color {
+        if key.isProminentAction {
+            return isPressed ? palette.returnAccentBackground.opacity(0.82) : palette.returnAccentBackground
+        }
+        if key.isActive {
+            return isPressed ? palette.pressedKeyFace : palette.activeModifierKeyFace
+        }
+        if key.isFunction {
+            return isPressed ? palette.pressedActionKeyFace : palette.actionKeyFace
+        }
+        return isPressed ? palette.pressedKeyFace : palette.keyFace
+    }
+
+    private var foregroundColor: Color {
+        if key.isProminentAction {
+            return palette.returnAccentText
+        }
+        if key.isActive {
+            return palette.activeModifierKeyText
+        }
+        return palette.keyText
+    }
+
+    private var fontSize: CGFloat {
+        if key.action == .space || key.isFunction {
+            return isCompactHeight ? 13 : 15
+        }
+        return isCompactHeight ? 18 : 22
+    }
+
+    private var fontWeight: Font.Weight {
+        if key.isProminentAction {
+            return .semibold
+        }
+        if key.isFunction || key.action == .space {
+            return .medium
+        }
+        return .regular
+    }
+
+    var body: some View {
+        let calloutHeight: CGFloat = isCompactHeight ? 36 : 48
+        let calloutWidth: CGFloat = max(width + (isCompactHeight ? 10 : 14), isCompactHeight ? 38 : 44)
+
+        ZStack {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(backgroundColor)
+                .shadow(color: isPressed ? .clear : palette.keyShadow, radius: 0, x: 0, y: 1)
+
+            if let symbol = key.systemImage {
+                Image(systemName: symbol)
+                    .font(.system(size: isCompactHeight ? 15 : 18, weight: key.isActive ? .semibold : .medium))
+                    .foregroundStyle(foregroundColor)
+            } else {
+                Text(key.label)
+                    .font(.system(size: fontSize, weight: fontWeight))
+                    .foregroundStyle(foregroundColor)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.72)
+                    .padding(.horizontal, key.isFunction ? 4 : 2)
+            }
+        }
+        .frame(width: width, height: height)
+        .contentShape(Rectangle())
+        .overlay(alignment: calloutAlignment) {
+            if isPressed && key.showsCallout {
+                Text(key.label)
+                    .font(.system(size: isCompactHeight ? 24 : 30, weight: .regular))
+                    .foregroundStyle(palette.keyText)
+                    .frame(width: calloutWidth, height: calloutHeight)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(palette.calloutBackground)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .stroke(palette.calloutBorder, lineWidth: 1)
+                            )
+                            .shadow(color: palette.keyShadow, radius: 4, x: 0, y: 2)
+                    )
+                    .offset(y: -(calloutHeight + 2))
+                    .allowsHitTesting(false)
+            }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                    let slop: CGFloat = 12
+                    let isInside = value.location.x >= -slop
+                        && value.location.x <= width + slop
+                        && value.location.y >= -slop
+                        && value.location.y <= height + slop
+
+                    if !isPressed && !didExitBounds && isInside {
+                        isPressed = true
+                        onPressChange(true)
+                        if key.action == .backspace {
+                            onTrigger()
+                            startBackspaceRepeat()
+                        }
+                    } else if isPressed && !isInside {
+                        isPressed = false
+                        didExitBounds = true
+                        onPressChange(false)
+                        stopBackspaceRepeat()
+                    }
+                }
+                .onEnded { _ in
+                    let shouldTrigger = isPressed && !didExitBounds && key.action != .backspace
+                    isPressed = false
+                    didExitBounds = false
+                    onPressChange(false)
+                    stopBackspaceRepeat()
+                    if shouldTrigger {
+                        onTrigger()
+                    }
+                }
+        )
+        .onDisappear {
+            stopBackspaceRepeat()
+            if isPressed {
+                isPressed = false
+                onPressChange(false)
+            }
+            didExitBounds = false
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(key.accessibilityLabel)
+        .accessibilityValueIfPresent(key.accessibilityValue)
+        .accessibilityAddTraits(.isKeyboardKey)
+        .accessibilityAction {
+            onTrigger()
+        }
+    }
+
+    private func startBackspaceRepeat() {
+        stopBackspaceRepeat()
+        repeatTask = Task { @MainActor in
+            do {
+                try await Task.sleep(nanoseconds: Self.backspaceInitialDelayNs)
+                while !Task.isCancelled {
+                    onTrigger()
+                    try await Task.sleep(nanoseconds: Self.backspaceRepeatIntervalNs)
+                }
+            } catch {
+                // Cancelled on touch-up or drag exit.
+            }
+        }
+    }
+
+    private func stopBackspaceRepeat() {
+        repeatTask?.cancel()
+        repeatTask = nil
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func accessibilityValueIfPresent(_ value: String?) -> some View {
+        if let value {
+            self.accessibilityValue(value)
+        } else {
+            self
+        }
+    }
+}
+
+private final class GlobeKeyButton: UIButton {
+    var normalBackgroundColor: UIColor = .clear {
+        didSet { updateAppearance() }
+    }
+    var pressedBackgroundColor: UIColor = .clear {
+        didSet { updateAppearance() }
+    }
+    var shadowUIColor: UIColor = .clear {
+        didSet { updateAppearance() }
+    }
+
+    override var isHighlighted: Bool {
+        didSet { updateAppearance() }
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        layer.cornerRadius = 7
+        layer.cornerCurve = .continuous
+        layer.shadowOffset = CGSize(width: 0, height: 1)
+        layer.shadowRadius = 0
+        layer.masksToBounds = false
+        accessibilityLabel = "Next keyboard"
+        accessibilityTraits = .keyboardKey
+        setContentHuggingPriority(.defaultLow, for: .horizontal)
+        setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func updateAppearance() {
+        backgroundColor = isHighlighted ? pressedBackgroundColor : normalBackgroundColor
+        layer.shadowColor = isHighlighted ? UIColor.clear.cgColor : shadowUIColor.cgColor
+        layer.shadowOpacity = isHighlighted ? 0 : 1
+    }
+}
+
+private struct GlobeKeyView: UIViewRepresentable {
+    let palette: KeyboardTheme.Palette
+    let iconSize: CGFloat
+    let attachTarget: (UIButton) -> Void
+
+    func makeUIView(context: Context) -> GlobeKeyButton {
+        let button = GlobeKeyButton(type: .custom)
+        configure(button)
+        attachTarget(button)
+        return button
+    }
+
+    func updateUIView(_ uiView: GlobeKeyButton, context: Context) {
+        configure(uiView)
+        attachTarget(uiView)
+    }
+
+    private func configure(_ button: GlobeKeyButton) {
+        let symbolConfig = UIImage.SymbolConfiguration(pointSize: iconSize, weight: .medium)
+        let image = UIImage(systemName: "globe", withConfiguration: symbolConfig)?
+            .withRenderingMode(.alwaysTemplate)
+        button.setImage(image, for: .normal)
+        button.tintColor = UIColor(palette.keyText)
+        button.normalBackgroundColor = UIColor(palette.actionKeyFace)
+        button.pressedBackgroundColor = UIColor(palette.pressedActionKeyFace)
+        button.shadowUIColor = UIColor(palette.keyShadow)
     }
 }
