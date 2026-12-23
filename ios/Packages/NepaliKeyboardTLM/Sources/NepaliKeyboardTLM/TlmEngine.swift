@@ -408,10 +408,11 @@ private let NORM_CONS_RE = compileRegex("([^aeiou])\\1{3,}")
 private let ALT_YE_RE = compileRegex("^ye(?=[a-z]{2})")
 private let ALT_TE_RE = compileRegex("^te(?=[sht])")
 private let ALT_IRAKHE_RE = compileRegex("irakhe")
-private let WORD_RE = compileRegex("^[A-Za-z][A-Za-z0-9_']*$")
+private let WORD_RE = compileRegex("^[A-Za-z][A-Za-z0-9_'\u{2019}]*$")
+private let EN_CONTRACTION_RE = compileRegex("^(?:[a-z]+n't+|[a-z]+'(?:s+|m+|re+|ve+|ll+|d+)|y'a+ll+)$")
 private let NUM_RE = compileRegex("^\\d+(?:[.,]\\d+)*$")
 private let TOKEN_RE = compileRegex(
-    #"[Hh][Tt][Tt][Pp][Ss]?://\S+|[Ww][Ww][Ww]\.\S+|[\p{L}\p{M}\p{N}_.+-]+@[\p{L}\p{M}\p{N}_-]+\.[\p{L}\p{M}\p{N}_.-]+|[#@][\p{L}\p{M}\p{N}_]+|[A-Za-z][A-Za-z0-9_]*(?:'+[A-Za-z0-9_]+)*|\d+(?:[.,]\d+)*|\s+|[\s\S]"#
+    #"[Hh][Tt][Tt][Pp][Ss]?://\S+|[Ww][Ww][Ww]\.\S+|[\p{L}\p{M}\p{N}_.+-]+@[\p{L}\p{M}\p{N}_-]+\.[\p{L}\p{M}\p{N}_.-]+|[#@][\p{L}\p{M}\p{N}_]+|[A-Za-z][A-Za-z0-9_]*(?:['\u2019]+[A-Za-z0-9_]+)*|\d+(?:[.,]\d+)*|\s+|[\s\S]"#
 )
 private let LEFT_TOKEN_RE = compileRegex(#"\s+|[।?!,;:]|[^\s।?!,;:]+"#)
 
@@ -934,25 +935,25 @@ public final class HybridEngine {
         try rankWord(word, topn: n, lang: lang).map { $0.word }
     }
 
-    private func trimTrailingApostrophes(_ s: String) -> String {
-        var end = s.unicodeScalars.endIndex
-        let start = s.unicodeScalars.startIndex
+    private func normalizeKeepKey(_ s: String) -> String {
+        let replaced = s.replacingOccurrences(of: "\u{2019}", with: "'").lowercased()
+        var end = replaced.unicodeScalars.endIndex
+        let start = replaced.unicodeScalars.startIndex
         while end > start {
-            let prev = s.unicodeScalars.index(before: end)
-            if s.unicodeScalars[prev] == "'" {
+            let prev = replaced.unicodeScalars.index(before: end)
+            if replaced.unicodeScalars[prev] == "'" {
                 end = prev
             } else {
                 break
             }
         }
-        return String(s.unicodeScalars[start..<end])
+        return String(replaced.unicodeScalars[start..<end])
     }
 
     private func isWord(_ t: String) -> Bool {
         if !regexMatchesWhole(WORD_RE, t) { return false }
         for sc in t.unicodeScalars where sc.value >= 0x30 && sc.value <= 0x39 { return false }
-        if keep.contains(trimTrailingApostrophes(t.lowercased())) { return false }
-        if t.scalarCount >= 2 && t == t.uppercased() { return false }
+        if keepsLatin(t) { return false }
         return true
     }
 
@@ -1421,7 +1422,10 @@ public final class HybridEngine {
     }
 
     public func keepsLatin(_ t: String) -> Bool {
-        keep.contains(trimTrailingApostrophes(t.lowercased())) || (t.scalarCount >= 2 && t == t.uppercased())
+        let k = normalizeKeepKey(t)
+        return keep.contains(k)
+            || (k.contains("'") && regexMatchesWhole(EN_CONTRACTION_RE, k))
+            || (t.scalarCount >= 2 && t == t.uppercased())
     }
 
     public func transliterate(_ text: String, byakaran: Bool = true) throws -> String {

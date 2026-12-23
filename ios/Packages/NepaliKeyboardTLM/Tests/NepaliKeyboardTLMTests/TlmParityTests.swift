@@ -249,4 +249,21 @@ final class TlmParityTests: XCTestCase {
         composer.commitPrimary(trailing: " ", in: proxy)
         XCTAssertEqual(proxy.text, "नको ")
     }
+
+    func testEnglishContractionsPossessivesAndCurlyApostrophesStayLatin() throws {
+        let engine = try TlmLoader.load(from: Self.assetsDirURL()).engine
+        let keepCases = [
+            "can't", "wasn't", "i'm", "won't", "isn't", "there's",
+            "girl's", "reader's", "y'alllll",
+            "doesn\u{2019}t", "it\u{2019}s",
+            "I'm", "Can't", "IT\u{2019}S",
+        ]
+        for tok in keepCases {
+            XCTAssertTrue(engine.keepsLatin(tok), "Expected \(tok) to stay Latin")
+            XCTAssertEqual(try engine.transliterate(tok), tok)
+        }
+        XCTAssertEqual(try engine.transliterate("doesn\u{2019}t ghar ma it\u{2019}s"), "doesn\u{2019}t घरमा it\u{2019}s")
+        XCTAssertEqual(try engine.transliterate("'ghar'"), "'घर'")
+        XCTAssertEqual(try engine.transliterate("\u{2018}ghar\u{2019}"), "\u{2018}घर\u{2019}")
+    }
 }
