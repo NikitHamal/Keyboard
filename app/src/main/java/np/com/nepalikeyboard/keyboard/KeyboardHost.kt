@@ -122,7 +122,8 @@ fun KeyboardHost(
         KeyboardMode.ENGLISH -> stringResource(R.string.language_english)
     }
     val actionLabel = state.customActionLabel ?: stringResource(state.actionLabelRes)
-    var moreExpanded by remember(state.panel, state.toolbarVisible) { mutableStateOf(false) }
+    val emojiSearchMode = state.panel == ImePanel.EMOJI && state.emojiSearchActive
+    var moreExpanded by remember(state.panel, state.toolbarVisible, state.emojiSearchActive) { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -133,7 +134,7 @@ fun KeyboardHost(
         // Both rows are settings-controlled. Hiding the strip is how a user turns
         // suggestions off; hiding the toolbar hands every secondary action back to
         // the settings app. Neither row leaves a gap when it is off.
-        if (state.suggestionsVisible || state.isSecure || state.toolbarVisible) {
+        if (!emojiSearchMode && (state.suggestionsVisible || state.isSecure || state.toolbarVisible)) {
             TopBar(
                 state = state,
                 sink = sink,
@@ -153,11 +154,52 @@ fun KeyboardHost(
                 .weight(1f),
         ) {
             when (state.panel) {
-                ImePanel.EMOJI -> EmojiPanel(
-                    state = state,
-                    sink = sink,
-                    modifier = Modifier.fillMaxSize(),
-                )
+                ImePanel.EMOJI -> if (state.emojiSearchActive) {
+                    OneHandedFrame(
+                        side = state.oneHanded,
+                        widthFraction = state.oneHandedWidthFraction,
+                        tokens = tokens,
+                        onExpand = { sink.onOneHandedChanged(OneHandedSide.OFF) },
+                        onSwitchSide = {
+                            sink.onOneHandedChanged(
+                                if (state.oneHanded == OneHandedSide.LEFT) {
+                                    OneHandedSide.RIGHT
+                                } else {
+                                    OneHandedSide.LEFT
+                                },
+                            )
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            EmojiInlineSearchHeader(
+                                state = state,
+                                sink = sink,
+                            )
+                            val layout = state.layout
+                            if (layout == null) {
+                                Box(Modifier.fillMaxWidth().weight(1f))
+                            } else {
+                                KeyboardSurface(
+                                    layout = layout,
+                                    interaction = interaction,
+                                    sink = sink,
+                                    gestureConfig = gestureConfig,
+                                    feedback = feedback,
+                                    actionLabel = actionLabel,
+                                    scriptLabel = scriptLabel,
+                                    modifier = Modifier.fillMaxWidth().weight(1f),
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    EmojiPanel(
+                        state = state,
+                        sink = sink,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
 
                 ImePanel.CLIPBOARD -> ClipboardPanel(
                     state = state,
@@ -217,7 +259,7 @@ fun KeyboardHost(
                 }
             }
 
-            if (moreExpanded && state.toolbarVisible) {
+            if (moreExpanded && state.toolbarVisible && !emojiSearchMode) {
                 MoreActionsOverlay(
                     oneHanded = state.oneHanded,
                     tokens = tokens,

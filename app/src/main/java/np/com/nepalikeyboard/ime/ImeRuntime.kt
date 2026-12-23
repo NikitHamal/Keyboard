@@ -30,26 +30,45 @@ import np.com.nepalikeyboard.util.KeyboardLog
  * strip simply shows fewer chips - it never blocks or shows a spinner.
  */
 class ImeRuntime private constructor(
-    private val context: Context,
+    private val context: Context?,
+    testScope: CoroutineScope? = null,
 ) {
 
-    val scope: CoroutineScope = CoroutineScope(
+    val scope: CoroutineScope = testScope ?: CoroutineScope(
         SupervisorJob() + Dispatchers.Default +
             kotlinx.coroutines.CoroutineExceptionHandler { _, error ->
                 // A failing background job must never take the keyboard down; keep a record instead.
-                np.com.nepalikeyboard.util.CrashLog.note(context, "background coroutine failed", error)
+                context?.let { np.com.nepalikeyboard.util.CrashLog.note(it, "background coroutine failed", error) }
             },
     )
 
-    val settings: SettingsRepository = SettingsRepository.get(context)
-    val clipboard: ClipboardRepository = ClipboardRepository.get(context)
-    val emoji: EmojiHistoryRepository = EmojiHistoryRepository.get(context)
-    val learning: LearningRepository = LearningRepository.get(context)
+    val settings: SettingsRepository = if (context != null) {
+        SettingsRepository.get(context)
+    } else {
+        SettingsRepository(context = null, scope = scope)
+    }
+    val clipboard: ClipboardRepository = if (context != null) {
+        ClipboardRepository.get(context)
+    } else {
+        ClipboardRepository(scope = scope)
+    }
+    val emoji: EmojiHistoryRepository = if (context != null) {
+        EmojiHistoryRepository.get(context)
+    } else {
+        EmojiHistoryRepository(scope = scope)
+    }
+    val learning: LearningRepository = if (context != null) {
+        LearningRepository.get(context)
+    } else {
+        LearningRepository(storage = null, scope = scope)
+    }
 
     init {
-        scope.launch {
-            settings.snapshotState.collect { snapshot ->
-                tlm?.chatKeepEnabled = snapshot.nepanglishChatKeep
+        if (context != null) {
+            scope.launch {
+                settings.snapshotState.collect { snapshot ->
+                    tlm?.chatKeepEnabled = snapshot.nepanglishChatKeep
+                }
             }
         }
     }
@@ -70,6 +89,7 @@ class ImeRuntime private constructor(
      * every keystroke; the guard is a volatile read.
      */
     fun ensureLexicon() {
+        val ctx = context ?: return
         if (lexicon != null || loading) return
         synchronized(loadingLock) {
             if (lexicon != null || loading) return
@@ -78,7 +98,7 @@ class ImeRuntime private constructor(
         scope.launch {
             val started = android.os.SystemClock.elapsedRealtime()
             try {
-                val loaded = Lexicon.load(context)
+                val loaded = Lexicon.load(ctx)
                 lexicon = loaded
                 _lexiconReady.value = true
                 KeyboardLog.d(
@@ -109,6 +129,7 @@ class ImeRuntime private constructor(
 
     /** Loads the TinyLM models once, off the main thread. Safe to call on every keystroke. */
     fun ensureTlm() {
+        val ctx = context ?: return
         if (tlm != null || tlmLoading) return
         synchronized(loadingLock) {
             if (tlm != null || tlmLoading) return
@@ -119,7 +140,7 @@ class ImeRuntime private constructor(
             try {
                 // Helper threads that split candidate scoring run at display priority, like the inference worker.
                 TlmTuning.threadInit = Runnable { WorkerThreads.boost() }
-                val reader: (String) -> ByteArray = { name -> context.assets.open("tlm/$name").use { it.readBytes() } }
+                val reader: (String) -> ByteArray = { name -> ctx.assets.open("tlm/$name").use { it.readBytes() } }
                 // Phase 1: main model only, so the keyboard answers as soon as possible.
                 val engine = TlmLoader.load(reader, full = false)
                 engine.chatKeepEnabled = settings.current.nepanglishChatKeep
@@ -146,7 +167,7 @@ class ImeRuntime private constructor(
             } catch (error: Throwable) {
                 // Never take the keyboard down: the deterministic phonetic engine keeps working.
                 KeyboardLog.e("TinyLM load failed", error)
-                np.com.nepalikeyboard.util.CrashLog.note(context, "TinyLM load failed", error)
+                np.com.nepalikeyboard.util.CrashLog.note(ctx, "TinyLM load failed", error)
             } finally {
                 tlmLoading = false
             }
@@ -161,6 +182,7 @@ class ImeRuntime private constructor(
      * loaded; until then this starts the load and returns null. Call off the main thread: the first call builds a small index.
      */
     fun textTools(): TextTools? {
+        val ctx = context ?: return null
         textTools?.let { return it }
         val engine = tlm
         if (engine == null) {
@@ -169,7 +191,7 @@ class ImeRuntime private constructor(
         }
         return synchronized(this) {
             textTools ?: try {
-                val rules = context.assets.open("tlm/texttools.json").use { String(it.readBytes(), Charsets.UTF_8) }
+                val rules = ctx.assets.open("tlm/texttools.json").use { String(it.readBytes(), Charsets.UTF_8) }
                 TextTools(rules, engine.lexicon.freq).also { textTools = it }
             } catch (error: Throwable) {
                 KeyboardLog.e("Text tools load failed", error)
@@ -184,34 +206,41 @@ class ImeRuntime private constructor(
 
     /** True when the Shrota Swara metadata assets are packaged in the APK (model weights download on demand). */
     val hasAsrSupport: Boolean by lazy {
-        np.com.nepalikeyboard.asr.AsrModelStore.hasMetadataAssets(context)
+        val ctx = context ?: return@lazy false
+        np.com.nepalikeyboard.asr.AsrModelStore.hasMetadataAssets(ctx)
     }
 
     /** True when the Shrota Swara ONNX weights are already downloaded on disk (or bundled in assets). */
-    fun isAsrModelReady(): Boolean =
-        np.com.nepalikeyboard.asr.AsrModelStore.isModelReady(context)
+    fun isAsrModelReady(): Boolean {
+        val ctx = context ?: return false
+        return np.com.nepalikeyboard.asr.AsrModelStore.isModelReady(ctx)
+    }
 
     /** Downloads and verifies the Shrota Swara ONNX weights (~30 MB) into app internal storage. */
     fun downloadAsrModel(
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
         isCancelled: () -> Boolean,
-    ): java.io.File = np.com.nepalikeyboard.asr.AsrModelStore.downloadModel(
-        context = context,
-        onProgress = onProgress,
-        isCancelled = isCancelled,
-    )
+    ): java.io.File {
+        val ctx = checkNotNull(context) { "downloadAsrModel requires an Android Context" }
+        return np.com.nepalikeyboard.asr.AsrModelStore.downloadModel(
+            context = ctx,
+            onProgress = onProgress,
+            isCancelled = isCancelled,
+        )
+    }
 
     /**
      * Loads the on-device Shrota Swara ONNX streaming engine once, off the main thread.
      * Safe to call concurrently; returns null if weights are not downloaded yet or initialization fails.
      */
     fun getOrLoadAsr(): np.com.nepalikeyboard.asr.ShrotaAsrEngine? {
+        val ctx = context ?: return null
         asrEngine?.let { return it }
         if (!hasAsrSupport || !isAsrModelReady()) return null
         return synchronized(asrLock) {
             asrEngine ?: try {
                 val started = android.os.SystemClock.elapsedRealtime()
-                np.com.nepalikeyboard.asr.ShrotaAsrEngine.loadFromAssets(context).also { loaded ->
+                np.com.nepalikeyboard.asr.ShrotaAsrEngine.loadFromAssets(ctx).also { loaded ->
                     asrEngine = loaded
                     KeyboardLog.d(
                         "Shrota Swara (${loaded.meta.version}) ready in " +
@@ -220,7 +249,7 @@ class ImeRuntime private constructor(
                 }
             } catch (error: Throwable) {
                 KeyboardLog.e("Shrota Swara load failed", error)
-                np.com.nepalikeyboard.util.CrashLog.note(context, "Shrota Swara load failed", error)
+                np.com.nepalikeyboard.util.CrashLog.note(ctx, "Shrota Swara load failed", error)
                 null
             }
         }
@@ -245,5 +274,8 @@ class ImeRuntime private constructor(
                 instance ?: ImeRuntime(context.applicationContext).also { instance = it }
             }
         }
+
+        internal fun createForTesting(scope: CoroutineScope): ImeRuntime =
+            ImeRuntime(context = null, testScope = scope)
     }
 }

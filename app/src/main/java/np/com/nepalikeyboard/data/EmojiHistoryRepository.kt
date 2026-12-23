@@ -30,10 +30,20 @@ private val Context.emojiDataStore: DataStore<Preferences> by preferencesDataSto
  * de-duplicated so a much-loved emoji bubbles to the front instead of filling
  * the row.
  */
-class EmojiHistoryRepository(
-    private val context: Context,
-    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+class EmojiHistoryRepository private constructor(
+    private val context: Context?,
+    private val scope: CoroutineScope,
+    @Suppress("UNUSED_PARAMETER") inMemory: Boolean,
 ) {
+
+    constructor(
+        context: Context,
+        scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    ) : this(context = context, scope = scope, inMemory = false)
+
+    internal constructor(
+        scope: CoroutineScope,
+    ) : this(context = null, scope = scope, inMemory = true)
 
     private val _recents = MutableStateFlow<List<String>>(emptyList())
     val recents: StateFlow<List<String>> = _recents.asStateFlow()
@@ -41,11 +51,13 @@ class EmojiHistoryRepository(
     private val flushRequests = Channel<Unit>(Channel.CONFLATED)
 
     init {
-        scope.launch { restore() }
-        scope.launch {
-            for (ignored in flushRequests) {
-                delay(FLUSH_DEBOUNCE_MS)
-                persist()
+        if (context != null) {
+            scope.launch { restore() }
+            scope.launch {
+                for (ignored in flushRequests) {
+                    delay(FLUSH_DEBOUNCE_MS)
+                    persist()
+                }
             }
         }
     }
@@ -64,9 +76,10 @@ class EmojiHistoryRepository(
     }
 
     private suspend fun persist() = withContext(Dispatchers.IO) {
+        val ctx = context ?: return@withContext
         try {
             val payload = EmojiRecentsDto(emojis = _recents.value)
-            context.emojiDataStore.edit { prefs ->
+            ctx.emojiDataStore.edit { prefs ->
                 prefs[RECENTS_KEY] = KeyboardJson.encodeToString(EmojiRecentsDto.serializer(), payload)
             }
         } catch (error: Exception) {
@@ -75,8 +88,9 @@ class EmojiHistoryRepository(
     }
 
     private suspend fun restore() = withContext(Dispatchers.IO) {
+        val ctx = context ?: return@withContext
         try {
-            val prefs = context.emojiDataStore.data.first()
+            val prefs = ctx.emojiDataStore.data.first()
             val raw = prefs[RECENTS_KEY] ?: return@withContext
             val payload = KeyboardJson.decodeFromString(EmojiRecentsDto.serializer(), raw)
             _recents.value = payload.emojis.take(MAX_RECENTS)

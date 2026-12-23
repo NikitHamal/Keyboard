@@ -193,6 +193,7 @@ data class ImeUiState(
     val clipboardEnabled: Boolean = true,
     val emojiRecents: List<String> = emptyList(),
     val emojiQuery: String = "",
+    val emojiSearchActive: Boolean = false,
     val emojiCategory: EmojiCategory = EmojiCategory.SMILEYS,
 
     val write: WriteToolsState = WriteToolsState(),
@@ -266,6 +267,12 @@ interface KeyboardActionSink : ImeKeySink {
     fun onPanelRequested(panel: ImePanel)
 
     fun onEmojiQueryChanged(query: String)
+
+    /** Enters or exits inline emoji search mode (keeping the key grid visible above/below results). */
+    fun onEmojiSearchActiveChanged(active: Boolean) = Unit
+
+    /** Deletes one grapheme cluster from the active editor/sandbox while browsing emojis. */
+    fun onEmojiBackspaceRequested() = Unit
 
     fun onEmojiCategoryChanged(category: EmojiCategory)
 

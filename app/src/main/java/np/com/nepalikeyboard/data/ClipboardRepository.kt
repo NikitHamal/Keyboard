@@ -52,16 +52,26 @@ data class ClipboardEntry(
  * Sensitive fields: the IME calls [suspendObservation] semantics by simply not
  * starting observation for password editors, and never surfaces history there.
  */
-class ClipboardRepository(
-    private val context: Context,
-    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+class ClipboardRepository private constructor(
+    private val context: Context?,
+    private val scope: CoroutineScope,
+    @Suppress("UNUSED_PARAMETER") inMemory: Boolean,
 ) {
+
+    constructor(
+        context: Context,
+        scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    ) : this(context = context, scope = scope, inMemory = false)
+
+    internal constructor(
+        scope: CoroutineScope,
+    ) : this(context = null, scope = scope, inMemory = true)
 
     private val _entries = MutableStateFlow<List<ClipboardEntry>>(emptyList())
     val entries: StateFlow<List<ClipboardEntry>> = _entries.asStateFlow()
 
     private val clipboardManager: ClipboardManager? =
-        context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        context?.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
 
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener { onPrimaryClipChanged() }
 
@@ -70,12 +80,14 @@ class ClipboardRepository(
     private var lastCaptured: String? = null
 
     init {
-        scope.launch { restore() }
-        scope.launch {
-            for (ignored in flushRequests) {
-                // Coalesce bursts of copies into a single write.
-                delay(FLUSH_DEBOUNCE_MS)
-                persist()
+        if (context != null) {
+            scope.launch { restore() }
+            scope.launch {
+                for (ignored in flushRequests) {
+                    // Coalesce bursts of copies into a single write.
+                    delay(FLUSH_DEBOUNCE_MS)
+                    persist()
+                }
             }
         }
     }
@@ -177,6 +189,7 @@ class ClipboardRepository(
     }
 
     private suspend fun persist() = withContext(Dispatchers.IO) {
+        val ctx = context ?: return@withContext
         val payload = ClipboardPayloadDto(
             items = _entries.value.map { entry ->
                 ClipboardEntryDto(
@@ -187,7 +200,7 @@ class ClipboardRepository(
             },
         )
         try {
-            context.clipboardDataStore.edit { prefs ->
+            ctx.clipboardDataStore.edit { prefs ->
                 prefs[ITEMS_KEY] = KeyboardJson.encodeToString(ClipboardPayloadDto.serializer(), payload)
             }
         } catch (error: IOException) {
@@ -196,8 +209,9 @@ class ClipboardRepository(
     }
 
     private suspend fun restore() = withContext(Dispatchers.IO) {
+        val ctx = context ?: return@withContext
         val payload = try {
-            val prefs = context.clipboardDataStore.data.first()
+            val prefs = ctx.clipboardDataStore.data.first()
             val raw = prefs[ITEMS_KEY] ?: return@withContext
             KeyboardJson.decodeFromString(ClipboardPayloadDto.serializer(), raw)
         } catch (error: Exception) {

@@ -21,6 +21,7 @@ import np.com.nepalikeyboard.engine.Candidate
 import np.com.nepalikeyboard.engine.CandidateEngine
 import np.com.nepalikeyboard.engine.CandidateKind
 import np.com.nepalikeyboard.engine.unicode.Devanagari
+import np.com.nepalikeyboard.engine.unicode.Graphemes
 import np.com.nepalikeyboard.keyboard.FeedbackConfig
 import np.com.nepalikeyboard.keyboard.KeyDef
 import np.com.nepalikeyboard.keyboard.KeyKind
@@ -115,6 +116,7 @@ internal class KeyboardController(
     private var clipboardObserving = false
     private var emojiRecents: List<String> = emptyList()
     private var emojiQuery = ""
+    private var emojiSearchActive = false
     private var emojiCategory: EmojiCategory = EmojiCategory.SMILEYS
 
     private var write = WriteToolsState()
@@ -261,6 +263,7 @@ internal class KeyboardController(
         candidates = emptyList()
         lastCommittedWord = null
         emojiQuery = ""
+        emojiSearchActive = false
         composingPreview = ""
         justInsertedDanda = false
         composer.reset(host.inputConnection)
@@ -284,6 +287,8 @@ internal class KeyboardController(
         clearUndo()
         showingSymbols = false
         symbolsAlt = false
+        emojiQuery = ""
+        emojiSearchActive = false
         composingPreview = ""
         justInsertedDanda = false
         candidates = emptyList()
@@ -312,6 +317,7 @@ internal class KeyboardController(
         justInsertedDanda = false
         lastCommittedWord = null
         emojiQuery = ""
+        emojiSearchActive = false
         showingSymbols = false
         symbolsAlt = false
         devanagariAlt = false
@@ -333,6 +339,8 @@ internal class KeyboardController(
         composer.clearBuffer()
         clearUndo()
         candidates = emptyList()
+        emojiQuery = ""
+        emojiSearchActive = false
         composingPreview = ""
         justInsertedDanda = false
         generation++
@@ -472,6 +480,7 @@ internal class KeyboardController(
 
     override fun onCursorDrag(characters: Int) {
         flushPendingSpace()
+        if (isEmojiSearchRouting()) return
         if (characters == 0) return
         val hadUndo = undo != null
         clearUndo()
@@ -482,6 +491,10 @@ internal class KeyboardController(
     override fun onSwipeDelete(words: Int) {
         flushPendingSpace()
         if (words <= 0) return
+        if (isEmojiSearchRouting()) {
+            swipeDeleteEmojiQuery(words)
+            return
+        }
         val ic = host.inputConnection ?: return
         if (composer.hasRomanInput) {
             // The swipe started on the uncommitted word: consume that first, then
@@ -533,6 +546,7 @@ internal class KeyboardController(
     /** `KEYCODE_FORWARD_DEL`: deletes active selection, or one grapheme cluster to the right of the caret. */
     fun hardwareForwardDelete() {
         flushPendingSpace()
+        if (isEmojiSearchRouting()) return
         clearUndo()
         justInsertedDanda = false
         val ic = host.inputConnection ?: return
@@ -563,6 +577,10 @@ internal class KeyboardController(
 
     private fun typeCharacter(text: String) {
         if (text.isEmpty()) return
+        if (isEmojiSearchRouting()) {
+            appendEmojiQuery(text)
+            return
+        }
         clearUndo()
         justInsertedDanda = false
         val editor = host.editorDescriptor
@@ -609,6 +627,10 @@ internal class KeyboardController(
     }
 
     private fun typePunctuation(key: KeyDef) {
+        if (isEmojiSearchRouting()) {
+            appendEmojiQuery(key.output)
+            return
+        }
         clearUndo()
         val text = key.output
         val ic = host.inputConnection ?: return
@@ -638,6 +660,10 @@ internal class KeyboardController(
     }
 
     private fun typePunctuationLiteral(text: String) {
+        if (isEmojiSearchRouting()) {
+            appendEmojiQuery(text)
+            return
+        }
         clearUndo()
         val ic = host.inputConnection ?: return
         if (composer.hasRomanInput) {
@@ -650,6 +676,10 @@ internal class KeyboardController(
 
     /** Space: accept the current word, then insert a space. */
     private fun handleSpace() {
+        if (isEmojiSearchRouting()) {
+            appendEmojiQuery(" ")
+            return
+        }
         clearUndo()
         justInsertedDanda = false
         val ic = host.inputConnection ?: return
@@ -686,6 +716,10 @@ internal class KeyboardController(
 
     /** Enter: the editor's own action when it asked for one, a newline otherwise. */
     private fun handleEnter() {
+        if (isEmojiSearchRouting()) {
+            exitEmojiSearch()
+            return
+        }
         clearUndo()
         justInsertedDanda = false
         val ic = host.inputConnection ?: return
@@ -704,6 +738,14 @@ internal class KeyboardController(
     }
 
     private fun handleBackspace() {
+        if (isEmojiSearchRouting()) {
+            backspaceEmojiQuery()
+            return
+        }
+        handleEditorBackspace()
+    }
+
+    private fun handleEditorBackspace() {
         clearUndo()
         justInsertedDanda = false
         val ic = host.inputConnection ?: return
@@ -1034,29 +1076,38 @@ internal class KeyboardController(
     private fun setMode(next: KeyboardMode) {
         flushPendingSpace()
         justInsertedDanda = false
+        val keepEmojiSearch = isEmojiSearchRouting()
         if (next == KeyboardMode.ROMAN || next == KeyboardMode.NATIVE) {
             activeNepaliMode = next
         }
         if (next == mode) {
-            panel = ImePanel.NONE
-            clearWrite()
+            if (!keepEmojiSearch) {
+                panel = ImePanel.NONE
+                clearWrite()
+            }
             publish()
             return
         }
-        host.inputConnection?.let { ic ->
-            if (composer.hasRomanInput) commitRoman(ic, correctedWord = null)
+        if (!keepEmojiSearch) {
+            host.inputConnection?.let { ic ->
+                if (composer.hasRomanInput) commitRoman(ic, correctedWord = null)
+            }
         }
         mode = next
         showingSymbols = false
         symbolsAlt = false
         devanagariAlt = false
         composingPreview = ""
-        shift = if (next == KeyboardMode.NATIVE) ShiftState.OFF else initialShift()
+        shift = if (keepEmojiSearch || next == KeyboardMode.NATIVE) ShiftState.OFF else initialShift()
         candidates = emptyList()
-        panel = ImePanel.NONE
-        clearWrite()
+        if (!keepEmojiSearch) {
+            panel = ImePanel.NONE
+            clearWrite()
+        }
         publish(layout = layoutForCurrentState())
-        refreshCandidates()
+        if (!keepEmojiSearch) {
+            refreshCandidates()
+        }
     }
 
     private fun toggleSymbolsPage() {
@@ -1303,7 +1354,8 @@ internal class KeyboardController(
         }
         panel = next
         if (panel != ImePanel.WRITE) clearWrite()
-        if (panel == ImePanel.EMOJI) emojiQuery = ""
+        emojiSearchActive = false
+        emojiQuery = ""
         publish()
     }
 
@@ -1446,9 +1498,76 @@ internal class KeyboardController(
         publish()
     }
 
+    private fun isEmojiSearchRouting(): Boolean = panel == ImePanel.EMOJI && emojiSearchActive
+
+    private fun appendEmojiQuery(text: String) {
+        if (text.isEmpty()) return
+        emojiQuery += text
+        if (shift == ShiftState.AUTO || shift == ShiftState.ON) {
+            shift = ShiftState.OFF
+            publish(layout = layoutForCurrentState())
+        } else {
+            publish()
+        }
+    }
+
+    private fun backspaceEmojiQuery() {
+        if (emojiQuery.isEmpty()) return
+        val boundary = Graphemes.prevBoundary(emojiQuery, emojiQuery.length)
+        val target = if (boundary >= emojiQuery.length) emojiQuery.length - 1 else boundary
+        emojiQuery = if (target <= 0) "" else emojiQuery.substring(0, target)
+        publish()
+    }
+
+    private fun swipeDeleteEmojiQuery(words: Int) {
+        var remaining = words
+        var current = emojiQuery
+        while (remaining > 0 && current.isNotEmpty()) {
+            val boundary = Graphemes.prevWordBoundary(current, current.length)
+            val target = if (boundary >= current.length) current.length - 1 else boundary
+            current = if (target <= 0) "" else current.substring(0, target)
+            remaining--
+        }
+        if (current != emojiQuery) {
+            emojiQuery = current
+            publish()
+        }
+    }
+
+    private fun exitEmojiSearch() {
+        emojiSearchActive = false
+        emojiQuery = ""
+        publish()
+    }
+
     override fun onEmojiQueryChanged(query: String) {
         emojiQuery = query
         publish()
+    }
+
+    override fun onEmojiSearchActiveChanged(active: Boolean) {
+        flushPendingSpace()
+        if (active) {
+            host.inputConnection?.let { ic ->
+                if (composer.hasRomanInput) commitRoman(ic, correctedWord = null)
+            }
+            panel = ImePanel.EMOJI
+            emojiSearchActive = true
+            showingSymbols = false
+            symbolsAlt = false
+            devanagariAlt = false
+            shift = ShiftState.OFF
+            candidates = emptyList()
+            composingPreview = ""
+            publish(layout = layoutForCurrentState())
+        } else {
+            exitEmojiSearch()
+        }
+    }
+
+    override fun onEmojiBackspaceRequested() {
+        flushPendingSpace()
+        handleEditorBackspace()
     }
 
     override fun onEmojiCategoryChanged(category: EmojiCategory) {
@@ -1463,7 +1582,9 @@ internal class KeyboardController(
         val ic = host.inputConnection ?: return
         if (composer.hasRomanInput) commitRoman(ic, correctedWord = null)
         composer.commitText(ic, emoji, addSpaceAfter = false, devanagariDigits = false)
-        runtime.emoji.record(emoji)
+        if (!host.editorDescriptor.sensitive) {
+            runtime.emoji.record(emoji)
+        }
         afterLiteralCommit(emoji)
     }
 
@@ -1522,6 +1643,8 @@ internal class KeyboardController(
             }
         }
         clearWrite()
+        emojiSearchActive = false
+        emojiQuery = ""
         if (!runtime.hasAsrSupport) {
             panel = ImePanel.NONE
             publish()
@@ -1866,6 +1989,7 @@ internal class KeyboardController(
             clipboardEnabled = snapshot.clipboardEnabled && !editor.sensitive,
             emojiRecents = emojiRecents,
             emojiQuery = emojiQuery,
+            emojiSearchActive = emojiSearchActive,
             emojiCategory = emojiCategory,
             write = write,
             voice = voice,

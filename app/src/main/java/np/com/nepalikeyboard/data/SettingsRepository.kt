@@ -13,6 +13,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
@@ -38,35 +39,47 @@ private val Context.settingsDataStore: DataStore<Preferences> by preferencesData
  *  - [current] for the IME keystroke path: a plain `@Volatile` snapshot that can
  *    be read synchronously without touching a coroutine or DataStore.
  */
-class SettingsRepository(
-    private val context: Context,
+class SettingsRepository internal constructor(
+    private val context: Context?,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    initialSnapshot: SettingsSnapshot = SettingsSnapshot.Default,
 ) {
 
+    constructor(
+        context: Context,
+        scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    ) : this(context = context, scope = scope, initialSnapshot = SettingsSnapshot.Default)
+
     @Volatile
-    var current: SettingsSnapshot = SettingsSnapshot.Default
+    var current: SettingsSnapshot = initialSnapshot
         private set
 
-    val snapshotState: StateFlow<SettingsSnapshot> = context.settingsDataStore.data
-        .catch { throwable ->
-            // A corrupt preferences file must never brick the keyboard: fall back
-            // to defaults and keep emitting so the UI stays functional.
-            if (throwable is IOException) emit(androidx.datastore.preferences.core.emptyPreferences())
-            else throw throwable
-        }
-        .map { prefs -> read(prefs) }
-        .stateIn(
-            scope = scope,
-            started = SharingStarted.Eagerly,
-            initialValue = SettingsSnapshot.Default,
-        )
+    val snapshotState: StateFlow<SettingsSnapshot> = if (context == null) {
+        MutableStateFlow(initialSnapshot)
+    } else {
+        context.settingsDataStore.data
+            .catch { throwable ->
+                // A corrupt preferences file must never brick the keyboard: fall back
+                // to defaults and keep emitting so the UI stays functional.
+                if (throwable is IOException) emit(androidx.datastore.preferences.core.emptyPreferences())
+                else throw throwable
+            }
+            .map { prefs -> read(prefs) }
+            .stateIn(
+                scope = scope,
+                started = SharingStarted.Eagerly,
+                initialValue = initialSnapshot,
+            )
+    }
 
     val snapshotFlow: Flow<SettingsSnapshot> get() = snapshotState
 
     init {
-        // Keep the volatile mirror hot for the IME fast path.
-        scope.launch {
-            snapshotState.collect { value -> current = value }
+        if (context != null) {
+            // Keep the volatile mirror hot for the IME fast path.
+            scope.launch {
+                snapshotState.collect { value -> current = value }
+            }
         }
     }
 
@@ -79,7 +92,8 @@ class SettingsRepository(
     suspend fun setDynamicColor(value: Boolean) = write(Keys.DYNAMIC_COLOR, value)
 
     suspend fun setPalette(value: PaletteId) {
-        context.settingsDataStore.edit { prefs ->
+        val ctx = context ?: return
+        ctx.settingsDataStore.edit { prefs ->
             prefs[Keys.PALETTE] = value.name
             prefs[Keys.DYNAMIC_COLOR] = false
         }
@@ -139,7 +153,8 @@ class SettingsRepository(
 
     /** Restores every preference to its compiled-in default. */
     suspend fun resetToDefaults() {
-        context.settingsDataStore.edit { prefs ->
+        val ctx = context ?: return
+        ctx.settingsDataStore.edit { prefs ->
             prefs.clear()
             prefs[Keys.SCHEMA_VERSION] = SettingsSnapshot.SETTINGS_SCHEMA_VERSION
         }
@@ -150,7 +165,8 @@ class SettingsRepository(
     // -----------------------------------------------------------------------
 
     private suspend fun <T> write(key: Preferences.Key<T>, value: T) {
-        context.settingsDataStore.edit { prefs -> prefs[key] = value }
+        val ctx = context ?: return
+        ctx.settingsDataStore.edit { prefs -> prefs[key] = value }
     }
 
     private fun read(prefs: Preferences): SettingsSnapshot {

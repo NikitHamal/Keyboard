@@ -70,12 +70,15 @@ data class SandboxState(
  * That is what "stateless zero-retention sandbox" means concretely: the only
  * thing that survives a rotation is nothing at all.
  */
-class SandboxController(
-    context: Context,
+class SandboxController internal constructor(
+    private val runtime: ImeRuntime,
     private val scope: CoroutineScope,
 ) : KeyboardActionSink, CandidateEngine.Callback {
 
-    private val runtime = ImeRuntime.get(context)
+    constructor(
+        context: Context,
+        scope: CoroutineScope,
+    ) : this(ImeRuntime.get(context), scope)
 
     private val engine = CandidateEngine(
         scope = scope,
@@ -113,6 +116,7 @@ class SandboxController(
     private var clipboardEntries: List<ClipboardEntry> = emptyList()
     private var emojiRecents: List<String> = emptyList()
     private var emojiQuery = ""
+    private var emojiSearchActive = false
     private var emojiCategory: EmojiCategory = EmojiCategory.SMILEYS
     private var lastCommit = ""
     private var write = WriteToolsState()
@@ -214,6 +218,10 @@ class SandboxController(
 
     override fun onKeyLongPressed(key: KeyDef, option: String?) {
         if (option != null) {
+            if (isEmojiSearchRouting()) {
+                appendEmojiQuery(option)
+                return
+            }
             if (key.kind == KeyKind.PERIOD || key.kind == KeyKind.COMMA) {
                 if (roman.isNotEmpty()) {
                     commitRoman(
@@ -241,6 +249,7 @@ class SandboxController(
     override fun onKeySlid(key: KeyDef) = Unit
 
     override fun onCursorDrag(characters: Int) {
+        if (isEmojiSearchRouting()) return
         if (characters == 0) return
         val next = (caret + characters).coerceIn(0, buffer.length)
         if (next == caret) return
@@ -250,6 +259,10 @@ class SandboxController(
 
     override fun onSwipeDelete(words: Int) {
         if (words <= 0) return
+        if (isEmojiSearchRouting()) {
+            swipeDeleteEmojiQuery(words)
+            return
+        }
         if (roman.isNotEmpty()) {
             roman.setLength(0)
             preview = ""
@@ -280,6 +293,10 @@ class SandboxController(
 
     private fun typeCharacter(text: String) {
         if (text.isEmpty()) return
+        if (isEmojiSearchRouting()) {
+            appendEmojiQuery(text)
+            return
+        }
         if (mode != KeyboardMode.ROMAN || !isRomanKey(text)) {
             if (roman.isNotEmpty()) {
                 val shouldConvert = mode == KeyboardMode.ROMAN &&
@@ -301,6 +318,10 @@ class SandboxController(
     }
 
     private fun typePunctuation(key: KeyDef) {
+        if (isEmojiSearchRouting()) {
+            appendEmojiQuery(key.output)
+            return
+        }
         val text = key.output
         val hadWord = roman.isNotEmpty()
         val committedWord = if (hadWord) commitRoman(corrected = null, transliterate = true) else ""
@@ -317,6 +338,10 @@ class SandboxController(
     }
 
     private fun handleSpace() {
+        if (isEmojiSearchRouting()) {
+            appendEmojiQuery(" ")
+            return
+        }
         if (roman.isNotEmpty()) {
             commitRoman(corrected = null, transliterate = true)
             insert(" ")
@@ -328,12 +353,24 @@ class SandboxController(
     }
 
     private fun handleEnter() {
+        if (isEmojiSearchRouting()) {
+            exitEmojiSearch()
+            return
+        }
         if (roman.isNotEmpty()) commitRoman(corrected = null, transliterate = false)
         insert("\n")
         afterInsert("\n")
     }
 
     private fun handleBackspace() {
+        if (isEmojiSearchRouting()) {
+            backspaceEmojiQuery()
+            return
+        }
+        handleBufferBackspace()
+    }
+
+    private fun handleBufferBackspace() {
         if (roman.isNotEmpty()) {
             val last = roman.length - 1
             if (last > 0 &&
@@ -456,15 +493,18 @@ class SandboxController(
     }
 
     private fun setMode(next: KeyboardMode) {
+        val keepEmojiSearch = isEmojiSearchRouting()
         if (next == KeyboardMode.ROMAN || next == KeyboardMode.NATIVE) {
             activeNepaliMode = next
         }
         if (next == mode) {
-            panel = ImePanel.NONE
+            if (!keepEmojiSearch) {
+                panel = ImePanel.NONE
+            }
             publish()
             return
         }
-        if (roman.isNotEmpty()) commitRoman(corrected = null)
+        if (!keepEmojiSearch && roman.isNotEmpty()) commitRoman(corrected = null)
         mode = next
         showingSymbols = false
         symbolsAlt = false
@@ -473,9 +513,13 @@ class SandboxController(
         // state; the IME's auto-capitalisation is driven by the real editor.
         shift = ShiftState.OFF
         candidates = emptyList()
-        panel = ImePanel.NONE
+        if (!keepEmojiSearch) {
+            panel = ImePanel.NONE
+        }
         publish(layout = layoutForCurrentState())
-        refreshCandidates()
+        if (!keepEmojiSearch) {
+            refreshCandidates()
+        }
     }
 
     private fun handleShiftTap() {
@@ -495,7 +539,8 @@ class SandboxController(
     private fun togglePanel(target: ImePanel) {
         panel = if (panel == target) ImePanel.NONE else target
         if (panel != ImePanel.WRITE) { writeJob?.cancel(); write = WriteToolsState() }
-        if (panel == ImePanel.EMOJI) emojiQuery = ""
+        emojiSearchActive = false
+        emojiQuery = ""
         publish()
     }
 
@@ -560,9 +605,71 @@ class SandboxController(
         togglePanel(panel)
     }
 
+    private fun isEmojiSearchRouting(): Boolean = panel == ImePanel.EMOJI && emojiSearchActive
+
+    private fun appendEmojiQuery(text: String) {
+        if (text.isEmpty()) return
+        emojiQuery += text
+        if (shift == ShiftState.AUTO || shift == ShiftState.ON) {
+            shift = ShiftState.OFF
+            publish(layout = layoutForCurrentState())
+        } else {
+            publish()
+        }
+    }
+
+    private fun backspaceEmojiQuery() {
+        if (emojiQuery.isEmpty()) return
+        val boundary = Graphemes.prevBoundary(emojiQuery, emojiQuery.length)
+        val target = if (boundary >= emojiQuery.length) emojiQuery.length - 1 else boundary
+        emojiQuery = if (target <= 0) "" else emojiQuery.substring(0, target)
+        publish()
+    }
+
+    private fun swipeDeleteEmojiQuery(words: Int) {
+        var remaining = words
+        var current = emojiQuery
+        while (remaining > 0 && current.isNotEmpty()) {
+            val boundary = Graphemes.prevWordBoundary(current, current.length)
+            val target = if (boundary >= current.length) current.length - 1 else boundary
+            current = if (target <= 0) "" else current.substring(0, target)
+            remaining--
+        }
+        if (current != emojiQuery) {
+            emojiQuery = current
+            publish()
+        }
+    }
+
+    private fun exitEmojiSearch() {
+        emojiSearchActive = false
+        emojiQuery = ""
+        publish()
+    }
+
     override fun onEmojiQueryChanged(query: String) {
         emojiQuery = query
         publish()
+    }
+
+    override fun onEmojiSearchActiveChanged(active: Boolean) {
+        if (active) {
+            if (roman.isNotEmpty()) commitRoman(corrected = null)
+            panel = ImePanel.EMOJI
+            emojiSearchActive = true
+            showingSymbols = false
+            symbolsAlt = false
+            devanagariAlt = false
+            shift = ShiftState.OFF
+            candidates = emptyList()
+            publish(layout = layoutForCurrentState())
+        } else {
+            exitEmojiSearch()
+        }
+    }
+
+    override fun onEmojiBackspaceRequested() {
+        handleBufferBackspace()
     }
 
     override fun onEmojiCategoryChanged(category: EmojiCategory) {
@@ -781,6 +888,7 @@ class SandboxController(
             clipboardEnabled = snapshot.clipboardEnabled,
             emojiRecents = emojiRecents,
             emojiQuery = emojiQuery,
+            emojiSearchActive = emojiSearchActive,
             emojiCategory = emojiCategory,
             write = write,
             theme = snapshot,
@@ -803,6 +911,8 @@ class SandboxController(
         preview = ""
         candidates = emptyList()
         lastCommit = ""
+        emojiSearchActive = false
+        emojiQuery = ""
         publish()
     }
 
