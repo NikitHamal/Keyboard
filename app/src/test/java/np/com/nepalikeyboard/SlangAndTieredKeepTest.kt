@@ -207,5 +207,23 @@ class SlangAndTieredKeepTest {
         assertFalse("paro must remain unlocked", "paro" in engine.definitive)
         assertEquals(listOf("मन", "मून"), direct["moon"])
     }
+
+    @Test
+    fun englishContractionsPossessivesAndCurlyApostrophesStayLatin() {
+        val (engine, _) = buildEngine()
+        val keepCases = listOf(
+            "can't", "wasn't", "i'm", "won't", "isn't", "there's",
+            "girl's", "reader's", "y'alllll",
+            "doesn\u2019t", "it\u2019s",
+            "I'm", "Can't", "IT\u2019S",
+        )
+        for (tok in keepCases) {
+            assertTrue("Expected $tok to stay Latin", engine.keepsLatin(tok))
+            assertEquals(tok, engine.transliterate(tok))
+        }
+        assertEquals("doesn\u2019t घरमा it\u2019s", engine.transliterate("doesn\u2019t ghar ma it\u2019s"))
+        assertEquals("'घर'", engine.transliterate("'ghar'"))
+        assertEquals("\u2018घर\u2019", engine.transliterate("\u2018ghar\u2019"))
+    }
 }
 
