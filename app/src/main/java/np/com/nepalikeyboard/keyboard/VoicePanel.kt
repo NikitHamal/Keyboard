@@ -28,10 +28,13 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -106,7 +109,11 @@ fun VoicePanel(
                 VoiceStatus.LOADING_MODEL -> stringResource(R.string.voice_status_loading)
                 VoiceStatus.LISTENING -> stringResource(R.string.voice_status_listening)
                 VoiceStatus.PROCESSING -> stringResource(R.string.voice_status_processing)
-                VoiceStatus.IDLE -> stringResource(R.string.voice_status_ready)
+                VoiceStatus.IDLE -> if (voice.silenceTimedOut) {
+                    stringResource(R.string.voice_status_no_speech)
+                } else {
+                    stringResource(R.string.voice_status_ready)
+                }
                 VoiceStatus.PERMISSION_REQUIRED -> stringResource(R.string.voice_status_permission)
                 VoiceStatus.ERROR -> stringResource(R.string.voice_status_error)
             }
@@ -122,7 +129,7 @@ fun VoicePanel(
                 label = stringResource(R.string.key_letters),
                 primary = false,
                 tokens = tokens,
-                onClick = { sink.onVoiceCancelRequested() },
+                onClick = { sink.onVoiceClosePanelRequested() },
             )
         }
 
@@ -211,17 +218,35 @@ fun VoicePanel(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = stringResource(R.string.voice_permission_body),
+                            text = stringResource(
+                                if (voice.permissionPermanentlyDenied) {
+                                    R.string.voice_permission_denied_body
+                                } else {
+                                    R.string.voice_permission_body
+                                },
+                            ),
                             style = latinStyle(13.sp),
                             color = tokens.iconTint,
                             textAlign = TextAlign.Center,
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             VoiceActionChip(
-                                label = stringResource(R.string.voice_permission_allow),
+                                label = stringResource(
+                                    if (voice.permissionPermanentlyDenied) {
+                                        R.string.voice_permission_open_settings
+                                    } else {
+                                        R.string.voice_permission_allow
+                                    },
+                                ),
                                 primary = true,
                                 tokens = tokens,
-                                onClick = { sink.onVoicePermissionRequested() },
+                                onClick = {
+                                    if (voice.permissionPermanentlyDenied) {
+                                        sink.onVoiceOpenAppSettingsRequested()
+                                    } else {
+                                        sink.onVoicePermissionRequested()
+                                    }
+                                },
                             )
                             if (voice.systemFallbackAvailable) {
                                 VoiceActionChip(
@@ -267,13 +292,17 @@ fun VoicePanel(
                 }
 
                 voice.partialText.isNotEmpty() -> {
+                    val scrollState = rememberScrollState()
+                    LaunchedEffect(voice.partialText) {
+                        scrollState.scrollTo(scrollState.maxValue)
+                    }
                     Text(
                         text = voice.partialText,
                         style = devanagariStyle(18.sp),
                         color = tokens.functionKeyLabel,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .verticalScroll(rememberScrollState()),
+                            .verticalScroll(scrollState),
                     )
                 }
 
@@ -291,9 +320,13 @@ fun VoicePanel(
                             )
                         }
                         Text(
-                            text = when (voice.status) {
-                                VoiceStatus.LOADING_MODEL -> stringResource(R.string.voice_status_loading)
-                                VoiceStatus.PROCESSING -> stringResource(R.string.voice_status_processing)
+                            text = when {
+                                voice.status == VoiceStatus.LOADING_MODEL -> stringResource(R.string.voice_status_loading)
+                                voice.status == VoiceStatus.PROCESSING -> stringResource(R.string.voice_status_processing)
+                                voice.status == VoiceStatus.IDLE && voice.silenceTimedOut ->
+                                    stringResource(R.string.voice_silence_timeout)
+                                voice.status == VoiceStatus.IDLE && !voice.errorMessage.isNullOrBlank() ->
+                                    voice.errorMessage
                                 else -> stringResource(R.string.voice_hint_speak)
                             },
                             style = devanagariStyle(14.sp),
@@ -305,7 +338,7 @@ fun VoicePanel(
             }
         }
 
-        // Bottom control bar: Cancel | Center Mic/Done + live meter | Backspace
+        // Bottom control bar: Cancel (hidden during download so only one Cancel exists) | Center Mic/Done | Backspace
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -314,13 +347,17 @@ fun VoicePanel(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            VoiceCircleButton(
-                icon = Icons.Filled.Close,
-                description = stringResource(R.string.voice_cancel),
-                primary = false,
-                tokens = tokens,
-                onClick = { sink.onVoiceCancelRequested() },
-            )
+            if (voice.status == VoiceStatus.DOWNLOADING_MODEL) {
+                Spacer(Modifier.size(42.dp))
+            } else {
+                VoiceCircleButton(
+                    icon = Icons.Filled.Close,
+                    description = stringResource(R.string.voice_cancel),
+                    primary = false,
+                    tokens = tokens,
+                    onClick = { sink.onVoiceCancelRequested() },
+                )
+            }
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -336,13 +373,10 @@ fun VoicePanel(
                 }
 
                 val isListening = voice.status == VoiceStatus.LISTENING
-                val isBusy = voice.status == VoiceStatus.LOADING_MODEL ||
-                    voice.status == VoiceStatus.PROCESSING ||
-                    voice.status == VoiceStatus.DOWNLOADING_MODEL
                 VoicePrimaryMicButton(
                     status = voice.status,
                     isListening = isListening,
-                    isBusy = isBusy,
+                    permissionPermanentlyDenied = voice.permissionPermanentlyDenied,
                     meterLevel = voice.meterLevel,
                     tokens = tokens,
                     onClick = {
@@ -350,9 +384,16 @@ fun VoicePanel(
                             VoiceStatus.LISTENING -> sink.onVoiceStopRequested()
                             VoiceStatus.MODEL_NOT_DOWNLOADED -> sink.onVoiceDownloadRequested()
                             VoiceStatus.DOWNLOADING_MODEL -> sink.onVoiceCancelRequested()
-                            VoiceStatus.PERMISSION_REQUIRED -> sink.onVoicePermissionRequested()
+                            VoiceStatus.PERMISSION_REQUIRED -> {
+                                if (voice.permissionPermanentlyDenied) {
+                                    sink.onVoiceOpenAppSettingsRequested()
+                                } else {
+                                    sink.onVoicePermissionRequested()
+                                }
+                            }
                             VoiceStatus.IDLE, VoiceStatus.ERROR -> sink.onVoiceRestartRequested()
-                            VoiceStatus.LOADING_MODEL, VoiceStatus.PROCESSING -> sink.onVoiceStopRequested()
+                            VoiceStatus.LOADING_MODEL -> sink.onVoiceClosePanelRequested()
+                            VoiceStatus.PROCESSING -> Unit
                         }
                     },
                 )
@@ -407,40 +448,47 @@ private fun VoiceWaveformBars(
 private fun VoicePrimaryMicButton(
     status: VoiceStatus,
     isListening: Boolean,
-    isBusy: Boolean,
+    permissionPermanentlyDenied: Boolean,
     meterLevel: Float,
     tokens: KeyboardTokens,
     onClick: () -> Unit,
 ) {
     val label = when {
         status == VoiceStatus.MODEL_NOT_DOWNLOADED -> stringResource(R.string.voice_download_action)
-        status == VoiceStatus.DOWNLOADING_MODEL -> stringResource(R.string.voice_cancel)
+        status == VoiceStatus.DOWNLOADING_MODEL -> stringResource(R.string.voice_cancel_download)
         isListening -> stringResource(R.string.voice_done)
-        isBusy -> stringResource(R.string.voice_status_loading)
+        status == VoiceStatus.PROCESSING -> stringResource(R.string.voice_status_processing)
+        status == VoiceStatus.LOADING_MODEL -> stringResource(R.string.voice_status_loading)
+        status == VoiceStatus.PERMISSION_REQUIRED && permissionPermanentlyDenied ->
+            stringResource(R.string.voice_permission_open_settings)
         status == VoiceStatus.PERMISSION_REQUIRED -> stringResource(R.string.voice_permission_allow)
         else -> stringResource(R.string.voice_speak)
     }
-    val icon = when {
+    val showSpinner = status == VoiceStatus.PROCESSING || status == VoiceStatus.LOADING_MODEL
+    val icon: ImageVector? = when {
+        showSpinner -> null
+        status == VoiceStatus.DOWNLOADING_MODEL -> null
         status == VoiceStatus.MODEL_NOT_DOWNLOADED -> Icons.Filled.Download
-        status == VoiceStatus.DOWNLOADING_MODEL -> Icons.Filled.Close
         isListening -> Icons.Filled.Check
+        status == VoiceStatus.PERMISSION_REQUIRED && permissionPermanentlyDenied -> Icons.Filled.Settings
         status == VoiceStatus.PERMISSION_REQUIRED -> Icons.Filled.MicOff
         else -> Icons.Filled.Mic
     }
     val haloAlpha = if (isListening) (0.18f + meterLevel * 0.35f).coerceIn(0.18f, 0.55f) else 0f
+    val enabled = status != VoiceStatus.PROCESSING
 
     Box(
         modifier = Modifier
             .height(44.dp)
             .clip(RoundedCornerShape(22.dp))
             .background(
-                if (isListening) {
-                    tokens.suggestionChipSelected.copy(alpha = 0.95f)
+                if (isListening || status == VoiceStatus.PROCESSING) {
+                    tokens.suggestionChipSelected.copy(alpha = 0.92f)
                 } else {
                     tokens.suggestionChipSelected
                 },
             )
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .semantics {
                 role = Role.Button
                 contentDescription = label
@@ -452,12 +500,20 @@ private fun VoicePrimaryMicButton(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = tokens.suggestionChipSelectedText,
-                modifier = Modifier.size(20.dp),
-            )
+            if (showSpinner) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = tokens.suggestionChipSelectedText,
+                )
+            } else if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = tokens.suggestionChipSelectedText,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
             Text(
                 text = label,
                 style = latinStyle(13.sp, FontWeight.SemiBold),

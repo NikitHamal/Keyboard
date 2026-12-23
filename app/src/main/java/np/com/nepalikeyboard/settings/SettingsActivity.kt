@@ -56,8 +56,8 @@ private enum class Tab(val label: Int, val icon: ImageVector) {
 
 private enum class Detail(val label: Int) {
     PRACTICE(R.string.sandbox_title), GUIDE(R.string.nav_guide), LAYOUT(R.string.nav_layout),
-    TYPING(R.string.nav_typing), FEEDBACK(R.string.nav_feedback), PRIVACY(R.string.nav_privacy),
-    ABOUT(R.string.nav_about), DIAGNOSTICS(R.string.nav_diagnostics),
+    TYPING(R.string.nav_typing), FEEDBACK(R.string.nav_feedback), VOICE(R.string.nav_voice),
+    PRIVACY(R.string.nav_privacy), ABOUT(R.string.nav_about), DIAGNOSTICS(R.string.nav_diagnostics),
 }
 
 class SettingsActivity : ComponentActivity() {
@@ -137,6 +137,7 @@ private fun SettingsShell(snapshot: SettingsSnapshot) {
                                 Detail.LAYOUT -> LayoutScreen(snapshot, writer)
                                 Detail.TYPING -> TypingPreferences(snapshot, writer)
                                 Detail.FEEDBACK -> FeedbackScreen(snapshot, writer)
+                                Detail.VOICE -> VoiceSettingsScreen(snapshot, writer)
                                 Detail.PRIVACY -> PrivacyScreen(writer, onSetup = { detail = null; tab = Tab.HOME })
                                 Detail.ABOUT -> AboutScreen()
                                 Detail.DIAGNOSTICS -> DiagnosticsScreen()
@@ -165,6 +166,7 @@ private fun SettingsIndex(open: (Detail) -> Unit) {
             DestinationRow(Icons.Rounded.Keyboard, stringResource(R.string.nav_layout), stringResource(R.string.layout_summary)) { open(Detail.LAYOUT) }
             DestinationRow(Icons.Rounded.Tune, stringResource(R.string.nav_typing), stringResource(R.string.typing_summary)) { open(Detail.TYPING) }
             DestinationRow(Icons.Rounded.Vibration, stringResource(R.string.nav_feedback), stringResource(R.string.feedback_summary)) { open(Detail.FEEDBACK) }
+            DestinationRow(Icons.Rounded.Mic, stringResource(R.string.nav_voice), stringResource(R.string.voice_settings_summary)) { open(Detail.VOICE) }
         }
         SettingsSection(stringResource(R.string.app_name)) {
             DestinationRow(Icons.Rounded.Lock, stringResource(R.string.nav_privacy), stringResource(R.string.privacy_summary)) { open(Detail.PRIVACY) }

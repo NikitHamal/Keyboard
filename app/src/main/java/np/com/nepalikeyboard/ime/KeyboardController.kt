@@ -70,6 +70,7 @@ internal class KeyboardController(
     private val host: ImeHost,
     private val runtime: ImeRuntime,
     private val scope: CoroutineScope,
+    private val clockMillis: () -> Long = android.os.SystemClock::elapsedRealtime,
 ) : KeyboardActionSink, CandidateEngine.Callback {
 
     private val composer = CompositionController(host)
@@ -123,7 +124,9 @@ internal class KeyboardController(
 
     private var voice = VoiceTypingState()
     private var closeVoiceOnFinalCommit = false
-    private var voiceDownloadJob: Job? = null
+    private var voiceDownloadProgress = np.com.nepalikeyboard.asr.ModelDownloadProgress()
+    private var pendingVoiceAfterPermissionUntilMs: Long = 0L
+    private var voicePermissionPermanentlyDenied: Boolean = false
     private val voiceManager = np.com.nepalikeyboard.asr.VoiceTypingManager(
         scope = scope,
         loadEngine = { runtime.getOrLoadAsr() },
@@ -182,6 +185,11 @@ internal class KeyboardController(
         scope.launch {
             runtime.lexiconReady.collect { available ->
                 if (available) refreshCandidates()
+            }
+        }
+        scope.launch {
+            runtime.observeVoiceDownload().collect { progress ->
+                applyVoiceDownloadProgress(progress)
             }
         }
     }
@@ -248,7 +256,6 @@ internal class KeyboardController(
     /** Input view became visible: a fresh session starts here while preserving the active script mode. */
     fun onInputViewShown() {
         cancelPendingSpace()
-        cancelVoiceDownload()
         voiceManager.cancel()
         closeVoiceOnFinalCommit = false
         inputViewVisible = true
@@ -269,12 +276,30 @@ internal class KeyboardController(
         syncClipboardObservation()
         publish(layout = layoutForCurrentState())
         refreshCandidates()
+
+        val resumeVoice = !host.editorDescriptor.sensitive &&
+            runtime.hasAsrSupport &&
+            pendingVoiceAfterPermissionUntilMs > 0L &&
+            clockMillis() <= pendingVoiceAfterPermissionUntilMs
+        if (resumeVoice) {
+            pendingVoiceAfterPermissionUntilMs = 0L
+            panel = ImePanel.VOICE
+            publish()
+            if (host.hasRecordAudioPermission()) {
+                voicePermissionPermanentlyDenied = false
+                startBuiltInVoice()
+            } else {
+                voiceManager.showPermissionRequired(
+                    systemFallbackAvailable = host.hasVoiceInputMethod(),
+                    permanentlyDenied = voicePermissionPermanentlyDenied,
+                )
+            }
+        }
     }
 
     /** Input view hidden: nothing may keep writing into the editor. */
     fun onInputViewHidden() {
         cancelPendingSpace()
-        cancelVoiceDownload()
         voiceManager.cancel()
         closeVoiceOnFinalCommit = false
         inputViewVisible = false
@@ -301,7 +326,6 @@ internal class KeyboardController(
      */
     fun editorChanged() {
         cancelPendingSpace()
-        cancelVoiceDownload()
         voiceManager.cancel()
         closeVoiceOnFinalCommit = false
         if (panel == ImePanel.VOICE) panel = ImePanel.NONE
@@ -324,7 +348,6 @@ internal class KeyboardController(
     /** The editor went away with no successor. */
     fun editorFinished() {
         cancelPendingSpace()
-        cancelVoiceDownload()
         voiceManager.cancel()
         closeVoiceOnFinalCommit = false
         if (panel == ImePanel.VOICE) panel = ImePanel.NONE
@@ -344,7 +367,6 @@ internal class KeyboardController(
     /** Service is being torn down: release any external listeners immediately. */
     fun onDestroy() {
         cancelPendingSpace()
-        cancelVoiceDownload()
         voiceManager.destroy()
         inputViewVisible = false
         clipboardObserving = false
@@ -1297,7 +1319,6 @@ internal class KeyboardController(
     private fun togglePanel(target: ImePanel) {
         val next = if (panel == target) ImePanel.NONE else target
         if (panel == ImePanel.VOICE && next != ImePanel.VOICE) {
-            cancelVoiceDownload()
             voiceManager.cancel()
             closeVoiceOnFinalCommit = false
         }
@@ -1511,7 +1532,7 @@ internal class KeyboardController(
             if (voice.status == VoiceStatus.LISTENING) {
                 onVoiceStopRequested()
             } else {
-                onVoiceCancelRequested()
+                onVoiceClosePanelRequested()
             }
             return
         }
@@ -1551,7 +1572,20 @@ internal class KeyboardController(
 
     override fun onVoiceCancelRequested() {
         closeVoiceOnFinalCommit = false
-        cancelVoiceDownload()
+        pendingVoiceAfterPermissionUntilMs = 0L
+        if (voice.status == VoiceStatus.DOWNLOADING_MODEL || voiceDownloadProgress.isActive) {
+            runtime.cancelVoiceModelDownload()
+        }
+        voiceManager.cancel()
+        if (panel == ImePanel.VOICE) {
+            panel = ImePanel.NONE
+        }
+        publish()
+    }
+
+    override fun onVoiceClosePanelRequested() {
+        closeVoiceOnFinalCommit = false
+        pendingVoiceAfterPermissionUntilMs = 0L
         voiceManager.cancel()
         if (panel == ImePanel.VOICE) {
             panel = ImePanel.NONE
@@ -1575,6 +1609,11 @@ internal class KeyboardController(
         requestVoicePermission()
     }
 
+    override fun onVoiceOpenAppSettingsRequested() {
+        pendingVoiceAfterPermissionUntilMs = clockMillis() + PENDING_VOICE_PERMISSION_WINDOW_MS
+        host.openAppSettings()
+    }
+
     override fun onVoiceDownloadRequested() {
         if (host.editorDescriptor.sensitive) return
         val fallbackAvailable = host.hasVoiceInputMethod()
@@ -1582,95 +1621,127 @@ internal class KeyboardController(
             startBuiltInVoice()
             return
         }
-        if (voiceDownloadJob?.isActive == true) return
         panel = ImePanel.VOICE
-        val defaultTotalMb = ((np.com.nepalikeyboard.asr.AsrModelStore.MODEL_SIZE_BYTES + 524_288L) / 1_048_576L).toInt()
+        val initialBytes = maxOf(voiceDownloadProgress.downloadedBytes, runtime.partialAsrDownloadBytes())
+        val initialProgress = np.com.nepalikeyboard.asr.ModelDownloadProgress(
+            phase = np.com.nepalikeyboard.asr.ModelDownloadPhase.ENQUEUED,
+            downloadedBytes = initialBytes,
+            totalBytes = np.com.nepalikeyboard.asr.AsrModelStore.MODEL_SIZE_BYTES,
+        )
         voiceManager.showDownloadingModel(
-            progress = 0f,
-            downloadedMb = 0,
-            totalMb = defaultTotalMb,
+            progress = initialProgress.fraction,
+            downloadedMb = initialProgress.downloadedMb,
+            totalMb = initialProgress.totalMb,
             systemFallbackAvailable = fallbackAvailable,
         )
-        voiceDownloadJob = scope.launch {
-            try {
-                withContext(Dispatchers.IO) {
-                    runtime.downloadAsrModel(
-                        onProgress = { downloaded, total ->
-                            val safeTotal = if (total > 0L) total else np.com.nepalikeyboard.asr.AsrModelStore.MODEL_SIZE_BYTES
-                            val fraction = (downloaded.toFloat() / safeTotal.toFloat()).coerceIn(0f, 1f)
-                            val dlMb = (downloaded / 1_048_576L).toInt()
-                            val totMb = ((safeTotal + 524_288L) / 1_048_576L).toInt().coerceAtLeast(1)
-                            scope.launch {
-                                if (panel == ImePanel.VOICE && voice.status == VoiceStatus.DOWNLOADING_MODEL) {
-                                    voiceManager.showDownloadingModel(
-                                        progress = fraction,
-                                        downloadedMb = dlMb,
-                                        totalMb = totMb,
-                                        systemFallbackAvailable = fallbackAvailable,
-                                    )
-                                }
-                            }
-                        },
-                        isCancelled = { voiceDownloadJob?.isActive != true || panel != ImePanel.VOICE },
-                    )
-                }
-                if (panel == ImePanel.VOICE) {
-                    startBuiltInVoice()
-                }
-            } catch (_: kotlinx.coroutines.CancellationException) {
-                // User cancelled or panel closed.
-            } catch (_: java.util.concurrent.CancellationException) {
-                // User cancelled or panel closed.
-            } catch (error: Throwable) {
-                KeyboardLog.e("Shrota Swara model download failed", error)
-                if (panel == ImePanel.VOICE) {
-                    voiceManager.showError(
-                        message = error.message ?: "Could not download voice model. Check your connection.",
-                        systemFallbackAvailable = fallbackAvailable,
-                    )
-                }
-            } finally {
-                voiceDownloadJob = null
-            }
-        }
+        runtime.startVoiceModelDownload(wifiOnly = snapshot.voiceDownloadWifiOnly)
     }
 
     override fun onVoiceSystemFallbackRequested() {
         closeVoiceOnFinalCommit = false
-        cancelVoiceDownload()
+        pendingVoiceAfterPermissionUntilMs = 0L
         voiceManager.cancel()
         panel = ImePanel.NONE
         publish()
         host.switchToVoiceInputMethod()
     }
 
-    private fun cancelVoiceDownload() {
-        voiceDownloadJob?.cancel()
-        voiceDownloadJob = null
+    private fun applyVoiceDownloadProgress(progress: np.com.nepalikeyboard.asr.ModelDownloadProgress) {
+        val previous = voiceDownloadProgress
+        voiceDownloadProgress = progress
+        if (panel != ImePanel.VOICE) return
+        val fallbackAvailable = host.hasVoiceInputMethod()
+        when (progress.phase) {
+            np.com.nepalikeyboard.asr.ModelDownloadPhase.ENQUEUED,
+            np.com.nepalikeyboard.asr.ModelDownloadPhase.RUNNING,
+            -> {
+                voiceManager.showDownloadingModel(
+                    progress = progress.fraction,
+                    downloadedMb = progress.downloadedMb,
+                    totalMb = progress.totalMb,
+                    systemFallbackAvailable = fallbackAvailable,
+                )
+            }
+
+            np.com.nepalikeyboard.asr.ModelDownloadPhase.SUCCEEDED -> {
+                if (voice.status == VoiceStatus.DOWNLOADING_MODEL ||
+                    voice.status == VoiceStatus.MODEL_NOT_DOWNLOADED
+                ) {
+                    startBuiltInVoice()
+                }
+            }
+
+            np.com.nepalikeyboard.asr.ModelDownloadPhase.FAILED -> {
+                if (previous.isActive || voice.status == VoiceStatus.DOWNLOADING_MODEL) {
+                    voiceManager.showError(
+                        message = progress.errorMessage ?: "Could not download voice model. Check your connection.",
+                        systemFallbackAvailable = fallbackAvailable,
+                    )
+                }
+            }
+
+            np.com.nepalikeyboard.asr.ModelDownloadPhase.CANCELLED,
+            np.com.nepalikeyboard.asr.ModelDownloadPhase.IDLE,
+            -> {
+                if (voice.status == VoiceStatus.DOWNLOADING_MODEL) {
+                    if (runtime.isAsrModelReady()) {
+                        startBuiltInVoice()
+                    } else {
+                        voiceManager.showModelNotDownloaded(systemFallbackAvailable = fallbackAvailable)
+                    }
+                }
+            }
+        }
     }
 
     private fun startBuiltInVoice() {
         val fallbackAvailable = host.hasVoiceInputMethod()
         if (!runtime.isAsrModelReady()) {
-            voiceManager.showModelNotDownloaded(systemFallbackAvailable = fallbackAvailable)
+            if (voiceDownloadProgress.isActive) {
+                voiceManager.showDownloadingModel(
+                    progress = voiceDownloadProgress.fraction,
+                    downloadedMb = voiceDownloadProgress.downloadedMb,
+                    totalMb = voiceDownloadProgress.totalMb,
+                    systemFallbackAvailable = fallbackAvailable,
+                )
+            } else {
+                voiceManager.showModelNotDownloaded(systemFallbackAvailable = fallbackAvailable)
+            }
             return
         }
         if (host.hasRecordAudioPermission()) {
+            voicePermissionPermanentlyDenied = false
             voiceManager.start(systemFallbackAvailable = fallbackAvailable)
         } else {
-            voiceManager.showPermissionRequired(systemFallbackAvailable = fallbackAvailable)
-            requestVoicePermission()
+            voiceManager.showPermissionRequired(
+                systemFallbackAvailable = fallbackAvailable,
+                permanentlyDenied = voicePermissionPermanentlyDenied,
+            )
+            if (!voicePermissionPermanentlyDenied) {
+                requestVoicePermission()
+            }
         }
     }
 
     private fun requestVoicePermission() {
         val fallbackAvailable = host.hasVoiceInputMethod()
-        host.requestRecordAudioPermission { granted ->
-            if (panel != ImePanel.VOICE) return@requestRecordAudioPermission
-            if (granted) {
-                voiceManager.start(systemFallbackAvailable = fallbackAvailable)
+        pendingVoiceAfterPermissionUntilMs = clockMillis() + PENDING_VOICE_PERMISSION_WINDOW_MS
+        host.requestRecordAudioPermission { result ->
+            if (result.granted) {
+                voicePermissionPermanentlyDenied = false
+                if (panel == ImePanel.VOICE && inputViewVisible) {
+                    pendingVoiceAfterPermissionUntilMs = 0L
+                    voiceManager.start(systemFallbackAvailable = fallbackAvailable)
+                }
             } else {
-                voiceManager.showPermissionRequired(systemFallbackAvailable = fallbackAvailable)
+                voicePermissionPermanentlyDenied = result.permanentlyDenied
+                if (panel == ImePanel.VOICE && inputViewVisible) {
+                    pendingVoiceAfterPermissionUntilMs = 0L
+                    voiceManager.showPermissionRequired(
+                        systemFallbackAvailable = fallbackAvailable,
+                        permanentlyDenied = result.permanentlyDenied,
+                    )
+                }
             }
         }
     }
@@ -2036,5 +2107,7 @@ internal class KeyboardController(
                 composingFieldText
             }
         }
+
+        internal const val PENDING_VOICE_PERMISSION_WINDOW_MS = 60_000L
     }
 }
