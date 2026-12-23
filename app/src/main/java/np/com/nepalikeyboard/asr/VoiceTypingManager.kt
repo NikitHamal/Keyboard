@@ -10,6 +10,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import np.com.nepalikeyboard.ime.VoiceEnglishRevert
 import np.com.nepalikeyboard.ime.VoiceErrorCode
 import np.com.nepalikeyboard.ime.VoiceStatus
 import np.com.nepalikeyboard.ime.VoiceTypingState
@@ -28,6 +29,10 @@ internal interface VoiceStreamingSession : AutoCloseable {
 internal interface VoiceStreamingEngine {
     val hasAedRescorer: Boolean get() = false
     fun openStreamingSession(enableWhisperAgc: Boolean = true): VoiceStreamingSession
+    fun openStreamingSession(
+        enableWhisperAgc: Boolean = true,
+        isEnglishKeepEnabled: () -> Boolean,
+    ): VoiceStreamingSession = openStreamingSession(enableWhisperAgc)
 }
 
 /**
@@ -48,6 +53,9 @@ internal class VoiceTypingManager(
     private val inferenceDispatcher: CoroutineDispatcher? = null,
     private val loadStreamingEngine: (suspend () -> VoiceStreamingEngine?)? = null,
     private val isAedReady: () -> Boolean = { false },
+    private val isEnglishKeepEnabled: () -> Boolean = { true },
+    private val englishKeepPostprocessor: AsrEnglishKeepPostprocessor = AsrEnglishKeepPostprocessor.DEFAULT,
+    private val onFinalTranscriptWithOriginal: ((text: String, originalDevanagariText: String, englishKeepCount: Int) -> Unit)? = null,
 ) {
     private sealed interface LoopEvent {
         class Audio(
@@ -105,6 +113,8 @@ internal class VoiceTypingManager(
                 systemFallbackAvailable = systemFallbackAvailable,
                 aedRescorerReady = isAedReady(),
                 aedDownloading = currentState.aedDownloading,
+                keepEnglishEnabled = isEnglishKeepEnabled(),
+                lastEnglishRevert = null,
             ),
         )
 
@@ -211,6 +221,24 @@ internal class VoiceTypingManager(
     }
 
     /**
+     * Updates whether post-ASR English-keep restoration is active for the VoicePanel chip.
+     */
+    fun setKeepEnglishEnabled(enabled: Boolean) {
+        if (currentState.keepEnglishEnabled != enabled) {
+            emit(currentState.copy(keepEnglishEnabled = enabled))
+        }
+    }
+
+    /**
+     * Updates or clears the inline revert chip metadata shown in the VoicePanel.
+     */
+    fun setLastEnglishRevert(revert: VoiceEnglishRevert?) {
+        if (currentState.lastEnglishRevert != revert) {
+            emit(currentState.copy(lastEnglishRevert = revert))
+        }
+    }
+
+    /**
      * Stops microphone capture, flushes any remaining buffered audio through the final
      * streaming chunk, runs CTC beam search + AED rescoring, and delivers the final
      * transcript via [onFinalTranscript].
@@ -222,11 +250,17 @@ internal class VoiceTypingManager(
         if (currentState.status == VoiceStatus.LISTENING) {
             emit(currentState.copy(status = VoiceStatus.PROCESSING, meterLevel = 0f, isSpeaking = false))
         } else if (currentState.status != VoiceStatus.PROCESSING && currentState.partialText.isNotBlank()) {
-            val text = SpokenPunctuationMapper.apply(currentState.partialText.trim())
+            val devaText = SpokenPunctuationMapper.apply(currentState.partialText.trim())
+            val keep = if (isEnglishKeepEnabled() && devaText.isNotEmpty()) {
+                englishKeepPostprocessor.apply(devaText)
+            } else {
+                null
+            }
+            val text = keep?.text ?: devaText
             if (runGen == generation.get()) {
                 emit(currentState.copy(status = VoiceStatus.IDLE, partialText = "", meterLevel = 0f, isSpeaking = false))
                 if (text.isNotEmpty()) {
-                    onFinalTranscript(text)
+                    deliverTranscript(text, devaText, keep?.replacementCount ?: 0)
                 }
             }
         }
@@ -327,23 +361,22 @@ internal class VoiceTypingManager(
         val lastAppliedUiSeq = AtomicLong(0L)
 
         try {
-            streamSession = engine.openStreamingSession(enableWhisperAgc = true)
+            streamSession = engine.openStreamingSession(
+                enableWhisperAgc = true,
+                isEnglishKeepEnabled = isEnglishKeepEnabled,
+            )
 
             for (event in channel) {
                 if (runGen != generation.get()) break
                 when (event) {
                     is LoopEvent.FlushUtterance -> {
-                        val finalized = streamSession.finalizeUtterance()
+                        val finalized = applyEnglishKeepIfNeeded(streamSession.finalizeUtterance())
                         if (runGen != generation.get()) break
                         val baseText = finalized.text.trimEnd(' ', '\t').trimStart(' ', '\t')
+                        val baseDeva = finalized.originalDevanagariText.trimEnd(' ', '\t').trimStart(' ', '\t')
                         val punct = event.trailingPunctuation
-                        val combined = when {
-                            baseText.isEmpty() && !punct.isNullOrEmpty() -> punct
-                            baseText.isNotEmpty() && !punct.isNullOrEmpty() -> {
-                                if (baseText.endsWith(punct)) baseText else "$baseText$punct"
-                            }
-                            else -> baseText
-                        }
+                        val combined = appendTrailingPunct(baseText, punct)
+                        val combinedDeva = appendTrailingPunct(baseDeva, punct)
                         vad.reset()
                         lastPartial = ""
                         val seq = uiSeq.incrementAndGet()
@@ -360,7 +393,7 @@ internal class VoiceTypingManager(
                                 ),
                             )
                             if (combined.isNotEmpty()) {
-                                onFinalTranscript(combined)
+                                deliverTranscript(combined, combinedDeva, finalized.englishKeepCount)
                             }
                         }.join()
                     }
@@ -371,7 +404,7 @@ internal class VoiceTypingManager(
                         } else {
                             vad.updateWithDb(event.db, event.length)
                         }
-                        val result = streamSession.feedPcm(event.pcm, event.length)
+                        val result = applyEnglishKeepIfNeeded(streamSession.feedPcm(event.pcm, event.length))
                         if (runGen != generation.get()) break
 
                         val textChanged = result.text != lastPartial
@@ -399,15 +432,18 @@ internal class VoiceTypingManager(
                         if (vadSnap.shouldAutoStop && lastPartial.isNotBlank()) {
                             // Continuous multi-sentence commit: finalize this utterance with
                             // CTC beam search + AED rescoring + spoken punctuation and keep listening.
-                            val finalized = runCatching {
-                                streamSession.finalizeUtterance()
-                            }.getOrElse { error ->
-                                if (error is CancellationException) throw error
-                                KeyboardLog.w("Shrota Swara auto-stop finalize failed; keeping partial: ${error.message}")
-                                StreamChunkResult(SpokenPunctuationMapper.apply(lastPartial), false, 0.0, 0L)
-                            }
+                            val finalized = applyEnglishKeepIfNeeded(
+                                runCatching {
+                                    streamSession.finalizeUtterance()
+                                }.getOrElse { error ->
+                                    if (error is CancellationException) throw error
+                                    KeyboardLog.w("Shrota Swara auto-stop finalize failed; keeping partial: ${error.message}")
+                                    StreamChunkResult(SpokenPunctuationMapper.apply(lastPartial), false, 0.0, 0L)
+                                },
+                            )
                             if (runGen != generation.get()) break
                             val committed = finalized.text.trimEnd(' ', '\t').trimStart(' ', '\t')
+                            val committedDeva = finalized.originalDevanagariText.trimEnd(' ', '\t').trimStart(' ', '\t')
                             vad.reset()
                             lastPartial = ""
                             val flushSeq = uiSeq.incrementAndGet()
@@ -424,7 +460,7 @@ internal class VoiceTypingManager(
                                     ),
                                 )
                                 if (committed.isNotEmpty()) {
-                                    onFinalTranscript(committed)
+                                    deliverTranscript(committed, committedDeva, finalized.englishKeepCount)
                                 }
                             }.join()
                             continue
@@ -463,20 +499,23 @@ internal class VoiceTypingManager(
                     isSpeaking = false,
                 )
             }
-            val finalResult = runCatching {
-                streamSession.finish()
-            }.getOrElse { error ->
-                if (error is CancellationException) throw error
-                if (lastPartial.isNotBlank()) {
-                    KeyboardLog.w("Shrota Swara finish failed; keeping partial: ${error.message}")
-                    StreamChunkResult(SpokenPunctuationMapper.apply(lastPartial), false, 0.0, 0L)
-                } else {
-                    throw error
-                }
-            }
+            val finalResult = applyEnglishKeepIfNeeded(
+                runCatching {
+                    streamSession.finish()
+                }.getOrElse { error ->
+                    if (error is CancellationException) throw error
+                    if (lastPartial.isNotBlank()) {
+                        KeyboardLog.w("Shrota Swara finish failed; keeping partial: ${error.message}")
+                        StreamChunkResult(SpokenPunctuationMapper.apply(lastPartial), false, 0.0, 0L)
+                    } else {
+                        throw error
+                    }
+                },
+            )
             if (runGen != generation.get()) return
 
             val finalText = finalResult.text.trimEnd(' ', '\t').trimStart(' ', '\t')
+            val finalDeva = finalResult.originalDevanagariText.trimEnd(' ', '\t').trimStart(' ', '\t')
             scope.launch {
                 if (runGen != generation.get()) return@launch
                 emit(
@@ -489,7 +528,7 @@ internal class VoiceTypingManager(
                     ),
                 )
                 if (finalText.isNotEmpty()) {
-                    onFinalTranscript(finalText)
+                    deliverTranscript(finalText, finalDeva, finalResult.englishKeepCount)
                 }
             }.join()
         } catch (error: Throwable) {
@@ -556,8 +595,39 @@ internal class VoiceTypingManager(
                 systemFallbackAvailable = systemFallbackAvailable,
                 aedRescorerReady = isAedReady(),
                 aedDownloading = currentState.aedDownloading,
+                keepEnglishEnabled = isEnglishKeepEnabled(),
+                lastEnglishRevert = null,
             ),
         )
+    }
+
+    private fun applyEnglishKeepIfNeeded(result: StreamChunkResult): StreamChunkResult {
+        if (!isEnglishKeepEnabled() || result.text.isBlank()) return result
+        if (result.englishKeepCount > 0 || result.originalDevanagariText != result.text) return result
+        val keep = englishKeepPostprocessor.apply(result.text)
+        if (!keep.hasReplacements) return result
+        return result.copy(
+            text = keep.text,
+            originalDevanagariText = result.text,
+            englishKeepCount = keep.replacementCount,
+        )
+    }
+
+    private fun appendTrailingPunct(baseText: String, punct: String?): String = when {
+        baseText.isEmpty() && !punct.isNullOrEmpty() -> punct
+        baseText.isNotEmpty() && !punct.isNullOrEmpty() -> {
+            if (baseText.endsWith(punct)) baseText else "$baseText$punct"
+        }
+        else -> baseText
+    }
+
+    private fun deliverTranscript(text: String, originalDevanagariText: String, englishKeepCount: Int) {
+        val detailCallback = onFinalTranscriptWithOriginal
+        if (detailCallback != null) {
+            detailCallback(text, originalDevanagariText, englishKeepCount)
+        } else {
+            onFinalTranscript(text)
+        }
     }
 
     private fun emit(next: VoiceTypingState) {
@@ -570,8 +640,17 @@ internal class VoiceTypingManager(
     ) : VoiceStreamingEngine {
         override val hasAedRescorer: Boolean get() = engine.hasAedRescorer
 
-        override fun openStreamingSession(enableWhisperAgc: Boolean): VoiceStreamingSession {
-            val session = engine.openStreamingSession(enableWhisperAgc = enableWhisperAgc)
+        override fun openStreamingSession(enableWhisperAgc: Boolean): VoiceStreamingSession =
+            openStreamingSession(enableWhisperAgc = enableWhisperAgc, isEnglishKeepEnabled = { true })
+
+        override fun openStreamingSession(
+            enableWhisperAgc: Boolean,
+            isEnglishKeepEnabled: () -> Boolean,
+        ): VoiceStreamingSession {
+            val session = engine.openStreamingSession(
+                enableWhisperAgc = enableWhisperAgc,
+                isEnglishKeepEnabled = isEnglishKeepEnabled,
+            )
             return object : VoiceStreamingSession {
                 override fun feedPcm(pcm: FloatArray, length: Int, offset: Int): StreamChunkResult =
                     session.feedPcm(pcm, length, offset)
