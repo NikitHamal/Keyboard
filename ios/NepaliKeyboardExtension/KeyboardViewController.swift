@@ -138,12 +138,13 @@ final class KeyboardExtensionViewModel: ObservableObject {
     @Published var showGlobeKey: Bool = true
     @Published var theme: KeyboardTheme = .system
     @Published var joinPadayog: Bool = true
+    @Published var chatKeepEnabled: Bool = true
     @Published var isSettingsOpen: Bool = false
     @Published var isTrackpadMode: Bool = false
 
     private let composer = RomanComposer()
     private let ergonomics = InputErgonomicsController()
-    private let inference = TlmInferenceActor()
+    private let inference: TlmInferenceActor
     private let preferences: KeyboardPreferences
     private let haptics = KeyboardHaptics()
     private var trackpadStepper = TrackpadCursorStepper(pointsPerCharacter: 10.0)
@@ -163,8 +164,10 @@ final class KeyboardExtensionViewModel: ObservableObject {
     init(controller: KeyboardViewController, preferences: KeyboardPreferences = KeyboardPreferences()) {
         self.controller = controller
         self.preferences = preferences
+        self.inference = TlmInferenceActor(chatKeepEnabled: preferences.chatKeepEnabled)
         self.theme = preferences.theme
         self.joinPadayog = preferences.joinPadayog
+        self.chatKeepEnabled = preferences.chatKeepEnabled
         self.composer.joinPadayog = preferences.joinPadayog
         self.composer.isRomanizedNepali = true
         loadEngineInBackground()
@@ -181,6 +184,15 @@ final class KeyboardExtensionViewModel: ObservableObject {
         joinPadayog = enabled
         composer.joinPadayog = enabled
         preferences.joinPadayog = enabled
+    }
+
+    func setChatKeepEnabled(_ enabled: Bool) {
+        guard chatKeepEnabled != enabled else { return }
+        chatKeepEnabled = enabled
+        preferences.chatKeepEnabled = enabled
+        Task { [inference] in
+            await inference.setChatKeepEnabled(enabled)
+        }
     }
 
     func toggleSettings() {
@@ -202,6 +214,13 @@ final class KeyboardExtensionViewModel: ObservableObject {
         if joinPadayog != preferences.joinPadayog {
             joinPadayog = preferences.joinPadayog
             composer.joinPadayog = preferences.joinPadayog
+        }
+        if chatKeepEnabled != preferences.chatKeepEnabled {
+            chatKeepEnabled = preferences.chatKeepEnabled
+            let enabled = preferences.chatKeepEnabled
+            Task { [inference] in
+                await inference.setChatKeepEnabled(enabled)
+            }
         }
     }
 

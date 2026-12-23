@@ -5,6 +5,9 @@ import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -142,5 +145,37 @@ class TlmSuggestionParityTest {
         assertTrue("Expected beam search to run when single-word pool has < 3 candidates", beamCalled)
         assertTrue("Expected both 'डोन' and 'दोन' to survive canon snapping, got $words", "डोन" in words && "दोन" in words)
         assertTrue("Expected at least 5 candidates, got $words", words.size >= 5)
+    }
+
+    @Test
+    fun syncedChatKeepTokensAndDirectEntriesWorkWithPrefixes() {
+        val engine = loadRealEngine(usePrefixes = true)
+        assertNotNull("Expected prefixes.bin to match current config.json and direct_ne.tsv", engine.prefixes)
+
+        val chatTokens = listOf("bro", "lol", "coz", "esewa", "idc", "lowk", "omfg")
+        for (tok in chatTokens) {
+            assertTrue("Expected '$tok' to stay Latin by default", engine.keepsLatin(tok))
+            assertEquals(tok, engine.transliterate(tok))
+        }
+
+        engine.chatKeepEnabled = false
+        for (tok in chatTokens) {
+            assertFalse("Expected '$tok' to transliterate when chatKeepEnabled=false", engine.keepsLatin(tok))
+        }
+        assertTrue("Expected base keep token 'pdf' to stay Latin when chatKeepEnabled=false", engine.keepsLatin("pdf"))
+
+        engine.chatKeepEnabled = true
+        val directCases = mapOf(
+            "bhanichey" to "भनिछे",
+            "gardiyo" to "गरिदियो",
+            "garye" to "गरें",
+            "garyeu" to "गर्यौ",
+            "teini" to "त्यही नि",
+            "thieyo" to "थियो",
+            "tiyoo" to "थियो",
+        )
+        for ((roman, expected) in directCases) {
+            assertEquals("Unexpected transliteration for '$roman'", expected, engine.transliterate(roman))
+        }
     }
 }

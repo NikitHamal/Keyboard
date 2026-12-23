@@ -219,6 +219,27 @@ struct KeyboardRootView: View {
                         .fill(palette.keyFace)
                 )
 
+                Toggle(
+                    isOn: Binding(
+                        get: { viewModel.chatKeepEnabled },
+                        set: { viewModel.setChatKeepEnabled($0) }
+                    )
+                ) {
+                    (Text("Keep English chat slang ")
+                        .foregroundColor(palette.keyText)
+                     + Text("(bro, lol, esewa, lowk)")
+                        .foregroundColor(palette.subtleText))
+                        .font(.footnote)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .tint(palette.primaryChipBackground)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(palette.keyFace)
+                )
+
                 Text("Saved privately on-device · Full Access OFF")
                     .font(.caption2)
                     .foregroundStyle(palette.subtleText)
