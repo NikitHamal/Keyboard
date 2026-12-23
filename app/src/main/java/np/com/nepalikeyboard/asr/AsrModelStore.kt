@@ -13,8 +13,9 @@ import java.util.concurrent.CancellationException
 /**
  * Manages on-demand download, HTTP Range resume, SHA-256 verification, and local
  * caching of the Shrota Swara streaming ONNX model (`model.stream.int8.onnx`, ~30 MB)
- * so the keyboard APK stays lightweight (< 20 MB) while still supporting full offline
- * Nepali voice typing once downloaded.
+ * and the optional AED rescorer (`aed_rescorer.int8.onnx`, ~5.49 MB) so the keyboard
+ * APK stays lightweight (< 20 MB) while still supporting full offline Nepali voice
+ * typing once downloaded.
  */
 object AsrModelStore {
     const val MODEL_VERSION = "swara-1.1"
@@ -23,6 +24,12 @@ object AsrModelStore {
     const val MODEL_SHA256 =
         "100f9d875d48a2ece9054b0544c1847ef80db7db8456cc74e641fdd92ca44043"
     const val MODEL_SIZE_BYTES = 30_987_538L
+
+    const val AED_FILE = "aed_rescorer.int8.onnx"
+    const val AED_URL =
+        "https://raw.githubusercontent.com/NikitHamal/asr/main/model_swara/aed_rescorer.int8.onnx"
+    const val AED_SHA256 = ""
+    const val AED_SIZE_BYTES = 5_756_682L // ~5.49 MB
 
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 30_000
@@ -41,6 +48,15 @@ object AsrModelStore {
     fun readyMarker(context: Context, version: String = MODEL_VERSION): File =
         File(modelDir(context, version), ".ready")
 
+    fun aedFile(
+        context: Context,
+        version: String = MODEL_VERSION,
+        fileName: String = AED_FILE,
+    ): File = File(modelDir(context, version), fileName)
+
+    fun aedReadyMarker(context: Context, version: String = MODEL_VERSION): File =
+        File(modelDir(context, version), ".aed.ready")
+
     /** True when the tiny ASR metadata/tokenizer assets are packaged in the APK. */
     fun hasMetadataAssets(context: Context): Boolean = runCatching {
         val entries = context.assets.list(ShrotaAsrEngine.ASSET_DIR) ?: return false
@@ -53,6 +69,12 @@ object AsrModelStore {
     fun isWeightBundledInAssets(context: Context): Boolean = runCatching {
         val entries = context.assets.list(ShrotaAsrEngine.ASSET_DIR) ?: return false
         ShrotaAsrEngine.MODEL_FILE in entries
+    }.getOrDefault(false)
+
+    /** True if the AED rescorer ONNX file was bundled in APK assets (not expected in release APKs). */
+    fun isAedBundledInAssets(context: Context, fileName: String = AED_FILE): Boolean = runCatching {
+        val entries = context.assets.list(ShrotaAsrEngine.ASSET_DIR) ?: return false
+        fileName in entries
     }.getOrDefault(false)
 
     /** True if the model is already cached on disk or bundled in assets. */
@@ -82,9 +104,33 @@ object AsrModelStore {
     fun hasDownloadedOrPartialModel(context: Context, version: String = MODEL_VERSION): Boolean =
         downloadedModelSizeBytes(context, version) > 0L || partialDownloadBytes(context, version) > 0L
 
+    /** True if the optional AED rescorer is already cached on disk or bundled in assets. */
+    fun isAedReady(
+        context: Context,
+        version: String = MODEL_VERSION,
+        fileName: String = AED_FILE,
+    ): Boolean {
+        val cached = aedFile(context, version, fileName)
+        val marker = aedReadyMarker(context, version)
+        if (cached.isFile && marker.isFile && cached.length() > 0L) {
+            return true
+        }
+        return isAedBundledInAssets(context, fileName)
+    }
+
     /** Removes any downloaded or partial model files from internal storage. */
     fun deleteDownloadedModel(context: Context, version: String = MODEL_VERSION) {
         runCatching { modelDir(context, version).deleteRecursively() }
+    }
+
+    /** Removes only the cached AED rescorer file and its ready marker from internal storage. */
+    fun deleteDownloadedAed(
+        context: Context,
+        version: String = MODEL_VERSION,
+        fileName: String = AED_FILE,
+    ) {
+        runCatching { aedFile(context, version, fileName).delete() }
+        runCatching { aedReadyMarker(context, version).delete() }
     }
 
     /**
@@ -121,16 +167,61 @@ object AsrModelStore {
         expectedSizeBytes: Long = MODEL_SIZE_BYTES,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
         isCancelled: () -> Boolean = { false },
+    ): File = downloadFileToDir(
+        dir = dir,
+        target = File(dir, ShrotaAsrEngine.MODEL_FILE),
+        marker = File(dir, ".ready"),
+        version = version,
+        url = url,
+        expectedSha256 = expectedSha256,
+        expectedSizeBytes = expectedSizeBytes,
+        onProgress = onProgress,
+        isCancelled = isCancelled,
+    )
+
+    /**
+     * Downloads `aed_rescorer.int8.onnx` (~5.49 MB) from [url], verifies its SHA-256 digest
+     * against [expectedSha256] (when non-empty), and atomically caches it in `filesDir/asr/<version>/`.
+     */
+    fun downloadAedRescorer(
+        context: Context,
+        version: String = MODEL_VERSION,
+        fileName: String = AED_FILE,
+        url: String = AED_URL,
+        expectedSha256: String = AED_SHA256,
+        expectedSizeBytes: Long = AED_SIZE_BYTES,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+        isCancelled: () -> Boolean = { false },
+    ): File = downloadFileToDir(
+        dir = modelDir(context, version),
+        target = aedFile(context, version, fileName),
+        marker = aedReadyMarker(context, version),
+        version = version,
+        url = url,
+        expectedSha256 = expectedSha256,
+        expectedSizeBytes = expectedSizeBytes,
+        onProgress = onProgress,
+        isCancelled = isCancelled,
+    )
+
+    internal fun downloadFileToDir(
+        dir: File,
+        target: File,
+        marker: File,
+        version: String,
+        url: String,
+        expectedSha256: String,
+        expectedSizeBytes: Long,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+        isCancelled: () -> Boolean = { false },
     ): File {
-        val target = File(dir, ShrotaAsrEngine.MODEL_FILE)
-        val marker = File(dir, ".ready")
         if (target.isFile && marker.isFile && target.length() > 0L) {
             onProgress(target.length(), target.length())
             return target
         }
 
         dir.mkdirs()
-        val tmpFile = File(dir, "${ShrotaAsrEngine.MODEL_FILE}.tmp")
+        val tmpFile = File(dir, "${target.name}.tmp")
         var existingBytes = if (tmpFile.isFile) tmpFile.length() else 0L
 
         if (expectedSizeBytes > 0L && existingBytes > expectedSizeBytes) {

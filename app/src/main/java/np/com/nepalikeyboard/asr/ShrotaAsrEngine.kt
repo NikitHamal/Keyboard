@@ -29,11 +29,319 @@ data class AsrModelMeta(
     @SerialName("chunk_frames") val chunkFrames: Int = 8,
     @SerialName("left_chunks") val leftChunks: Int = 32,
     @SerialName("max_cache_len") val maxCacheLen: Int = 256,
+    @SerialName("aed_onnx") val aedOnnx: String = ShrotaAsrEngine.AED_FILE,
+    @SerialName("aed_size_mb") val aedSizeMb: Double = 5.49,
+    @SerialName("aed_lambda") val aedLambda: Float = 0.35f,
+    @SerialName("aed_nbest") val aedNbest: Int = 8,
+    @SerialName("aed_max_len") val aedMaxLen: Int = 512,
 ) {
     val dHead: Int get() = dModel / nHeads
     val convCacheLen: Int get() = convKernel - 1
     val subSamples: Int get() = 4 * LogMelExtractor.HOP_LENGTH // 640
     val chunkSamples: Int get() = chunkFrames * subSamples // 5120 (320 ms at 16 kHz)
+}
+
+/**
+ * On-device AED rescorer contract for scoring N-best CTC beam hypotheses at utterance end.
+ */
+interface AedHypothesisScorer : AutoCloseable {
+    /**
+     * Returns an AED log-probability score for each hypothesis in [hypotheses], or null
+     * if rescoring cannot run (e.g. model unavailable or incompatible inputs).
+     */
+    fun scoreHypotheses(
+        hypotheses: List<CtcHypothesis>,
+        encoderFrames: FloatArray?,
+        encoderFrameCount: Int,
+        encoderDim: Int,
+        melFrames: FloatArray?,
+        melFrameCount: Int,
+        melDim: Int,
+    ): FloatArray?
+}
+
+/**
+ * Small bounded log-score booster using the user's on-device personal and learned vocabulary
+ * to help break ties for Nepali-accented proper nouns and mixed Nepali-English terms
+ * (e.g. `shrawan`, `worldlink`).
+ */
+class LocalVocabularyBooster(
+    private val isPersonalWord: (String) -> Boolean,
+    private val isKeptLatinWord: (String) -> Boolean = { false },
+    private val learnedHitCount: (String) -> Int = { 0 },
+) {
+    fun score(text: String): Float {
+        if (text.isBlank()) return 0f
+        var boost = 0f
+        var i = 0
+        val n = text.length
+        while (i < n) {
+            while (i < n && text[i].isWhitespace()) i++
+            if (i >= n) break
+            val start = i
+            while (i < n && !text[i].isWhitespace()) i++
+            val word = text.substring(start, i)
+            if (word.length < 2) continue
+            val lower = word.lowercase()
+            boost += when {
+                isPersonalWord(word) || (lower != word && isPersonalWord(lower)) -> PERSONAL_WORD_BOOST
+                isKeptLatinWord(word) || (lower != word && isKeptLatinWord(lower)) -> KEPT_LATIN_BOOST
+                else -> {
+                    val hits = max(learnedHitCount(word), if (lower != word) learnedHitCount(lower) else 0)
+                    if (hits > 0) {
+                        min(MAX_LEARNED_WORD_BOOST, LEARNED_WORD_SCALE * kotlin.math.ln(1.0 + hits).toFloat())
+                    } else {
+                        0f
+                    }
+                }
+            }
+            if (boost >= MAX_HYPOTHESIS_BOOST) return MAX_HYPOTHESIS_BOOST
+        }
+        return min(MAX_HYPOTHESIS_BOOST, boost)
+    }
+
+    companion object {
+        const val PERSONAL_WORD_BOOST = 0.75f
+        const val KEPT_LATIN_BOOST = 0.60f
+        const val LEARNED_WORD_SCALE = 0.15f
+        const val MAX_LEARNED_WORD_BOOST = 0.45f
+        const val MAX_HYPOTHESIS_BOOST = 2.5f
+
+        val NONE = LocalVocabularyBooster(isPersonalWord = { false })
+    }
+}
+
+/**
+ * Combines CTC prefix beam scores with optional AED rescorer log-probabilities (weight [aedLambda])
+ * and a small local dictionary boost for user vocabulary, returning the highest-scoring hypothesis.
+ */
+fun rescoreHypotheses(
+    hypotheses: List<CtcHypothesis>,
+    aedScores: FloatArray?,
+    aedLambda: Float = 0.35f,
+    userVocabularyBoost: (String) -> Float = { 0f },
+): CtcHypothesis? {
+    if (hypotheses.isEmpty()) return null
+    val lambda = aedLambda.coerceIn(0f, 1f)
+    val useAed = aedScores != null && aedScores.size == hypotheses.size && aedScores.all { it.isFinite() }
+
+    var best = hypotheses[0]
+    var bestScore = Float.NEGATIVE_INFINITY
+    for (i in hypotheses.indices) {
+        val h = hypotheses[i]
+        val baseScore = if (useAed) {
+            (1f - lambda) * h.ctcScore + lambda * aedScores!![i]
+        } else {
+            h.ctcScore
+        }
+        val total = baseScore + userVocabularyBoost(h.text)
+        if (total > bestScore) {
+            bestScore = total
+            best = h
+        }
+    }
+    return best
+}
+
+/**
+ * On-device ONNX Runtime AED rescorer backed by `aed_rescorer.int8.onnx`.
+ */
+internal class OnnxAedRescorer(
+    private val env: OrtEnvironment,
+    private val session: OrtSession,
+    private val blankId: Int,
+    private val maxLen: Int,
+) : AedHypothesisScorer {
+    private val inputNames: Set<String> = session.inputNames
+    private val outputNames: Set<String> = session.outputNames
+
+    private val encInputName: String? = inputNames.firstOrNull {
+        it in setOf("enc_out", "encoder_out", "memory", "enc")
+    }
+    private val featsInputName: String? = inputNames.firstOrNull {
+        it in setOf("feats", "mel", "x")
+    }
+    private val encLenInputName: String? = inputNames.firstOrNull {
+        it in setOf("enc_len", "encoder_len", "memory_len", "feats_len", "x_len")
+    }
+    private val hypsInputName: String? = inputNames.firstOrNull {
+        it in setOf("hyps", "tokens", "ys_in", "ys_in_pad", "ids", "y")
+    }
+    private val hypsLenInputName: String? = inputNames.firstOrNull {
+        it in setOf("hyps_len", "tokens_len", "ys_len", "ys_in_lens", "lengths", "y_len")
+    }
+
+    override fun scoreHypotheses(
+        hypotheses: List<CtcHypothesis>,
+        encoderFrames: FloatArray?,
+        encoderFrameCount: Int,
+        encoderDim: Int,
+        melFrames: FloatArray?,
+        melFrameCount: Int,
+        melDim: Int,
+    ): FloatArray? {
+        if (hypotheses.isEmpty()) return null
+        val hypsKey = hypsInputName ?: return null
+
+        val useEnc = encInputName != null && encoderFrames != null && encoderFrameCount > 0 && encoderDim > 0
+        val useFeats = !useEnc && featsInputName != null && melFrames != null && melFrameCount > 0 && melDim > 0
+        if (!useEnc && !useFeats) return null
+
+        val batchSize = hypotheses.size
+        val maxTokenLen = hypotheses.maxOf { min(it.tokenIds.size, maxLen) }.coerceAtLeast(1)
+
+        val hypsData = LongArray(batchSize * maxTokenLen) { blankId.toLong() }
+        val hypsLens = LongArray(batchSize)
+        for (b in 0 until batchSize) {
+            val toks = hypotheses[b].tokenIds
+            val len = min(toks.size, maxLen)
+            hypsLens[b] = len.toLong()
+            val rowOff = b * maxTokenLen
+            for (j in 0 until len) {
+                hypsData[rowOff + j] = toks[j].toLong()
+            }
+        }
+
+        val createdTensors = ArrayList<OnnxTensor>(4)
+        return try {
+            val inputs = HashMap<String, OnnxTensor>(4)
+
+            if (useEnc) {
+                val tFrames = min(encoderFrameCount, maxLen)
+                val frameSize = tFrames * encoderDim
+                val batched = FloatArray(batchSize * frameSize)
+                for (b in 0 until batchSize) {
+                    encoderFrames!!.copyInto(batched, destinationOffset = b * frameSize, startIndex = 0, endIndex = frameSize)
+                }
+                val encTensor = OnnxTensor.createTensor(
+                    env,
+                    FloatBuffer.wrap(batched),
+                    longArrayOf(batchSize.toLong(), tFrames.toLong(), encoderDim.toLong()),
+                )
+                createdTensors.add(encTensor)
+                inputs[encInputName!!] = encTensor
+                if (encLenInputName != null) {
+                    val lenTensor = OnnxTensor.createTensor(
+                        env,
+                        LongBuffer.wrap(LongArray(batchSize) { tFrames.toLong() }),
+                        longArrayOf(batchSize.toLong()),
+                    )
+                    createdTensors.add(lenTensor)
+                    inputs[encLenInputName] = lenTensor
+                }
+            } else {
+                val tFrames = min(melFrameCount, maxLen)
+                val frameSize = tFrames * melDim
+                val batched = FloatArray(batchSize * frameSize)
+                for (b in 0 until batchSize) {
+                    melFrames!!.copyInto(batched, destinationOffset = b * frameSize, startIndex = 0, endIndex = frameSize)
+                }
+                val featsTensor = OnnxTensor.createTensor(
+                    env,
+                    FloatBuffer.wrap(batched),
+                    longArrayOf(batchSize.toLong(), tFrames.toLong(), melDim.toLong()),
+                )
+                createdTensors.add(featsTensor)
+                inputs[featsInputName!!] = featsTensor
+                if (encLenInputName != null) {
+                    val lenTensor = OnnxTensor.createTensor(
+                        env,
+                        LongBuffer.wrap(LongArray(batchSize) { tFrames.toLong() }),
+                        longArrayOf(batchSize.toLong()),
+                    )
+                    createdTensors.add(lenTensor)
+                    inputs[encLenInputName] = lenTensor
+                }
+            }
+
+            val hypsTensor = OnnxTensor.createTensor(
+                env,
+                LongBuffer.wrap(hypsData),
+                longArrayOf(batchSize.toLong(), maxTokenLen.toLong()),
+            )
+            createdTensors.add(hypsTensor)
+            inputs[hypsKey] = hypsTensor
+
+            if (hypsLenInputName != null) {
+                val hypsLenTensor = OnnxTensor.createTensor(
+                    env,
+                    LongBuffer.wrap(hypsLens),
+                    longArrayOf(batchSize.toLong()),
+                )
+                createdTensors.add(hypsLenTensor)
+                inputs[hypsLenInputName] = hypsLenTensor
+            }
+
+            session.run(inputs).use { results ->
+                val outName = outputNames.firstOrNull {
+                    it in setOf("scores", "aed_scores", "score", "logp", "logits", "decoder_out")
+                } ?: outputNames.firstOrNull() ?: return null
+                val outTensor = results.get(outName).orElse(null) as? OnnxTensor ?: return null
+                extractScores(outTensor, hypotheses, maxTokenLen)
+            }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            for (tensor in createdTensors) {
+                runCatching { tensor.close() }
+            }
+        }
+    }
+
+    private fun extractScores(
+        outTensor: OnnxTensor,
+        hypotheses: List<CtcHypothesis>,
+        maxTokenLen: Int,
+    ): FloatArray? {
+        val shape = outTensor.info.shape
+        val buf = outTensor.floatBuffer
+        val batchSize = hypotheses.size
+        return when (shape.size) {
+            1 -> {
+                if (shape[0].toInt() < batchSize) return null
+                FloatArray(batchSize) { b -> buf.get(b) }
+            }
+            2 -> {
+                if (shape[0].toInt() < batchSize) return null
+                val cols = shape[1].toInt()
+                FloatArray(batchSize) { b ->
+                    if (cols == 1) {
+                        buf.get(b)
+                    } else {
+                        val len = min(hypotheses[b].tokenIds.size, cols)
+                        var sum = 0f
+                        val rowOff = b * cols
+                        for (j in 0 until len) sum += buf.get(rowOff + j)
+                        sum
+                    }
+                }
+            }
+            3 -> {
+                if (shape[0].toInt() < batchSize) return null
+                val seqLen = shape[1].toInt()
+                val vocab = shape[2].toInt()
+                if (seqLen <= 0 || vocab <= 0) return null
+                FloatArray(batchSize) { b ->
+                    val toks = hypotheses[b].tokenIds
+                    val len = min(toks.size, min(seqLen, maxTokenLen))
+                    var sum = 0f
+                    val batchOff = b * seqLen * vocab
+                    for (j in 0 until len) {
+                        val tok = toks[j]
+                        if (tok in 0 until vocab) {
+                            sum += buf.get(batchOff + j * vocab + tok)
+                        }
+                    }
+                    sum
+                }
+            }
+            else -> null
+        }
+    }
+
+    override fun close() {
+        runCatching { session.close() }
+    }
 }
 
 @Serializable
@@ -60,6 +368,8 @@ data class StreamChunkResult(
 class ShrotaAsrEngine private constructor(
     private val env: OrtEnvironment,
     private val session: OrtSession,
+    private val aedRescorer: AedHypothesisScorer?,
+    private val userVocabularyBoost: (String) -> Float,
     val meta: AsrModelMeta,
     private val cmvn: CmvnStats,
     private val tokenizer: AsrTokenizerConfig,
@@ -71,12 +381,17 @@ class ShrotaAsrEngine private constructor(
     @Volatile
     private var closed = false
 
+    /** True when the optional on-device AED rescorer (`aed_rescorer.int8.onnx`) is loaded. */
+    val hasAedRescorer: Boolean get() = aedRescorer != null && !closed
+
     fun openStreamingSession(enableWhisperAgc: Boolean = true): StreamingSession {
         sessionLock.read {
             check(!closed) { "ShrotaAsrEngine has been closed" }
             return StreamingSession(
                 env = env,
                 session = session,
+                aedRescorer = aedRescorer,
+                userVocabularyBoost = userVocabularyBoost,
                 sessionLock = sessionLock,
                 isEngineClosed = { closed },
                 meta = meta,
@@ -92,6 +407,7 @@ class ShrotaAsrEngine private constructor(
         sessionLock.write {
             if (closed) return
             closed = true
+            runCatching { aedRescorer?.close() }
             runCatching { session.close() }
         }
     }
@@ -103,6 +419,8 @@ class ShrotaAsrEngine private constructor(
     class StreamingSession internal constructor(
         private val env: OrtEnvironment,
         private val session: OrtSession,
+        private val aedRescorer: AedHypothesisScorer?,
+        private val userVocabularyBoost: (String) -> Float,
         private val sessionLock: ReentrantReadWriteLock,
         private val isEngineClosed: () -> Boolean,
         private val meta: AsrModelMeta,
@@ -122,6 +440,9 @@ class ShrotaAsrEngine private constructor(
 
         private val chunkSamples = meta.chunkSamples // 5120
         private val subSamples = meta.subSamples // 640
+        private val encoderOutputName: String? = session.outputNames.firstOrNull {
+            it in setOf("enc_out", "encoder_out", "memory", "enc")
+        }
 
         // Reusable PCM ring/staging buffer sized to hold a chunk plus incoming read slices.
         private var pcmPending = FloatArray(chunkSamples * 2)
@@ -131,6 +452,13 @@ class ShrotaAsrEngine private constructor(
         // Reusable direct native-order feature buffer and input map for session.run.
         private var featsDirectBuf: FloatBuffer = allocateDirectFloatBuffer(meta.chunkFrames * 4 * meta.nMels)
         private val inputsMap = HashMap<String, OnnxTensor>(8)
+
+        // Optional feature/encoder accumulation for AED rescoring at utterance end (capped at aedMaxLen).
+        private var encBuffer: FloatArray? = null
+        private var encFrames = 0
+        private var encDim = 0
+        private var melBuffer: FloatArray? = null
+        private var melFrames = 0
 
         // Native ONNX Runtime state caches carried across chunks.
         // Before the first chunk runs, the six cache tensors are owned directly by this session
@@ -190,11 +518,20 @@ class ShrotaAsrEngine private constructor(
             }
         }
 
+        private fun clearAedBuffers() {
+            encBuffer = null
+            encFrames = 0
+            encDim = 0
+            melBuffer = null
+            melFrames = 0
+        }
+
         fun reset() {
             check(!closed) { "StreamingSession is closed" }
             agc.reset()
             mel.reset()
             decoder.reset()
+            clearAedBuffers()
             pcmPendingLen = 0
             totalAudioSamples = 0L
             initZeroCaches()
@@ -203,6 +540,7 @@ class ShrotaAsrEngine private constructor(
         /**
          * Appends 16 kHz mono float PCM in [-1, 1], running zero or more 320 ms
          * Conformer-CTC chunks as soon as 5120 samples accumulate.
+         * Live partial text uses fast greedy CTC decoding without waiting for AED rescoring.
          */
         fun feedPcm(pcm: FloatArray, length: Int = pcm.size, offset: Int = 0): StreamChunkResult {
             check(!closed) { "StreamingSession is closed" }
@@ -241,13 +579,34 @@ class ShrotaAsrEngine private constructor(
         }
 
         /**
+         * Flushes residual PCM, runs top-N CTC prefix beam search + optional AED rescoring +
+         * spoken punctuation mapping, and resets session state so continuous multi-sentence
+         * dictation can immediately proceed without reopening the session.
+         */
+        fun finalizeUtterance(): StreamChunkResult {
+            if (closed) {
+                return StreamChunkResult("", false, 0.0, totalAudioSamples * 1000L / LogMelExtractor.SAMPLE_RATE)
+            }
+            val result = finalizeCurrentBuffer()
+            reset()
+            return result
+        }
+
+        /**
          * Zero-pads any residual PCM to the next 640-sample subsampling boundary,
-         * runs the final encoder chunk, and returns the final post-processed text.
+         * runs the final encoder chunk, runs top-N CTC beam search + optional AED rescoring +
+         * spoken punctuation mapping, and closes this streaming session.
          */
         fun finish(): StreamChunkResult {
             if (closed) {
-                return StreamChunkResult(decoder.currentText(), false, 0.0, totalAudioSamples * 1000L / LogMelExtractor.SAMPLE_RATE)
+                return StreamChunkResult(SpokenPunctuationMapper.apply(decoder.currentText()), false, 0.0, totalAudioSamples * 1000L / LogMelExtractor.SAMPLE_RATE)
             }
+            val finalResult = finalizeCurrentBuffer()
+            close()
+            return finalResult
+        }
+
+        private fun finalizeCurrentBuffer(): StreamChunkResult {
             var emitted = false
             var computeMs = 0.0
             if (pcmPendingLen > 0) {
@@ -259,14 +618,54 @@ class ShrotaAsrEngine private constructor(
                 emitted = e
                 computeMs = ms
             }
-            val finalResult = StreamChunkResult(
-                text = decoder.currentText(),
+
+            val tRescore0 = System.nanoTime()
+            val finalText = decodeAndRescoreUtterance()
+            computeMs += (System.nanoTime() - tRescore0) / 1_000_000.0
+
+            return StreamChunkResult(
+                text = finalText,
                 emittedNewTokens = emitted,
                 computeMs = computeMs,
                 totalAudioMs = totalAudioSamples * 1000L / LogMelExtractor.SAMPLE_RATE,
             )
-            close()
-            return finalResult
+        }
+
+        private fun decodeAndRescoreUtterance(): String {
+            val nbest = meta.aedNbest.coerceAtLeast(1)
+            val hypotheses = decoder.beamSearch(nbest = nbest)
+            if (hypotheses.isEmpty()) {
+                return SpokenPunctuationMapper.apply(decoder.currentText())
+            }
+
+            val aedScores = if (aedRescorer != null && !isEngineClosed()) {
+                sessionLock.read {
+                    if (isEngineClosed()) {
+                        null
+                    } else {
+                        aedRescorer.scoreHypotheses(
+                            hypotheses = hypotheses,
+                            encoderFrames = encBuffer,
+                            encoderFrameCount = encFrames,
+                            encoderDim = encDim,
+                            melFrames = melBuffer,
+                            melFrameCount = melFrames,
+                            melDim = meta.nMels,
+                        )
+                    }
+                }
+            } else {
+                null
+            }
+
+            val best = rescoreHypotheses(
+                hypotheses = hypotheses,
+                aedScores = aedScores,
+                aedLambda = meta.aedLambda,
+                userVocabularyBoost = userVocabularyBoost,
+            )
+            val chosenText = best?.text ?: decoder.currentText()
+            return SpokenPunctuationMapper.apply(chosenText)
         }
 
         private fun runChunk(pcm: FloatArray, length: Int): Pair<Boolean, Double> {
@@ -277,6 +676,9 @@ class ShrotaAsrEngine private constructor(
 
             val t0 = System.nanoTime()
             val featFloats = usableFrames * meta.nMels
+            if (aedRescorer != null && encoderOutputName == null) {
+                appendMelFrames(melChunk.data, usableFrames, meta.nMels)
+            }
             if (featsDirectBuf.capacity() < featFloats) {
                 featsDirectBuf = allocateDirectFloatBuffer(featFloats)
             }
@@ -313,6 +715,13 @@ class ShrotaAsrEngine private constructor(
                         val tFrames = shape[1].toInt()
                         val logpBuf = logpTensor.floatBuffer
                         emitted = decoder.decodeLogProbs(logpBuf, tFrames)
+
+                        if (aedRescorer != null && encoderOutputName != null) {
+                            val encTensor = newResults.get(encoderOutputName).orElse(null) as? OnnxTensor
+                            if (encTensor != null) {
+                                appendEncoderFrames(encTensor)
+                            }
+                        }
 
                         // Bind the six native cache output tensors directly from newResults for zero-copy handoff.
                         val nextOffset = newResults.get("new_offset").get() as OnnxTensor
@@ -355,6 +764,46 @@ class ShrotaAsrEngine private constructor(
             ByteBuffer.allocateDirect(count * Float.SIZE_BYTES)
                 .order(ByteOrder.nativeOrder())
                 .asFloatBuffer()
+
+        private fun appendEncoderFrames(encTensor: OnnxTensor) {
+            val shape = encTensor.info.shape
+            if (shape.size < 3) return
+            val tFrames = shape[1].toInt()
+            val dim = shape[2].toInt()
+            if (tFrames <= 0 || dim <= 0) return
+            val maxFrames = meta.aedMaxLen.coerceAtLeast(1)
+            val remaining = maxFrames - encFrames
+            if (remaining <= 0) return
+            val copyFrames = min(tFrames, remaining)
+            if (encDim == 0) encDim = dim
+            if (encDim != dim) return
+
+            val neededFloats = (encFrames + copyFrames) * dim
+            var buf = encBuffer
+            if (buf == null || buf.size < neededFloats) {
+                val newCap = max(neededFloats, (buf?.size ?: (64 * dim)) * 2)
+                buf = if (buf == null) FloatArray(newCap) else buf.copyOf(newCap)
+                encBuffer = buf
+            }
+            encTensor.floatBuffer.get(buf, encFrames * dim, copyFrames * dim)
+            encFrames += copyFrames
+        }
+
+        private fun appendMelFrames(data: FloatArray, frames: Int, nMels: Int) {
+            val maxFrames = meta.aedMaxLen.coerceAtLeast(1)
+            val remaining = maxFrames - melFrames
+            if (remaining <= 0) return
+            val copyFrames = min(frames, remaining)
+            val neededFloats = (melFrames + copyFrames) * nMels
+            var buf = melBuffer
+            if (buf == null || buf.size < neededFloats) {
+                val newCap = max(neededFloats, (buf?.size ?: (128 * nMels)) * 2)
+                buf = if (buf == null) FloatArray(newCap) else buf.copyOf(newCap)
+                melBuffer = buf
+            }
+            data.copyInto(buf, destinationOffset = melFrames * nMels, startIndex = 0, endIndex = copyFrames * nMels)
+            melFrames += copyFrames
+        }
 
         private fun allocateDirectLongBuffer(count: Int): LongBuffer =
             ByteBuffer.allocateDirect(count * Long.SIZE_BYTES)
@@ -407,12 +856,14 @@ class ShrotaAsrEngine private constructor(
             if (closed) return
             closed = true
             closeCaches()
+            clearAedBuffers()
         }
     }
 
     companion object {
         const val ASSET_DIR = "asr"
         const val MODEL_FILE = "model.stream.int8.onnx"
+        const val AED_FILE = "aed_rescorer.int8.onnx"
         const val TOKENIZER_FILE = "tokenizer.json"
         const val CMVN_FILE = "cmvn.json"
         const val META_FILE = "meta.json"
@@ -429,9 +880,13 @@ class ShrotaAsrEngine private constructor(
         /**
          * Loads Shrota Swara using metadata from Android assets and weights from
          * `filesDir/asr/<version>/model.stream.int8.onnx` (downloaded on demand via [AsrModelStore],
-         * or extracted once if bundled in APK assets).
+         * or extracted once if bundled in APK assets). Also loads the optional AED rescorer
+         * (`aed_rescorer.int8.onnx`) if cached locally.
          */
-        fun loadFromAssets(context: Context): ShrotaAsrEngine {
+        fun loadFromAssets(
+            context: Context,
+            userVocabularyBoost: (String) -> Float = { 0f },
+        ): ShrotaAsrEngine {
             val assets = context.assets
             val metaText = assets.open("$ASSET_DIR/$META_FILE").bufferedReader().use { it.readText() }
             val meta = json.decodeFromString(AsrModelMeta.serializer(), metaText)
@@ -446,7 +901,8 @@ class ShrotaAsrEngine private constructor(
             }.getOrDefault(CompiledBoundaryRules.EMPTY)
 
             val modelFile = ensureExtractedModel(context, meta.version)
-            return createEngine(modelFile, meta, cmvn, tokenizer, boundaryRules)
+            val aedFile = resolveOptionalAedFile(context, meta)
+            return createEngine(modelFile, aedFile, userVocabularyBoost, meta, cmvn, tokenizer, boundaryRules)
         }
 
         /**
@@ -454,7 +910,12 @@ class ShrotaAsrEngine private constructor(
          * [modelFile] defaults to `File(dir, MODEL_FILE)` and can be overridden when the ONNX
          * weights are stored outside the APK assets directory.
          */
-        fun loadFromDirectory(dir: File, modelFile: File = File(dir, MODEL_FILE)): ShrotaAsrEngine {
+        fun loadFromDirectory(
+            dir: File,
+            modelFile: File = File(dir, MODEL_FILE),
+            aedModelFile: File? = File(dir, AED_FILE).takeIf { it.isFile && it.length() > 0L },
+            userVocabularyBoost: (String) -> Float = { 0f },
+        ): ShrotaAsrEngine {
             val meta = json.decodeFromString(AsrModelMeta.serializer(), File(dir, META_FILE).readText())
             val cmvnRaw = json.decodeFromString(CmvnJson.serializer(), File(dir, CMVN_FILE).readText())
             val cmvn = CmvnStats.fromMeanAndStd(cmvnRaw.mean.toFloatArray(), cmvnRaw.std.toFloatArray())
@@ -465,7 +926,17 @@ class ShrotaAsrEngine private constructor(
             } else {
                 CompiledBoundaryRules.EMPTY
             }
-            return createEngine(modelFile, meta, cmvn, tokenizer, boundaryRules)
+            return createEngine(modelFile, aedModelFile, userVocabularyBoost, meta, cmvn, tokenizer, boundaryRules)
+        }
+
+        private fun resolveOptionalAedFile(context: Context, meta: AsrModelMeta): File? {
+            val fileName = meta.aedOnnx.ifBlank { AED_FILE }
+            val cached = AsrModelStore.aedFile(context, meta.version, fileName)
+            val marker = AsrModelStore.aedReadyMarker(context, meta.version)
+            if (cached.isFile && marker.isFile && cached.length() > 0L) {
+                return cached
+            }
+            return null
         }
 
         private fun ensureExtractedModel(context: Context, version: String): File {
@@ -496,6 +967,8 @@ class ShrotaAsrEngine private constructor(
 
         private fun createEngine(
             modelFile: File,
+            aedModelFile: File?,
+            userVocabularyBoost: (String) -> Float,
             meta: AsrModelMeta,
             cmvn: CmvnStats,
             tokenizer: AsrTokenizerConfig,
@@ -506,18 +979,37 @@ class ShrotaAsrEngine private constructor(
             val intraThreads = min(4, max(2, cores / 2))
 
             // Prefer XNNPACK on ARM/Android if available, falling back cleanly to optimized CPU.
-            val session = runCatching {
-                OrtSession.SessionOptions().use { opts ->
-                    configureSessionOptions(opts, intraThreads, tryXnnpack = true)
-                    env.createSession(modelFile.absolutePath, opts)
-                }
-            }.getOrElse {
-                OrtSession.SessionOptions().use { opts ->
-                    configureSessionOptions(opts, intraThreads, tryXnnpack = false)
-                    env.createSession(modelFile.absolutePath, opts)
-                }
+            val session = createOrtSession(env, modelFile, intraThreads)
+            val aedRescorer: AedHypothesisScorer? = if (aedModelFile != null && aedModelFile.isFile && aedModelFile.length() > 0L) {
+                runCatching {
+                    val aedSession = createOrtSession(env, aedModelFile, intraThreads)
+                    OnnxAedRescorer(
+                        env = env,
+                        session = aedSession,
+                        blankId = tokenizer.blank,
+                        maxLen = meta.aedMaxLen.coerceAtLeast(1),
+                    )
+                }.getOrNull()
+            } else {
+                null
             }
-            return ShrotaAsrEngine(env, session, meta, cmvn, tokenizer, boundaryRules)
+            return ShrotaAsrEngine(env, session, aedRescorer, userVocabularyBoost, meta, cmvn, tokenizer, boundaryRules)
+        }
+
+        private fun createOrtSession(
+            env: OrtEnvironment,
+            modelFile: File,
+            intraThreads: Int,
+        ): OrtSession = runCatching {
+            OrtSession.SessionOptions().use { opts ->
+                configureSessionOptions(opts, intraThreads, tryXnnpack = true)
+                env.createSession(modelFile.absolutePath, opts)
+            }
+        }.getOrElse {
+            OrtSession.SessionOptions().use { opts ->
+                configureSessionOptions(opts, intraThreads, tryXnnpack = false)
+                env.createSession(modelFile.absolutePath, opts)
+            }
         }
 
         private fun configureSessionOptions(

@@ -128,6 +128,7 @@ internal class KeyboardController(
     private var voiceDownloadProgress = np.com.nepalikeyboard.asr.ModelDownloadProgress()
     private var pendingVoiceAfterPermissionUntilMs: Long = 0L
     private var voicePermissionPermanentlyDenied: Boolean = false
+    private var aedDownloadJob: Job? = null
     private val voiceManager = np.com.nepalikeyboard.asr.VoiceTypingManager(
         scope = scope,
         loadEngine = { runtime.getOrLoadAsr() },
@@ -138,6 +139,7 @@ internal class KeyboardController(
         onFinalTranscript = { text ->
             commitVoiceTranscript(text)
         },
+        isAedReady = { runtime.isAedRescorerReady() },
     )
 
     private var undo: UndoSnapshot? = null
@@ -1660,6 +1662,7 @@ internal class KeyboardController(
             panel = ImePanel.NONE
             closeVoiceOnFinalCommit = false
             publish()
+            releaseAsrAsync()
         }
     }
 
@@ -1684,6 +1687,7 @@ internal class KeyboardController(
             panel = ImePanel.NONE
         }
         publish()
+        releaseAsrAsync()
     }
 
     override fun onVoiceRestartRequested() {
@@ -1696,6 +1700,16 @@ internal class KeyboardController(
 
     override fun onVoiceBackspaceRequested() {
         handleBackspace()
+    }
+
+    override fun onVoicePunctuationRequested(symbol: String) {
+        if (symbol.isEmpty()) return
+        if (host.editorDescriptor.sensitive) return
+        if (voice.status == VoiceStatus.LISTENING && voice.partialText.isNotBlank()) {
+            voiceManager.flushCurrentUtterance(trailingPunctuation = symbol)
+            return
+        }
+        commitVoicePunctuation(symbol)
     }
 
     override fun onVoicePermissionRequested() {
@@ -1730,12 +1744,44 @@ internal class KeyboardController(
         runtime.startVoiceModelDownload(wifiOnly = snapshot.voiceDownloadWifiOnly)
     }
 
+    override fun onVoiceAedDownloadRequested() {
+        if (host.editorDescriptor.sensitive) return
+        if (runtime.isAedRescorerReady()) {
+            voiceManager.setAedStatus(ready = true, downloading = false)
+            return
+        }
+        if (aedDownloadJob?.isActive == true) return
+        voiceManager.setAedStatus(ready = false, downloading = true)
+        aedDownloadJob = scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    runtime.downloadAedRescorer(
+                        isCancelled = { aedDownloadJob?.isActive != true || panel != ImePanel.VOICE },
+                    )
+                    // Release cached engine so next load picks up the newly cached AED rescorer.
+                    runtime.releaseAsr()
+                }
+                voiceManager.setAedStatus(ready = runtime.isAedRescorerReady(), downloading = false)
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                voiceManager.setAedStatus(ready = runtime.isAedRescorerReady(), downloading = false)
+            } catch (_: java.util.concurrent.CancellationException) {
+                voiceManager.setAedStatus(ready = runtime.isAedRescorerReady(), downloading = false)
+            } catch (error: Throwable) {
+                KeyboardLog.e("Shrota Swara AED rescorer download failed", error)
+                voiceManager.setAedStatus(ready = runtime.isAedRescorerReady(), downloading = false)
+            } finally {
+                aedDownloadJob = null
+            }
+        }
+    }
+
     override fun onVoiceSystemFallbackRequested() {
         closeVoiceOnFinalCommit = false
         pendingVoiceAfterPermissionUntilMs = 0L
         voiceManager.cancel()
         panel = ImePanel.NONE
         publish()
+        releaseAsrAsync()
         host.switchToVoiceInputMethod()
     }
 
@@ -1784,6 +1830,14 @@ internal class KeyboardController(
                     }
                 }
             }
+        }
+    }
+
+    private fun releaseAsrAsync() {
+        aedDownloadJob?.cancel()
+        aedDownloadJob = null
+        scope.launch(Dispatchers.IO) {
+            runtime.releaseAsr()
         }
     }
 
@@ -1839,35 +1893,70 @@ internal class KeyboardController(
         }
     }
 
+    private fun commitVoicePunctuation(symbol: String) {
+        if (host.editorDescriptor.sensitive) return
+        val ic = host.inputConnection ?: return
+        val before = composer.leftContextText(ic, 4)
+        val plan = computeVoiceCommitPlan(before, symbol) ?: return
+        clearUndo()
+        if (plan.deleteBefore > 0) {
+            composer.replaceBeforeCaret(
+                ic = ic,
+                deleteChars = plan.deleteBefore,
+                replacement = plan.text,
+                addSpaceAfter = plan.addSpaceAfter,
+            )
+        } else {
+            composer.commitText(
+                ic = ic,
+                text = plan.text,
+                addSpaceAfter = plan.addSpaceAfter,
+                devanagariDigits = usesDevanagariNumerals(),
+            )
+        }
+        afterLiteralCommit(plan.text)
+    }
+
     private fun commitVoiceTranscript(text: String) {
-        val trimmed = text.trim()
-        if (trimmed.isEmpty()) {
+        val beforeCheck = text.trim(' ', '\t')
+        if (beforeCheck.isEmpty()) {
             if (closeVoiceOnFinalCommit) {
                 closeVoiceOnFinalCommit = false
                 panel = ImePanel.NONE
                 publish()
+                releaseAsrAsync()
             }
             return
         }
         if (host.editorDescriptor.sensitive) return
         val ic = host.inputConnection ?: return
         clearUndo()
-        val before = composer.leftContextText(ic, 2)
-        val needsLeadingSpace = before.isNotEmpty() &&
-            !before.last().isWhitespace() &&
-            before.last() !in "([\"'\n"
-        val payload = if (needsLeadingSpace) " $trimmed" else trimmed
-        composer.commitText(
-            ic = ic,
-            text = payload,
-            addSpaceAfter = true,
-            devanagariDigits = usesDevanagariNumerals(),
-        )
-        if (closeVoiceOnFinalCommit) {
+        val before = composer.leftContextText(ic, 4)
+        val plan = computeVoiceCommitPlan(before, text) ?: return
+        if (plan.deleteBefore > 0) {
+            composer.replaceBeforeCaret(
+                ic = ic,
+                deleteChars = plan.deleteBefore,
+                replacement = plan.text,
+                addSpaceAfter = plan.addSpaceAfter,
+            )
+        } else {
+            composer.commitText(
+                ic = ic,
+                text = plan.text,
+                addSpaceAfter = plan.addSpaceAfter,
+                devanagariDigits = usesDevanagariNumerals(),
+            )
+        }
+        val closingPanel = closeVoiceOnFinalCommit
+        if (closingPanel) {
             closeVoiceOnFinalCommit = false
             panel = ImePanel.NONE
         }
-        afterLiteralCommit(trimmed)
+        afterLiteralCommit(plan.text)
+        if (closingPanel) {
+            releaseAsrAsync()
+        }
     }
 
     override fun onOneHandedChanged(side: OneHandedSide) {
@@ -2184,6 +2273,43 @@ internal class KeyboardController(
                 '.', ',', '!', '?', ';', ':', ')', ']', '}', '"', '\u0964', '\u0965', '\u2026' -> true
                 else -> false
             }
+        }
+
+        internal data class VoiceCommitPlan(
+            val deleteBefore: Int,
+            val text: String,
+            val addSpaceAfter: Boolean,
+        )
+
+        private fun isVoiceAttachingPunctuation(c: Char): Boolean =
+            c == '\u0964' || c == ',' || c == '?' || c == '.' || c == '!' || c == ';' || c == ':' || c == '\n'
+
+        internal fun computeVoiceCommitPlan(before: String, rawText: String): VoiceCommitPlan? {
+            val trimmed = rawText.trim(' ', '\t')
+            if (trimmed.isEmpty()) return null
+            val addSpaceAfter = !trimmed.endsWith('\n')
+            if (isVoiceAttachingPunctuation(trimmed[0])) {
+                var trailingSpaces = 0
+                var idx = before.length - 1
+                while (idx >= 0 && before[idx] == ' ') {
+                    trailingSpaces++
+                    idx--
+                }
+                return VoiceCommitPlan(
+                    deleteBefore = trailingSpaces,
+                    text = trimmed,
+                    addSpaceAfter = addSpaceAfter,
+                )
+            }
+            val needsLeadingSpace = before.isNotEmpty() &&
+                !before.last().isWhitespace() &&
+                before.last() !in "([\"'\n"
+            val payload = if (needsLeadingSpace) " $trimmed" else trimmed
+            return VoiceCommitPlan(
+                deleteBefore = 0,
+                text = payload,
+                addSpaceAfter = addSpaceAfter,
+            )
         }
 
         internal fun resolveRomanCommitPayload(
