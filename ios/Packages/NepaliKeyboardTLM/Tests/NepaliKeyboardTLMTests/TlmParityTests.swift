@@ -94,8 +94,49 @@ final class TlmParityTests: XCTestCase {
             .deletingLastPathComponent() // repo root
     }
 
-    private static func assetsDirURL() -> URL {
+    private static func rawAssetsDirURL() -> URL {
         repoRootURL().appendingPathComponent("app/src/main/assets/tlm", isDirectory: true)
+    }
+
+    private static let stagedAssetsDir: URL = {
+        let rawDir = rawAssetsDirURL()
+        #if os(macOS)
+        let fm = FileManager.default
+        let tempDir = fm.temporaryDirectory
+            .appendingPathComponent("nepali-keyboard-ios-tlm-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+        do {
+            if fm.fileExists(atPath: tempDir.path) {
+                try fm.removeItem(at: tempDir)
+            }
+            try fm.createDirectory(at: tempDir, withIntermediateDirectories: true)
+            let items = try fm.contentsOfDirectory(at: rawDir, includingPropertiesForKeys: nil)
+            for item in items where item.lastPathComponent != "lex_ne.tlx" {
+                try fm.createSymbolicLink(
+                    at: tempDir.appendingPathComponent(item.lastPathComponent),
+                    withDestinationURL: item
+                )
+            }
+            let scriptURL = repoRootURL().appendingPathComponent("ios/Scripts/pack_tlx2.py")
+            let tsvURL = rawDir.appendingPathComponent("lex_ne.tsv")
+            let tlxURL = tempDir.appendingPathComponent("lex_ne.tlx")
+
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            process.arguments = ["python3", scriptURL.path, tsvURL.path, tlxURL.path]
+            try process.run()
+            process.waitUntilExit()
+            if process.terminationStatus == 0 && fm.fileExists(atPath: tlxURL.path) {
+                return tempDir
+            }
+        } catch {
+            // Fall back to raw assets directory; testMappedLexiconParityAndFallback will fail loudly if missing.
+        }
+        #endif
+        return rawDir
+    }()
+
+    private static func assetsDirURL() -> URL {
+        stagedAssetsDir
     }
 
     private static func fixturesDirURL() -> URL {

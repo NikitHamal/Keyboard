@@ -1,9 +1,6 @@
 #!/usr/bin/env python3
-"""Compile lex_ne.tsv into the versioned TLX2 binary lexicon index (lex_ne.tlx).
+"""Compile lex_ne.tsv into the versioned TLX1 binary lexicon index (lex_ne.tlx).
 
-Preserves the TLX1 data payload (words, full, extra_nn, snap) and appends fixed-stride
-sorted offset tables plus an IDX2 directory so iOS can binary-search directly on
-memory-mapped pages without decoding lex_ne.tsv or allocating heap dictionaries.
 Produces byte-identical output to tools/tlm_jvm_check/GenerateLexicon.kt using only
 the Python 3 standard library so tools/sync_tlm.sh always keeps lex_ne.tlx in sync.
 """
@@ -116,17 +113,15 @@ def pack_lexicon(src_path: str, dst_path: str) -> int:
         if hk not in snap:
             snap[hk] = wid
 
-    buf = bytearray(b"TLX2")
+    buf = bytearray(b"TLX1")
     buf += len(raw).to_bytes(4, "little")
     buf += source_crc.to_bytes(4, "little")
 
-    word_offsets: list[tuple[int, int]] = []
     _put_varint(buf, len(rows))
     if rows:
         prev_freq = rows[0][1]
         _put_varint(buf, prev_freq)
         for i, (w, f) in enumerate(rows):
-            word_offsets.append((len(buf), f))
             _put_utf8(buf, w)
             if i > 0:
                 _put_varint(buf, prev_freq - f)
@@ -134,11 +129,9 @@ def pack_lexicon(src_path: str, dst_path: str) -> int:
 
     sorted_full = sorted(full.keys())
     same_as_full = {k for k in sorted_full if "n" not in k and nn.get(k) == full[k]}
-    full_offsets: list[int] = []
     _put_varint(buf, len(sorted_full))
     _put_varint(buf, len(nn))
     for k in sorted_full:
-        full_offsets.append(len(buf))
         _put_utf8(buf, k)
         ids = full[k]
         _put_varint(buf, (len(ids) << 1) | (1 if k in same_as_full else 0))
@@ -148,10 +141,8 @@ def pack_lexicon(src_path: str, dst_path: str) -> int:
             prev = wid
 
     extra_nn = sorted(k for k in nn.keys() if k not in same_as_full)
-    extra_nn_offsets: list[int] = []
     _put_varint(buf, len(extra_nn))
     for k in extra_nn:
-        extra_nn_offsets.append(len(buf))
         _put_utf8(buf, k)
         ids = nn[k]
         _put_varint(buf, len(ids))
@@ -161,68 +152,21 @@ def pack_lexicon(src_path: str, dst_path: str) -> int:
             prev = wid
 
     snap_entries = sorted(snap.items(), key=lambda item: item[1])
-    snap_key_records: list[tuple[bytes, int, int]] = []
     _put_varint(buf, len(snap_entries))
     prev_wid = -1
     for k, wid in snap_entries:
         _put_varint(buf, wid - prev_wid - 1)
         prev_wid = wid
         if k == rows[wid][0]:
-            key_offset = word_offsets[wid][0]
             _put_varint(buf, 0)
         else:
-            key_offset = len(buf)
             _put_utf8(buf, k)
-        snap_key_records.append((k.encode("utf-8"), wid, key_offset))
-
-    payload_end = len(buf)
-
-    # Fixed-stride sorted offset tables for zero-copy mmap binary search (little-endian uint32).
-    word_offsets_pos = len(buf)
-    for offset, freq in word_offsets:
-        buf += offset.to_bytes(4, "little")
-        buf += freq.to_bytes(4, "little")
-
-    words_by_text = sorted(range(len(rows)), key=lambda wid: rows[wid][0].encode("utf-8"))
-    words_by_text_pos = len(buf)
-    for wid in words_by_text:
-        buf += wid.to_bytes(4, "little")
-
-    full_offsets_pos = len(buf)
-    for offset in full_offsets:
-        buf += offset.to_bytes(4, "little")
-
-    extra_nn_offsets_pos = len(buf)
-    for offset in extra_nn_offsets:
-        buf += offset.to_bytes(4, "little")
-
-    snap_key_records.sort(key=lambda item: item[0])
-    snap_by_key_pos = len(buf)
-    for _, wid, key_offset in snap_key_records:
-        buf += wid.to_bytes(4, "little")
-        buf += key_offset.to_bytes(4, "little")
-
-    # 44-byte IDX2 directory immediately preceding the 4-byte CRC32 footer.
-    for val in (
-        payload_end,
-        len(rows),
-        len(sorted_full),
-        len(extra_nn),
-        len(snap_entries),
-        word_offsets_pos,
-        words_by_text_pos,
-        full_offsets_pos,
-        extra_nn_offsets_pos,
-        snap_by_key_pos,
-    ):
-        buf += val.to_bytes(4, "little")
-    buf += b"IDX2"
 
     crc = zlib.crc32(buf) & 0xFFFFFFFF
     buf += crc.to_bytes(4, "little")
     Path(dst_path).write_bytes(bytes(buf))
     print(
-        f"Packed {dst_path} (TLX2): {len(rows)} words, {len(sorted_full)} full, "
+        f"Packed {dst_path}: {len(rows)} words, {len(sorted_full)} full, "
         f"{len(nn)} nn ({len(same_as_full)} shared), {len(snap_entries)} snap, {len(buf)} bytes"
     )
     return len(buf)
