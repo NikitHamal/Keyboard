@@ -118,11 +118,14 @@ fun VoicePanel(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            VoiceActionChip(
+            PanelActionChip(
                 label = stringResource(R.string.key_letters),
-                primary = false,
                 tokens = tokens,
                 onClick = { sink.onVoiceCancelRequested() },
+                primary = false,
+                height = tokens.toolbarHeight - 6.dp,
+                horizontalPadding = 14.dp,
+                textStyle = latinStyle(12.sp, FontWeight.SemiBold),
             )
         }
 
@@ -150,18 +153,24 @@ fun VoicePanel(
                             textAlign = TextAlign.Center,
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            VoiceActionChip(
+                            PanelActionChip(
                                 label = stringResource(R.string.voice_download_action),
-                                primary = true,
                                 tokens = tokens,
                                 onClick = { sink.onVoiceDownloadRequested() },
+                                primary = true,
+                                height = tokens.toolbarHeight - 6.dp,
+                                horizontalPadding = 14.dp,
+                                textStyle = latinStyle(12.sp, FontWeight.SemiBold),
                             )
                             if (voice.systemFallbackAvailable) {
-                                VoiceActionChip(
+                                PanelActionChip(
                                     label = stringResource(R.string.voice_system_fallback),
-                                    primary = false,
                                     tokens = tokens,
                                     onClick = { sink.onVoiceSystemFallbackRequested() },
+                                    primary = false,
+                                    height = tokens.toolbarHeight - 6.dp,
+                                    horizontalPadding = 14.dp,
+                                    textStyle = latinStyle(12.sp, FontWeight.SemiBold),
                                 )
                             }
                         }
@@ -217,18 +226,24 @@ fun VoicePanel(
                             textAlign = TextAlign.Center,
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            VoiceActionChip(
+                            PanelActionChip(
                                 label = stringResource(R.string.voice_permission_allow),
-                                primary = true,
                                 tokens = tokens,
                                 onClick = { sink.onVoicePermissionRequested() },
+                                primary = true,
+                                height = tokens.toolbarHeight - 6.dp,
+                                horizontalPadding = 14.dp,
+                                textStyle = latinStyle(12.sp, FontWeight.SemiBold),
                             )
                             if (voice.systemFallbackAvailable) {
-                                VoiceActionChip(
+                                PanelActionChip(
                                     label = stringResource(R.string.voice_system_fallback),
-                                    primary = false,
                                     tokens = tokens,
                                     onClick = { sink.onVoiceSystemFallbackRequested() },
+                                    primary = false,
+                                    height = tokens.toolbarHeight - 6.dp,
+                                    horizontalPadding = 14.dp,
+                                    textStyle = latinStyle(12.sp, FontWeight.SemiBold),
                                 )
                             }
                         }
@@ -248,18 +263,24 @@ fun VoicePanel(
                             textAlign = TextAlign.Center,
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            VoiceActionChip(
+                            PanelActionChip(
                                 label = stringResource(R.string.voice_retry),
-                                primary = true,
                                 tokens = tokens,
                                 onClick = { sink.onVoiceRestartRequested() },
+                                primary = true,
+                                height = tokens.toolbarHeight - 6.dp,
+                                horizontalPadding = 14.dp,
+                                textStyle = latinStyle(12.sp, FontWeight.SemiBold),
                             )
                             if (voice.systemFallbackAvailable) {
-                                VoiceActionChip(
+                                PanelActionChip(
                                     label = stringResource(R.string.voice_system_fallback),
-                                    primary = false,
                                     tokens = tokens,
                                     onClick = { sink.onVoiceSystemFallbackRequested() },
+                                    primary = false,
+                                    height = tokens.toolbarHeight - 6.dp,
+                                    horizontalPadding = 14.dp,
+                                    textStyle = latinStyle(12.sp, FontWeight.SemiBold),
                                 )
                             }
                         }
@@ -502,32 +523,6 @@ private fun VoiceCircleButton(
             contentDescription = null,
             tint = if (primary) tokens.suggestionChipSelectedText else tokens.functionKeyLabel,
             modifier = Modifier.size(20.dp),
-        )
-    }
-}
-
-@Composable
-private fun VoiceActionChip(
-    label: String,
-    primary: Boolean,
-    tokens: KeyboardTokens,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .height(tokens.toolbarHeight - 6.dp)
-            .clip(RoundedCornerShape(tokens.functionCornerRadius))
-            .background(if (primary) tokens.suggestionChipSelected else tokens.functionKeyBackground)
-            .clickable(onClick = onClick)
-            .semantics { role = Role.Button }
-            .padding(horizontal = 14.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            style = latinStyle(12.sp, FontWeight.SemiBold),
-            color = if (primary) tokens.suggestionChipSelectedText else tokens.functionKeyLabel,
-            maxLines = 1,
         )
     }
 }
