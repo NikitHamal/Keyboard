@@ -13,8 +13,50 @@ class NumeralControllerTest {
     private val devanagariDigits = listOf("१", "२", "३", "४", "५", "६", "७", "८", "९", "०")
     private val asciiDigits = listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0")
 
-    private fun editor(kind: EditorKind, sensitive: Boolean = false): EditorDescriptor =
-        EditorDescriptor.Text.copy(kind = kind, sensitive = sensitive)
+    private fun editor(
+        kind: EditorKind,
+        sensitive: Boolean = false,
+        noPersonalizedLearning: Boolean = false,
+    ): EditorDescriptor =
+        EditorDescriptor.Text.copy(
+            kind = kind,
+            sensitive = sensitive,
+            noPersonalizedLearning = noPersonalizedLearning,
+        )
+
+    @Test
+    fun incognitoTextEditorKeepsNepaliLayoutsAndDevanagariNumerals() {
+        val incognito = editor(EditorKind.TEXT, sensitive = false, noPersonalizedLearning = true)
+
+        assertTrue(KeyboardController.allowsDevanagariNumerals(incognito, KeyboardMode.ROMAN))
+        assertTrue(KeyboardController.allowsDevanagariNumerals(incognito, KeyboardMode.NATIVE))
+
+        val roman = KeyboardController.resolveLayout(
+            editor = incognito,
+            mode = KeyboardMode.ROMAN,
+            showingSymbols = false,
+            symbolsAlt = false,
+            devanagariAlt = false,
+            shifted = false,
+            numberRow = true,
+            devanagariNumerals = true,
+        )
+        assertEquals(LayoutId.ROMAN, roman.id)
+        assertEquals(devanagariDigits, roman.rows.first().keys.map { it.output })
+
+        val nativeLayout = KeyboardController.resolveLayout(
+            editor = incognito,
+            mode = KeyboardMode.NATIVE,
+            showingSymbols = false,
+            symbolsAlt = false,
+            devanagariAlt = false,
+            shifted = false,
+            numberRow = true,
+            devanagariNumerals = true,
+        )
+        assertEquals(LayoutId.DEVANAGARI, nativeLayout.id)
+        assertEquals(devanagariDigits, nativeLayout.rows.first().keys.map { it.output })
+    }
 
     @Test
     fun allowsDevanagariNumeralsOnlyForNepaliModesOnPlainTextFields() {

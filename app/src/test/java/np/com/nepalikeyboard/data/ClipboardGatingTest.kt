@@ -69,5 +69,21 @@ class ClipboardGatingTest {
                 editorSensitive = true,
             ),
         )
+        assertFalse(
+            KeyboardController.shouldObserveClipboard(
+                inputViewVisible = true,
+                clipboardEnabled = true,
+                editorSensitive = false,
+                noPersonalizedLearning = true,
+            ),
+        )
+        assertFalse(
+            KeyboardController.shouldObserveClipboard(
+                inputViewVisible = true,
+                clipboardEnabled = true,
+                editorSensitive = true,
+                noPersonalizedLearning = true,
+            ),
+        )
     }
 }
