@@ -104,7 +104,6 @@ android {
         disable += setOf(
             "MissingTranslation",
             "ExtraTranslation",
-            "UnusedResources",
             "VectorPath",
             "IconMissingDensityFolder",
         )
