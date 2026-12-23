@@ -651,6 +651,169 @@ class VoiceTypingManagerTest {
         }
     }
 
+    @Test
+    fun retry_waitsForPreviousSessionCloseBeforeOpeningNewSession() = runBlocking {
+        val mainExecutor = Executors.newSingleThreadExecutor()
+        val mainDispatcher = mainExecutor.asCoroutineDispatcher()
+        val inferExecutor = Executors.newSingleThreadExecutor()
+        val inferDispatcher = inferExecutor.asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
+
+        val firstFeedStarted = CountDownLatch(1)
+        val allowFirstFeedToReturn = CountDownLatch(1)
+        val secondSessionOpened = CountDownLatch(1)
+        val secondListening = CountDownLatch(1)
+        val openCount = AtomicInteger(0)
+        val firstClosedBeforeSecondOpened = AtomicBoolean(false)
+        val firstClosed = AtomicBoolean(false)
+
+        val fakeEngine = object : VoiceStreamingEngine {
+            override fun openStreamingSession(enableWhisperAgc: Boolean): VoiceStreamingSession {
+                val id = openCount.incrementAndGet()
+                if (id == 2) {
+                    firstClosedBeforeSecondOpened.set(firstClosed.get())
+                    secondSessionOpened.countDown()
+                }
+                return object : VoiceStreamingSession {
+                    override fun feedPcm(pcm: FloatArray, length: Int, offset: Int): StreamChunkResult {
+                        if (id == 1) {
+                            firstFeedStarted.countDown()
+                            allowFirstFeedToReturn.await(5, TimeUnit.SECONDS)
+                        }
+                        return StreamChunkResult("नमस्ते", true, 1.0, 80L)
+                    }
+
+                    override fun finalizeUtterance(): StreamChunkResult =
+                        StreamChunkResult("नमस्ते", false, 1.0, 80L)
+
+                    override fun finish(): StreamChunkResult =
+                        StreamChunkResult("नमस्ते", false, 1.0, 80L)
+
+                    override fun close() {
+                        if (id == 1) {
+                            firstClosed.set(true)
+                        }
+                    }
+                }
+            }
+        }
+
+        val capture1 = FakeCapture()
+        val capture2 = FakeCapture()
+        val captures = ArrayDeque(listOf(capture1, capture2))
+        val listeningCount = AtomicInteger(0)
+        val firstListening = CountDownLatch(1)
+
+        val manager = VoiceTypingManager(
+            scope = scope,
+            loadEngine = { null },
+            onStateChanged = { s ->
+                if (s.status == VoiceStatus.LISTENING) {
+                    if (listeningCount.incrementAndGet() == 1) {
+                        firstListening.countDown()
+                    } else {
+                        secondListening.countDown()
+                    }
+                }
+            },
+            onFinalTranscript = {},
+            recorderFactory = { captures.removeFirst() },
+            inferenceDispatcher = inferDispatcher,
+            loadStreamingEngine = { fakeEngine },
+        )
+
+        try {
+            withContext(mainDispatcher) { manager.start(systemFallbackAvailable = true) }
+            assertTrue(firstListening.await(5, TimeUnit.SECONDS))
+            capture1.push(FloatArray(1280) { 0.2f })
+            assertTrue(firstFeedStarted.await(5, TimeUnit.SECONDS))
+
+            // Trigger Retry while session #1 is still inside feedPcm / cleanup.
+            withContext(mainDispatcher) { manager.start(systemFallbackAvailable = true) }
+            allowFirstFeedToReturn.countDown()
+
+            assertTrue("Timed out waiting for second LISTENING", secondListening.await(5, TimeUnit.SECONDS))
+            assertTrue("Timed out waiting for second session open", secondSessionOpened.await(5, TimeUnit.SECONDS))
+            assertTrue("Second session must not open until first session closed", firstClosedBeforeSecondOpened.get())
+        } finally {
+            withContext(mainDispatcher) { manager.destroy() }
+            scope.cancel()
+            inferExecutor.shutdown()
+            inferExecutor.awaitTermination(5, TimeUnit.SECONDS)
+            mainExecutor.shutdown()
+            mainExecutor.awaitTermination(5, TimeUnit.SECONDS)
+        }
+    }
+
+    @Test
+    fun finishFailure_preservesLivePartialTranscriptInsteadOfError() = runBlocking {
+        val mainExecutor = Executors.newSingleThreadExecutor()
+        val mainDispatcher = mainExecutor.asCoroutineDispatcher()
+        val inferExecutor = Executors.newSingleThreadExecutor()
+        val inferDispatcher = inferExecutor.asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
+
+        val capture = FakeCapture()
+        val listeningLatch = CountDownLatch(1)
+        val partialLatch = CountDownLatch(1)
+        val finalLatch = CountDownLatch(1)
+        val finals = CopyOnWriteArrayList<String>()
+
+        val fakeEngine = object : VoiceStreamingEngine {
+            override fun openStreamingSession(enableWhisperAgc: Boolean): VoiceStreamingSession =
+                object : VoiceStreamingSession {
+                    override fun feedPcm(pcm: FloatArray, length: Int, offset: Int): StreamChunkResult =
+                        StreamChunkResult("मेरो नाम निकित हमाल हो", true, 1.0, 320L)
+
+                    override fun finalizeUtterance(): StreamChunkResult =
+                        error("simulated tail failure")
+
+                    override fun finish(): StreamChunkResult =
+                        error("simulated finish failure")
+
+                    override fun close() {}
+                }
+        }
+
+        val manager = VoiceTypingManager(
+            scope = scope,
+            loadEngine = { null },
+            onStateChanged = { s ->
+                if (s.status == VoiceStatus.LISTENING) {
+                    listeningLatch.countDown()
+                    if (s.partialText.isNotEmpty()) partialLatch.countDown()
+                }
+            },
+            onFinalTranscript = { text ->
+                finals.add(text)
+                finalLatch.countDown()
+            },
+            recorderFactory = { capture },
+            inferenceDispatcher = inferDispatcher,
+            loadStreamingEngine = { fakeEngine },
+        )
+
+        try {
+            withContext(mainDispatcher) { manager.start(systemFallbackAvailable = true) }
+            assertTrue(listeningLatch.await(5, TimeUnit.SECONDS))
+
+            capture.push(FloatArray(1600) { 0.25f }, level = 0.6f)
+            assertTrue(partialLatch.await(5, TimeUnit.SECONDS))
+
+            withContext(mainDispatcher) { manager.stopAndCommit() }
+            assertTrue("Expected fallback final transcript", finalLatch.await(5, TimeUnit.SECONDS))
+            assertEquals(listOf("मेरो नाम निकित हमाल हो"), finals)
+            assertEquals(VoiceStatus.IDLE, manager.state.status)
+        } finally {
+            withContext(mainDispatcher) { manager.destroy() }
+            scope.cancel()
+            inferExecutor.shutdown()
+            inferExecutor.awaitTermination(5, TimeUnit.SECONDS)
+            mainExecutor.shutdown()
+            mainExecutor.awaitTermination(5, TimeUnit.SECONDS)
+        }
+    }
+
     private fun resolveAsrAssetDir(): File {
         val candidates = listOf(
             File("src/main/assets/asr"),

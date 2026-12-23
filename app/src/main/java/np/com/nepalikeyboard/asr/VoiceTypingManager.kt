@@ -89,6 +89,7 @@ internal class VoiceTypingManager(
     val state: VoiceTypingState get() = currentState
 
     fun start(systemFallbackAvailable: Boolean) {
+        val previousJob = sessionJob
         stopInternal(commitFinal = false, nextStatus = VoiceStatus.LOADING_MODEL, systemFallbackAvailable = systemFallbackAvailable)
         val runGen = generation.incrementAndGet()
         val channel = Channel<LoopEvent>(capacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
@@ -108,6 +109,13 @@ internal class VoiceTypingManager(
         )
 
         sessionJob = scope.launch {
+            // Wait for any previous session's finally block to release its native ONNX tensors
+            // before loading/opening a fresh session on Retry.
+            if (previousJob != null) {
+                runCatching { previousJob.join() }
+            }
+            if (!isActive || runGen != generation.get()) return@launch
+
             val engine = try {
                 withContext(inferDispatcher) { resolveStreamingEngine() }
             } catch (error: Throwable) {
@@ -391,7 +399,13 @@ internal class VoiceTypingManager(
                         if (vadSnap.shouldAutoStop && lastPartial.isNotBlank()) {
                             // Continuous multi-sentence commit: finalize this utterance with
                             // CTC beam search + AED rescoring + spoken punctuation and keep listening.
-                            val finalized = streamSession.finalizeUtterance()
+                            val finalized = runCatching {
+                                streamSession.finalizeUtterance()
+                            }.getOrElse { error ->
+                                if (error is CancellationException) throw error
+                                KeyboardLog.w("Shrota Swara auto-stop finalize failed; keeping partial: ${error.message}")
+                                StreamChunkResult(SpokenPunctuationMapper.apply(lastPartial), false, 0.0, 0L)
+                            }
                             if (runGen != generation.get()) break
                             val committed = finalized.text.trimEnd(' ', '\t').trimStart(' ', '\t')
                             vad.reset()
@@ -449,7 +463,17 @@ internal class VoiceTypingManager(
                     isSpeaking = false,
                 )
             }
-            val finalResult = streamSession.finish()
+            val finalResult = runCatching {
+                streamSession.finish()
+            }.getOrElse { error ->
+                if (error is CancellationException) throw error
+                if (lastPartial.isNotBlank()) {
+                    KeyboardLog.w("Shrota Swara finish failed; keeping partial: ${error.message}")
+                    StreamChunkResult(SpokenPunctuationMapper.apply(lastPartial), false, 0.0, 0L)
+                } else {
+                    throw error
+                }
+            }
             if (runGen != generation.get()) return
 
             val finalText = finalResult.text.trimEnd(' ', '\t').trimStart(' ', '\t')

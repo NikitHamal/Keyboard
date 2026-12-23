@@ -310,6 +310,107 @@ class CompositionControllerTest {
         assertEquals(" three", ic.text)
     }
 
+    @Test
+    fun deleteClusterAndReturn_fallsBackToKeycodeDelWhenGetTextBeforeCursorReturnsNull() {
+        val ic = FakeInputConnection(
+            initialText = "नमस्ते ",
+            caret = "नमस्ते ".length,
+            hideTextBeforeCursor = true,
+            acceptSendKeyEvent = true,
+        )
+        val controller = CompositionController(FakeImeHost(ic))
+
+        val deleted = controller.deleteClusterAndReturn(ic)
+
+        assertEquals("", deleted)
+        assertEquals(2, ic.sentKeyEventCount)
+        assertEquals("नमस्ते", ic.text)
+    }
+
+    @Test
+    fun deleteClusterAndReturn_fallsBackToKeycodeDelWhenDeleteSurroundingTextReturnsFalse() {
+        val ic = FakeInputConnection(
+            initialText = "hello ",
+            caret = "hello ".length,
+            rejectDeleteSurroundingText = true,
+            acceptSendKeyEvent = true,
+        )
+        val controller = CompositionController(FakeImeHost(ic))
+
+        val deleted = controller.deleteClusterAndReturn(ic)
+
+        assertEquals("", deleted)
+        assertEquals(2, ic.sentKeyEventCount)
+        assertEquals("hello", ic.text)
+    }
+
+    @Test
+    fun deleteClusterAndReturn_afterSpaceFollowingMatraDeletesOnlySpace() {
+        val ic = FakeInputConnection(initialText = "नमस्ते ", caret = "नमस्ते ".length)
+        val controller = CompositionController(FakeImeHost(ic))
+
+        assertEquals(" ", controller.deleteClusterAndReturn(ic))
+        assertEquals("नमस्ते", ic.text)
+        assertEquals("ते", controller.deleteClusterAndReturn(ic))
+        assertEquals("नमस्", ic.text)
+    }
+
+    @Test
+    fun deleteSelectedText_doesNotSwallowBackspaceWhenSelectionAlreadyCollapsed() {
+        val ic = FakeInputConnection(
+            initialText = "नमस्ते ",
+            caret = "नमस्ते ".length,
+            hideSelectedText = true,
+        )
+        val controller = CompositionController(FakeImeHost(ic))
+        // Stale selection flag left behind by an editor that skipped a collapse callback.
+        controller.noteSelectionUpdate(selectionStart = 0, selectionEnd = 4)
+
+        // Editor's ExtractedText reports a collapsed caret, so deleteSelectedText must return null
+        // and let normal backspace proceed.
+        assertEquals(null, controller.deleteSelectedText(ic))
+        assertFalse(controller.hasSelection(ic))
+        assertEquals(" ", controller.deleteClusterAndReturn(ic))
+        assertEquals("नमस्ते", ic.text)
+    }
+
+    @Test
+    fun reopenComposition_returnsFalseWithoutDuplicatingWhenDeleteSurroundingTextFails() {
+        val ic = FakeInputConnection(
+            initialText = "नमस्ते",
+            caret = "नमस्ते".length,
+            rejectDeleteSurroundingText = true,
+        )
+        val controller = CompositionController(FakeImeHost(ic))
+
+        assertFalse(controller.reopenComposition(ic, "नमस्ते", "namaste"))
+        assertFalse(controller.hasComposition)
+        assertFalse(controller.hasRomanInput)
+        assertEquals("नमस्ते", ic.text)
+    }
+
+    @Test
+    fun reconcileSelection_ignoresStaleComposingGoneWithinReopenGraceWindow() {
+        val ic = FakeInputConnection(initialText = "नमस्ते", caret = "नमस्ते".length)
+        var now = 1_000L
+        val controller = CompositionController(FakeImeHost(ic), uptimeMillis = { now })
+
+        assertTrue(controller.reopenComposition(ic, "नमस्ते", "namaste"))
+        assertTrue(controller.hasComposition)
+
+        // Stale async (-1, -1) callback arriving 50ms after reopenComposition should be ignored.
+        now += 50L
+        assertFalse(controller.reconcileSelection(composingStart = -1, composingEnd = -1, selectionStart = 6, selectionEnd = 6))
+        assertTrue(controller.hasComposition)
+        assertEquals("namaste", controller.romanText())
+
+        // After the grace window elapses, a genuine composing-gone callback drops the buffer.
+        now += CompositionController.REOPEN_GRACE_MS + 10L
+        assertTrue(controller.reconcileSelection(composingStart = -1, composingEnd = -1, selectionStart = 6, selectionEnd = 6))
+        assertFalse(controller.hasComposition)
+        assertFalse(controller.hasRomanInput)
+    }
+
     private class FakeImeHost(
         override val inputConnection: InputConnection?,
         override val editorDescriptor: EditorDescriptor = EditorDescriptor.Text,
@@ -328,6 +429,9 @@ class CompositionControllerTest {
         selectionEnd: Int = caret,
         private val baseStartOffset: Int = 0,
         private val hideSelectedText: Boolean = false,
+        private val hideTextBeforeCursor: Boolean = false,
+        private val rejectDeleteSurroundingText: Boolean = false,
+        private val acceptSendKeyEvent: Boolean = false,
     ) : InputConnection {
 
         private val buffer = StringBuilder(initialText)
@@ -337,6 +441,7 @@ class CompositionControllerTest {
             private set
 
         val selectionCalls = mutableListOf<Pair<Int, Int>>()
+        var sentKeyEventCount = 0
         var batchBeginCount = 0
         var batchEndCount = 0
 
@@ -349,7 +454,8 @@ class CompositionControllerTest {
             selectionEnd = newText.length
         }
 
-        override fun getTextBeforeCursor(n: Int, flags: Int): CharSequence {
+        override fun getTextBeforeCursor(n: Int, flags: Int): CharSequence? {
+            if (hideTextBeforeCursor) return null
             val end = minOf(selectionStart, selectionEnd).coerceIn(0, buffer.length)
             val start = (end - n).coerceAtLeast(0)
             return buffer.substring(start, end)
@@ -378,6 +484,7 @@ class CompositionControllerTest {
         }
 
         override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+            if (rejectDeleteSurroundingText) return false
             // Per Android InputConnection contract, deleteSurroundingText deletes
             // beforeLength chars before selectionStart and afterLength chars after
             // selectionEnd, EXCLUDING the selected text itself.
@@ -436,7 +543,21 @@ class CompositionControllerTest {
         override fun commitCorrection(correctionInfo: CorrectionInfo?): Boolean = false
         override fun performEditorAction(editorAction: Int): Boolean = false
         override fun performContextMenuAction(id: Int): Boolean = false
-        override fun sendKeyEvent(event: KeyEvent?): Boolean = false
+        override fun sendKeyEvent(event: KeyEvent?): Boolean {
+            if (!acceptSendKeyEvent || event == null) return false
+            sentKeyEventCount++
+            // Android's JVM unit-test stub returns 0 for KeyEvent.action/keyCode; treat the first
+            // event of each DOWN/UP pair as the deleting ACTION_DOWN.
+            if (sentKeyEventCount % 2 == 1) {
+                val a = minOf(selectionStart, selectionEnd).coerceIn(0, buffer.length)
+                if (a > 0) {
+                    buffer.deleteCharAt(a - 1)
+                    selectionStart = a - 1
+                    selectionEnd = a - 1
+                }
+            }
+            return true
+        }
         override fun clearMetaKeyStates(states: Int): Boolean = false
         override fun reportFullscreenMode(enabled: Boolean): Boolean = false
         override fun performPrivateCommand(action: String?, data: Bundle?): Boolean = false

@@ -4,9 +4,11 @@ import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.content.Context
+import android.os.Build
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import np.com.nepalikeyboard.util.KeyboardLog
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -614,13 +616,23 @@ class ShrotaAsrEngine private constructor(
                 val tailBuf = FloatArray(paddedLen)
                 pcmPending.copyInto(tailBuf, destinationOffset = 0, startIndex = 0, endIndex = pcmPendingLen)
                 pcmPendingLen = 0
-                val (e, ms) = runChunk(tailBuf, paddedLen)
-                emitted = e
-                computeMs = ms
+                runCatching {
+                    runChunk(tailBuf, paddedLen)
+                }.onSuccess { (e, ms) ->
+                    emitted = e
+                    computeMs = ms
+                }.onFailure { error ->
+                    KeyboardLog.w("Shrota Swara tail-chunk flush failed; keeping live transcript: ${error.message}")
+                }
             }
 
             val tRescore0 = System.nanoTime()
-            val finalText = decodeAndRescoreUtterance()
+            val finalText = runCatching {
+                decodeAndRescoreUtterance()
+            }.getOrElse { error ->
+                KeyboardLog.w("Shrota Swara final rescore failed; falling back to greedy transcript: ${error.message}")
+                SpokenPunctuationMapper.apply(decoder.currentText())
+            }
             computeMs += (System.nanoTime() - tRescore0) / 1_000_000.0
 
             return StreamChunkResult(
@@ -965,6 +977,12 @@ class ShrotaAsrEngine private constructor(
             return targetFile
         }
 
+        internal fun is32BitDevice(): Boolean = runCatching {
+            val abis64 = Build.SUPPORTED_64_BIT_ABIS
+            val abis32 = Build.SUPPORTED_32_BIT_ABIS
+            (abis64 == null || abis64.isEmpty()) && (abis32 != null && abis32.isNotEmpty())
+        }.getOrDefault(false)
+
         private fun createEngine(
             modelFile: File,
             aedModelFile: File?,
@@ -975,14 +993,15 @@ class ShrotaAsrEngine private constructor(
             boundaryRules: CompiledBoundaryRules,
         ): ShrotaAsrEngine {
             val env = OrtEnvironment.getEnvironment()
+            val is32Bit = is32BitDevice()
             val cores = Runtime.getRuntime().availableProcessors()
-            val intraThreads = min(4, max(2, cores / 2))
+            val intraThreads = if (is32Bit) min(2, max(1, cores / 2)) else min(4, max(2, cores / 2))
 
-            // Prefer XNNPACK on ARM/Android if available, falling back cleanly to optimized CPU.
-            val session = createOrtSession(env, modelFile, intraThreads)
+            // Prefer XNNPACK on 64-bit ARM/Android if available; use safe CPU EP on 32-bit devices.
+            val session = createOrtSession(env, modelFile, intraThreads, is32Bit)
             val aedRescorer: AedHypothesisScorer? = if (aedModelFile != null && aedModelFile.isFile && aedModelFile.length() > 0L) {
                 runCatching {
-                    val aedSession = createOrtSession(env, aedModelFile, intraThreads)
+                    val aedSession = createOrtSession(env, aedModelFile, intraThreads, is32Bit)
                     OnnxAedRescorer(
                         env = env,
                         session = aedSession,
@@ -1000,29 +1019,43 @@ class ShrotaAsrEngine private constructor(
             env: OrtEnvironment,
             modelFile: File,
             intraThreads: Int,
-        ): OrtSession = runCatching {
-            OrtSession.SessionOptions().use { opts ->
-                configureSessionOptions(opts, intraThreads, tryXnnpack = true)
-                env.createSession(modelFile.absolutePath, opts)
+            is32Bit: Boolean,
+        ): OrtSession = if (!is32Bit) {
+            runCatching {
+                OrtSession.SessionOptions().use { opts ->
+                    configureSessionOptions(opts, intraThreads, tryXnnpack = true, is32Bit = false)
+                    env.createSession(modelFile.absolutePath, opts)
+                }
+            }.getOrElse {
+                OrtSession.SessionOptions().use { opts ->
+                    configureSessionOptions(opts, intraThreads, tryXnnpack = false, is32Bit = false)
+                    env.createSession(modelFile.absolutePath, opts)
+                }
             }
-        }.getOrElse {
+        } else {
             OrtSession.SessionOptions().use { opts ->
-                configureSessionOptions(opts, intraThreads, tryXnnpack = false)
+                configureSessionOptions(opts, intraThreads, tryXnnpack = false, is32Bit = true)
                 env.createSession(modelFile.absolutePath, opts)
             }
         }
 
-        private fun configureSessionOptions(
+        internal fun configureSessionOptions(
             opts: OrtSession.SessionOptions,
             intraThreads: Int,
             tryXnnpack: Boolean,
+            is32Bit: Boolean = false,
         ) {
             opts.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
             opts.setIntraOpNumThreads(intraThreads)
             opts.setInterOpNumThreads(1)
-            opts.setMemoryPatternOptimization(true)
-            opts.setCPUArenaAllocator(true)
-            if (tryXnnpack) {
+            // Input tensor shapes vary on the final tail chunk (4..28 frames vs 32 frames) and
+            // across AED rescoring calls; ORT memory pattern optimization assumes fixed shapes
+            // and can throw OrtException or corrupt native memory on dynamic shapes.
+            opts.setMemoryPatternOptimization(false)
+            // On 32-bit / Android Go devices, disable the CPU arena allocator so freed buffers are
+            // returned to the OS promptly instead of triggering LOW_MEMORY kills or SIGBUS.
+            opts.setCPUArenaAllocator(!is32Bit)
+            if (tryXnnpack && !is32Bit) {
                 runCatching {
                     opts.addXnnpack(mapOf("intra_op_num_threads" to intraThreads.toString()))
                 }

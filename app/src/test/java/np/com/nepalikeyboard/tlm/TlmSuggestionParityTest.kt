@@ -1,0 +1,146 @@
+package np.com.nepalikeyboard.tlm
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+
+class TlmSuggestionParityTest {
+
+    private fun assetFile(name: String): File {
+        val candidates = listOf(
+            File("src/main/assets/tlm/$name"),
+            File("app/src/main/assets/tlm/$name"),
+        )
+        return candidates.first { it.exists() }
+    }
+
+    private fun loadRealEngine(usePrefixes: Boolean = true): HybridEngine {
+        val cfg = Json.parseToJsonElement(assetFile("config.json").readText(Charsets.UTF_8)).jsonObject
+        val vocab = Json.parseToJsonElement(assetFile("vocab.json").readText(Charsets.UTF_8)).jsonObject
+        val m = cfg["cfg"]!!.jsonObject
+        val srcVocab = vocab["src"]!!.jsonArray.map { it.jsonPrimitive.content }
+        val tgtVocab = vocab["tgt"]!!.jsonArray.map { it.jsonPrimitive.content }
+        val maxSrc = cfg["max_src"]!!.jsonPrimitive.int
+        val d = m["d"]!!.jsonPrimitive.int
+        val h = m["h"]!!.jsonPrimitive.int
+        val enc = m["enc"]!!.jsonPrimitive.int
+        val dec = m["dec"]!!.jsonPrimitive.int
+        val lower = srcVocab.size < 50
+        val neural = KtNeural(
+            assetFile("s2s.tlmw").readBytes(),
+            srcVocab,
+            tgtVocab,
+            maxSrc,
+            d,
+            h,
+            enc,
+            dec,
+            lower = lower,
+        )
+        val lex = TlmLexicon(assetFile("lex_ne.tsv").readText(Charsets.UTF_8))
+        val direct = HashMap<String, List<String>>()
+        val definitive = HashSet<String>()
+        for (line in assetFile("direct_ne.tsv").readText(Charsets.UTF_8).lineSequence()) {
+            val p = line.split('\t')
+            if (p.size >= 2) {
+                val v = p.drop(1).toMutableList()
+                if (v[0].startsWith("!")) {
+                    v[0] = v[0].substring(1)
+                    definitive.add(p[0])
+                }
+                direct[p[0]] = v
+            }
+        }
+        val keep = cfg["keep"]!!.jsonArray.map { it.jsonPrimitive.content }.toSet()
+        val keepTiers = cfg["keep_tiers"]?.jsonObject?.mapValues { (_, v) ->
+            v.jsonArray.map { it.jsonPrimitive.content }.toSet()
+        }.orEmpty()
+        val suffixes = cfg["suffixes"]?.jsonObject?.map { (k, v) -> k to v.jsonPrimitive.content }.orEmpty()
+        val join = cfg["join"]?.jsonArray?.map { it.jsonPrimitive.content }?.toSet().orEmpty()
+        val engine = HybridEngine(
+            neural = neural,
+            lex = lex,
+            direct = direct,
+            keep = keep,
+            suffixes = suffixes,
+            join = join,
+            p = Params(),
+            ctx = null,
+            keepTiers = keepTiers,
+        )
+        engine.definitive = definitive
+        if (usePrefixes) {
+            val prefFile = assetFile("prefixes.bin")
+            if (prefFile.exists()) {
+                val fp = TlmPrefixTable.Fingerprint()
+                fp.add(assetFile("config.json").readBytes())
+                fp.add(assetFile("vocab.json").readBytes())
+                fp.add(assetFile("s2s.tlmw").readBytes())
+                fp.add(assetFile("lex_ne.tsv").readBytes())
+                fp.add(assetFile("direct_ne.tsv").readBytes())
+                engine.prefixes = runCatching { TlmPrefixTable(prefFile.readBytes(), fp.value) }.getOrNull()
+            }
+        }
+        return engine
+    }
+
+    @Test
+    fun don_surfacesTopFiveSuggestionsIncludingBothDonAndDoonVariants() {
+        val engine = loadRealEngine(usePrefixes = true)
+
+        val suggestion = engine.suggest("", "don", 7, byakaran = true, deep = false)
+        assertTrue(
+            "Expected at least 5 suggestions for 'don', got ${suggestion.words}",
+            suggestion.words.size >= 5,
+        )
+        assertTrue(
+            "Expected 'डोन' in suggestions for 'don', got ${suggestion.words}",
+            "डोन" in suggestion.words,
+        )
+        assertTrue(
+            "Expected 'दोन' in suggestions for 'don', got ${suggestion.words}",
+            "दोन" in suggestion.words,
+        )
+    }
+
+    @Test
+    fun smallLexiconPool_triggersBeamSearchInSingleWordModeAndPreservesUnsnappedVariant() {
+        var beamCalled = false
+        val neural = object : Neural {
+            override fun encode(word: String, lang: String): Any = word
+            override fun score(enc: Any, cands: List<String>): FloatArray = FloatArray(cands.size) { -0.2f }
+            override fun beam(enc: Any, k: Int): List<Pair<String, Float>> {
+                beamCalled = true
+                return listOf(
+                    "डोन" to -0.3f,
+                    "दोन" to -0.4f,
+                    "डन" to -0.6f,
+                    "दन" to -0.8f,
+                    "डोने" to -1.1f,
+                )
+            }
+        }
+        // Small lexicon with only 1 phonetic hit for "don" so pool.size < 3 triggers beam search.
+        val lex = TlmLexicon("दोन\t5\n")
+        val engine = HybridEngine(
+            neural = neural,
+            lex = lex,
+            direct = emptyMap(),
+            keep = emptySet(),
+            suffixes = emptyList(),
+            join = emptySet(),
+            p = Params(),
+            ctx = null,
+        )
+
+        val words = engine.candidates("don", n = 5)
+        assertTrue("Expected beam search to run when single-word pool has < 3 candidates", beamCalled)
+        assertTrue("Expected both 'डोन' and 'दोन' to survive canon snapping, got $words", "डोन" in words && "दोन" in words)
+        assertTrue("Expected at least 5 candidates, got $words", words.size >= 5)
+    }
+}
