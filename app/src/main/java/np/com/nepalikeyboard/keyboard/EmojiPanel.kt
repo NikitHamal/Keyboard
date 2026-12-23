@@ -1,31 +1,54 @@
 package np.com.nepalikeyboard.keyboard
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Backspace
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import np.com.nepalikeyboard.R
@@ -46,6 +69,11 @@ import np.com.nepalikeyboard.util.EmojiEntry
  * glyphs come from the system font), so filtering is a linear scan over a few
  * hundred entries and never touches disk. Recents come from DataStore and are
  * owned by the controller; this panel only reads them.
+ *
+ * Search activates inline keyboard routing (keeping `KeyboardSurface` visible
+ * below a compact result strip) rather than embedding a focusable `BasicTextField`
+ * inside `InputMethodService`. Skin-tone selection renders as an in-window
+ * overlay inside this panel rather than a Compose `Popup`.
  */
 @Composable
 fun EmojiPanel(
@@ -65,98 +93,253 @@ fun EmojiPanel(
 
         else -> remember(state.emojiCategory) { EmojiCatalog.entriesFor(state.emojiCategory) }
     }
+    var skinToneTarget by remember(state.panel, state.emojiCategory, state.emojiQuery) {
+        mutableStateOf<String?>(null)
+    }
 
-    Column(modifier = modifier.fillMaxSize().background(tokens.panelBackground)) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(tokens.toolbarHeight)
-                .padding(horizontal = tokens.sidePadding),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            PanelBackButton(
-                label = stringResource(R.string.key_letters),
-                tokens = tokens,
-                onClick = { sink.onPanelRequested(ImePanel.EMOJI) },
-            )
-            EmojiSearchField(
-                query = query,
-                tokens = tokens,
-                onQueryChanged = { sink.onEmojiQueryChanged(it) },
-                modifier = Modifier.weight(1f),
-            )
-            if (state.emojiCategory == EmojiCategory.RECENT && !searching && entries.isNotEmpty()) {
-                PanelBackButton(
-                    label = stringResource(R.string.emoji_recent_clear),
-                    tokens = tokens,
-                    onClick = { sink.onClearEmojiRecents() },
-                )
-            }
-        }
-
-        if (!searching) {
+    Box(modifier = modifier.fillMaxSize().background(tokens.panelBackground)) {
+        Column(modifier = Modifier.fillMaxSize()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(38.dp)
-                    .horizontalScroll(rememberScrollState())
+                    .height(tokens.toolbarHeight)
                     .padding(horizontal = tokens.sidePadding),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                for (category in EmojiCategory.entries) {
-                    CategoryChip(
-                        label = stringResource(categoryLabelRes(category)),
-                        selected = category == state.emojiCategory,
+                PanelBackButton(
+                    label = stringResource(R.string.key_letters),
+                    tokens = tokens,
+                    onClick = { sink.onPanelRequested(ImePanel.EMOJI) },
+                )
+                EmojiSearchField(
+                    query = query,
+                    tokens = tokens,
+                    onActivateSearch = { sink.onEmojiSearchActiveChanged(true) },
+                    onClear = { sink.onEmojiQueryChanged("") },
+                    modifier = Modifier.weight(1f),
+                )
+                if (state.emojiCategory == EmojiCategory.RECENT && !searching && entries.isNotEmpty()) {
+                    PanelBackButton(
+                        label = stringResource(R.string.emoji_recent_clear),
                         tokens = tokens,
-                        onClick = { sink.onEmojiCategoryChanged(category) },
+                        onClick = { sink.onClearEmojiRecents() },
                     )
+                }
+                EmojiBackspaceButton(
+                    tokens = tokens,
+                    onClick = { sink.onEmojiBackspaceRequested() },
+                )
+            }
+
+            if (!searching) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(38.dp)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = tokens.sidePadding),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    for (category in EmojiCategory.entries) {
+                        CategoryChip(
+                            label = stringResource(categoryLabelRes(category)),
+                            selected = category == state.emojiCategory,
+                            tokens = tokens,
+                            onClick = { sink.onEmojiCategoryChanged(category) },
+                        )
+                    }
+                }
+            }
+
+            if (entries.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = stringResource(if (searching) R.string.emoji_empty else R.string.recent_empty),
+                        style = latinStyle(14.sp),
+                        color = tokens.iconTint,
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
+                }
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 44.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentPadding = PaddingValues(2.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    items(count = entries.size, key = { index -> entries[index].emoji + index }) { index ->
+                        val entry = entries[index]
+                        val variants = remember(entry.emoji) { EmojiCatalog.skinToneVariants(entry.emoji) }
+                        EmojiCell(
+                            entry = entry,
+                            tokens = tokens,
+                            hasSkinTones = variants.isNotEmpty(),
+                            onClick = { sink.onEmojiSelected(entry.emoji) },
+                            onLongClick = if (variants.isNotEmpty()) {
+                                { skinToneTarget = entry.emoji }
+                            } else {
+                                null
+                            },
+                        )
+                    }
                 }
             }
         }
 
-        if (entries.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = stringResource(if (searching) R.string.emoji_empty else R.string.recent_empty),
-                    style = latinStyle(14.sp),
-                    color = tokens.iconTint,
-                    modifier = Modifier.padding(horizontal = 16.dp),
+        val activeTarget = skinToneTarget
+        if (activeTarget != null) {
+            val variants = remember(activeTarget) { EmojiCatalog.skinToneVariants(activeTarget) }
+            if (variants.isNotEmpty()) {
+                SkinTonePickerOverlay(
+                    variants = variants,
+                    tokens = tokens,
+                    onSelect = { chosen ->
+                        skinToneTarget = null
+                        sink.onEmojiSelected(chosen)
+                    },
+                    onDismiss = { skinToneTarget = null },
+                    modifier = Modifier.fillMaxSize(),
                 )
             }
-        } else {
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 44.dp),
+        }
+    }
+}
+
+/**
+ * Compact inline emoji search bar and horizontal result strip shown above
+ * `KeyboardSurface` while `state.emojiSearchActive` is true.
+ */
+@Composable
+internal fun EmojiSearchStrip(
+    state: ImeUiState,
+    sink: KeyboardActionSink,
+    onOpenSkinTones: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = LocalKeyboardTokens.current
+    val query = state.emojiQuery
+    val searching = query.isNotBlank()
+    val results: List<EmojiEntry> = when {
+        searching -> remember(query) { EmojiCatalog.search(query) }
+        state.emojiRecents.isNotEmpty() -> remember(state.emojiRecents) {
+            state.emojiRecents.map { emoji -> EmojiEntry(emoji = emoji, keywords = emoji) }
+        }
+
+        else -> remember { EmojiCatalog.SMILEYS.take(24) }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(tokens.panelBackground),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(tokens.toolbarHeight - 2.dp)
+                .padding(horizontal = tokens.sidePadding),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            val backLabel = stringResource(R.string.emoji_search_back)
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                contentPadding = PaddingValues(2.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    .size(tokens.toolbarHeight - 6.dp)
+                    .clip(RoundedCornerShape(tokens.functionCornerRadius))
+                    .background(tokens.functionKeyBackground)
+                    .clickable(role = Role.Button) { sink.onEmojiSearchActiveChanged(false) }
+                    .semantics { contentDescription = backLabel },
+                contentAlignment = Alignment.Center,
             ) {
-                items(count = entries.size, key = { index -> entries[index].emoji + index }) { index ->
-                    val entry = entries[index]
-                    EmojiCell(entry = entry, tokens = tokens, onClick = { sink.onEmojiSelected(entry.emoji) })
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = null,
+                    tint = tokens.functionKeyLabel,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+
+            EmojiSearchField(
+                query = query,
+                tokens = tokens,
+                active = true,
+                onActivateSearch = { /* already active */ },
+                onClear = { sink.onEmojiQueryChanged("") },
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(42.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (searching && results.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.emoji_empty),
+                    style = latinStyle(13.sp),
+                    color = tokens.iconTint,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                )
+            } else {
+                LazyRow(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = tokens.sidePadding),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    items(count = results.size, key = { index -> results[index].emoji + index }) { index ->
+                        val entry = results[index]
+                        val variants = remember(entry.emoji) { EmojiCatalog.skinToneVariants(entry.emoji) }
+                        EmojiStripCell(
+                            entry = entry,
+                            tokens = tokens,
+                            hasSkinTones = variants.isNotEmpty(),
+                            onClick = { sink.onEmojiSelected(entry.emoji) },
+                            onLongClick = if (variants.isNotEmpty()) {
+                                { onOpenSkinTones(entry.emoji) }
+                            } else {
+                                null
+                            },
+                        )
+                    }
                 }
             }
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun EmojiCell(entry: EmojiEntry, tokens: KeyboardTokens, onClick: () -> Unit) {
+private fun EmojiCell(
+    entry: EmojiEntry,
+    tokens: KeyboardTokens,
+    hasSkinTones: Boolean,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)?,
+) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(40.dp)
             .clip(RoundedCornerShape(tokens.keyCornerRadius))
-            .clickable(onClick = onClick),
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -164,6 +347,54 @@ private fun EmojiCell(entry: EmojiEntry, tokens: KeyboardTokens, onClick: () -> 
             style = latinStyle(24.sp),
             maxLines = 1,
         )
+        if (hasSkinTones) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 4.dp, bottom = 4.dp)
+                    .size(4.dp)
+                    .clip(CircleShape)
+                    .background(tokens.iconTint.copy(alpha = 0.55f)),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun EmojiStripCell(
+    entry: EmojiEntry,
+    tokens: KeyboardTokens,
+    hasSkinTones: Boolean,
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)?,
+) {
+    Box(
+        modifier = Modifier
+            .width(42.dp)
+            .height(38.dp)
+            .clip(RoundedCornerShape(tokens.keyCornerRadius))
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = entry.emoji,
+            style = latinStyle(23.sp),
+            maxLines = 1,
+        )
+        if (hasSkinTones) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 3.dp, bottom = 3.dp)
+                    .size(4.dp)
+                    .clip(CircleShape)
+                    .background(tokens.iconTint.copy(alpha = 0.55f)),
+            )
+        }
     }
 }
 
@@ -171,32 +402,151 @@ private fun EmojiCell(entry: EmojiEntry, tokens: KeyboardTokens, onClick: () -> 
 private fun EmojiSearchField(
     query: String,
     tokens: KeyboardTokens,
-    onQueryChanged: (String) -> Unit,
+    onActivateSearch: () -> Unit,
+    onClear: () -> Unit,
     modifier: Modifier = Modifier,
+    active: Boolean = false,
 ) {
-    Box(
+    val searchHint = stringResource(R.string.emoji_search_hint)
+    val clearLabel = stringResource(R.string.emoji_search_clear)
+    Row(
         modifier = modifier
-            .height(tokens.toolbarHeight - 4.dp)
+            .height(tokens.toolbarHeight - 6.dp)
             .clip(RoundedCornerShape(tokens.functionCornerRadius))
             .background(tokens.panelSurface)
-            .padding(horizontal = 8.dp),
-        contentAlignment = Alignment.CenterStart,
-    ) {
-        if (query.isEmpty()) {
-            Text(
-                text = stringResource(R.string.emoji_search_hint),
-                style = latinStyle(14.sp),
-                color = tokens.iconTint,
-                maxLines = 1,
+            .then(
+                if (active) {
+                    Modifier.border(
+                        width = 1.dp,
+                        color = tokens.suggestionChipSelected.copy(alpha = 0.7f),
+                        shape = RoundedCornerShape(tokens.functionCornerRadius),
+                    )
+                } else {
+                    Modifier.clickable(role = Role.Button, onClick = onActivateSearch)
+                },
             )
-        }
-        BasicTextField(
-            value = query,
-            onValueChange = onQueryChanged,
-            singleLine = true,
-            textStyle = latinStyle(13.sp).copy(color = tokens.suggestionText),
-            modifier = Modifier.fillMaxWidth(),
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(
+            imageVector = Icons.Filled.Search,
+            contentDescription = null,
+            tint = tokens.iconTint,
+            modifier = Modifier.size(16.dp),
         )
+        Spacer(Modifier.width(6.dp))
+        Text(
+            text = when {
+                query.isNotEmpty() -> if (active) "$query|" else query
+                else -> searchHint
+            },
+            style = latinStyle(13.sp),
+            color = if (query.isNotEmpty()) tokens.suggestionText else tokens.iconTint,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (query.isNotEmpty()) {
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button, onClick = onClear)
+                    .semantics { contentDescription = clearLabel },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = null,
+                    tint = tokens.iconTint,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmojiBackspaceButton(
+    tokens: KeyboardTokens,
+    onClick: () -> Unit,
+) {
+    val label = stringResource(R.string.key_backspace)
+    Box(
+        modifier = Modifier
+            .height(tokens.toolbarHeight - 4.dp)
+            .width(42.dp)
+            .clip(RoundedCornerShape(tokens.functionCornerRadius))
+            .background(tokens.functionKeyBackground)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.Backspace,
+            contentDescription = null,
+            tint = tokens.functionKeyLabel,
+            modifier = Modifier.size(19.dp),
+        )
+    }
+}
+
+/**
+ * In-window skin-tone picker overlay.
+ *
+ * Rendered inside the IME's own Compose hierarchy rather than a Compose `Popup`,
+ * because creating a focusable popup window from `InputMethodService` throws
+ * `BadTokenException` or steals focus and dismisses the keyboard.
+ */
+@Composable
+internal fun SkinTonePickerOverlay(
+    variants: List<String>,
+    tokens: KeyboardTokens,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val scrimInteraction = remember { MutableInteractionSource() }
+    val pickerDescription = stringResource(R.string.emoji_skin_tone_picker)
+
+    Box(
+        modifier = modifier
+            .background(Color.Black.copy(alpha = 0.24f))
+            .clickable(
+                interactionSource = scrimInteraction,
+                indication = null,
+                onClick = onDismiss,
+            )
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            modifier = Modifier
+                .shadow(6.dp, SkinToneCardShape)
+                .clip(SkinToneCardShape)
+                .background(tokens.panelSurface)
+                .border(1.dp, tokens.divider, SkinToneCardShape)
+                .padding(horizontal = 6.dp, vertical = 6.dp)
+                .semantics { contentDescription = pickerDescription },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            for (variant in variants) {
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(tokens.keyCornerRadius))
+                        .clickable(role = Role.Button) { onSelect(variant) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = variant,
+                        style = latinStyle(26.sp),
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -267,3 +617,5 @@ private fun categoryLabelRes(category: EmojiCategory): Int = when (category) {
     EmojiCategory.SYMBOLS -> R.string.emoji_category_symbols
     EmojiCategory.FLAGS -> R.string.emoji_category_flags
 }
+
+private val SkinToneCardShape = RoundedCornerShape(14.dp)

@@ -22,6 +22,7 @@ import np.com.nepalikeyboard.engine.unicode.Devanagari
 import np.com.nepalikeyboard.engine.unicode.Graphemes
 import np.com.nepalikeyboard.ime.CompositionController
 import np.com.nepalikeyboard.ime.EditorDescriptor
+import np.com.nepalikeyboard.ime.EmojiSearchRouter
 import np.com.nepalikeyboard.ime.ImePanel
 import np.com.nepalikeyboard.ime.ImeRuntime
 import np.com.nepalikeyboard.ime.ImeUiState
@@ -113,6 +114,7 @@ class SandboxController(
     private var clipboardEntries: List<ClipboardEntry> = emptyList()
     private var emojiRecents: List<String> = emptyList()
     private var emojiQuery = ""
+    private var emojiSearchActive = false
     private var emojiCategory: EmojiCategory = EmojiCategory.SMILEYS
     private var lastCommit = ""
     private var write = WriteToolsState()
@@ -175,6 +177,11 @@ class SandboxController(
     // -----------------------------------------------------------------------
 
     override fun onKeyPressed(key: KeyDef) {
+        val searchStep = EmojiSearchRouter.onKeyPressed(panel, emojiSearchActive, emojiQuery, key)
+        if (searchStep.outcome != EmojiSearchRouter.Outcome.PASS_THROUGH) {
+            applyEmojiSearchStep(searchStep)
+            return
+        }
         when (key.kind) {
             KeyKind.BACKSPACE -> handleBackspace()
             else -> Unit
@@ -182,6 +189,11 @@ class SandboxController(
     }
 
     override fun onKeyReleased(key: KeyDef) {
+        val searchStep = EmojiSearchRouter.onKeyReleased(panel, emojiSearchActive, emojiQuery, key)
+        if (searchStep.outcome != EmojiSearchRouter.Outcome.PASS_THROUGH) {
+            applyEmojiSearchStep(searchStep)
+            return
+        }
         when (key.kind) {
             KeyKind.CHARACTER -> typeCharacter(key.output)
             KeyKind.COMMA, KeyKind.PERIOD -> typePunctuation(key)
@@ -213,6 +225,11 @@ class SandboxController(
     }
 
     override fun onKeyLongPressed(key: KeyDef, option: String?) {
+        val searchStep = EmojiSearchRouter.onKeyLongPressed(panel, emojiSearchActive, emojiQuery, option)
+        if (searchStep.outcome != EmojiSearchRouter.Outcome.PASS_THROUGH) {
+            applyEmojiSearchStep(searchStep)
+            return
+        }
         if (option != null) {
             if (key.kind == KeyKind.PERIOD || key.kind == KeyKind.COMMA) {
                 if (roman.isNotEmpty()) {
@@ -241,6 +258,7 @@ class SandboxController(
     override fun onKeySlid(key: KeyDef) = Unit
 
     override fun onCursorDrag(characters: Int) {
+        if (EmojiSearchRouter.isActive(panel, emojiSearchActive)) return
         if (characters == 0) return
         val next = (caret + characters).coerceIn(0, buffer.length)
         if (next == caret) return
@@ -249,6 +267,11 @@ class SandboxController(
     }
 
     override fun onSwipeDelete(words: Int) {
+        val searchStep = EmojiSearchRouter.onSwipeDelete(panel, emojiSearchActive, emojiQuery, words)
+        if (searchStep.outcome != EmojiSearchRouter.Outcome.PASS_THROUGH) {
+            applyEmojiSearchStep(searchStep)
+            return
+        }
         if (words <= 0) return
         if (roman.isNotEmpty()) {
             roman.setLength(0)
@@ -461,6 +484,7 @@ class SandboxController(
         }
         if (next == mode) {
             panel = ImePanel.NONE
+            emojiSearchActive = false
             publish()
             return
         }
@@ -474,6 +498,7 @@ class SandboxController(
         shift = ShiftState.OFF
         candidates = emptyList()
         panel = ImePanel.NONE
+        emojiSearchActive = false
         publish(layout = layoutForCurrentState())
         refreshCandidates()
     }
@@ -494,8 +519,9 @@ class SandboxController(
 
     private fun togglePanel(target: ImePanel) {
         panel = if (panel == target) ImePanel.NONE else target
+        emojiSearchActive = false
         if (panel != ImePanel.WRITE) { writeJob?.cancel(); write = WriteToolsState() }
-        if (panel == ImePanel.EMOJI) emojiQuery = ""
+        if (panel == ImePanel.EMOJI || panel == ImePanel.NONE) emojiQuery = ""
         publish()
     }
 
@@ -565,10 +591,43 @@ class SandboxController(
         publish()
     }
 
+    override fun onEmojiSearchActiveChanged(active: Boolean) {
+        if (active) {
+            panel = ImePanel.EMOJI
+            emojiSearchActive = true
+            if (shift == ShiftState.AUTO) {
+                shift = ShiftState.OFF
+                publish(layout = layoutForCurrentState())
+                return
+            }
+        } else {
+            emojiSearchActive = false
+        }
+        publish()
+    }
+
+    override fun onEmojiBackspaceRequested() {
+        handleBackspace()
+    }
+
     override fun onEmojiCategoryChanged(category: EmojiCategory) {
         emojiCategory = category
         emojiQuery = ""
+        emojiSearchActive = false
         publish()
+    }
+
+    private fun applyEmojiSearchStep(step: EmojiSearchRouter.StepResult) {
+        emojiQuery = step.query
+        if (step.outcome == EmojiSearchRouter.Outcome.EXIT_SEARCH) {
+            emojiSearchActive = false
+        }
+        if (step.consumeTransientShift && (shift == ShiftState.AUTO || shift == ShiftState.ON)) {
+            shift = ShiftState.OFF
+            publish(layout = layoutForCurrentState())
+        } else {
+            publish()
+        }
     }
 
     override fun onEmojiSelected(emoji: String) {
@@ -781,6 +840,7 @@ class SandboxController(
             clipboardEnabled = snapshot.clipboardEnabled,
             emojiRecents = emojiRecents,
             emojiQuery = emojiQuery,
+            emojiSearchActive = emojiSearchActive,
             emojiCategory = emojiCategory,
             write = write,
             theme = snapshot,
