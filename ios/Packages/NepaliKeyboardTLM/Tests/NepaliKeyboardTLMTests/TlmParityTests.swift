@@ -249,4 +249,44 @@ final class TlmParityTests: XCTestCase {
         composer.commitPrimary(trailing: " ", in: proxy)
         XCTAssertEqual(proxy.text, "नको ")
     }
+
+    func testNormRomanAndRkeyCollapseThreePlusLetterRuns() {
+        let normCases: [(String, String)] = [
+            ("merooo", "mero"),
+            ("thyooo", "thyo"),
+            ("parneeeee", "parne"),
+            ("ayoooo", "ayo"),
+            ("lathiii", "lathi"),
+            ("haruuu", "haru"),
+            ("dhanyabaadddd", "dhanyabaad"),
+            ("paraaaaa", "para"),
+            ("hellooo", "hello"),
+            ("phool", "phool"),
+            ("geet", "geet"),
+            ("shree", "shree"),
+            ("paraa", "paraa"),
+            ("1000", "1000"),
+            ("...", "..."),
+        ]
+        for (inp, want) in normCases {
+            XCTAssertEqual(normRoman(inp), want, "normRoman(\(inp))")
+        }
+
+        let rkeyCases: [(String, String)] = [
+            ("merooo", Keys.dkey("मेरो")),
+            ("thyooo", Keys.dkey("थ्यो")),
+            ("parneeeee", Keys.dkey("पर्ने")),
+            ("ayoooo", Keys.dkey("आयो")),
+            ("lathiii", Keys.dkey("लाठी")),
+            ("haruuu", Keys.dkey("हरू")),
+            ("dhanyabaadddd", Keys.dkey("धन्यवाद")),
+            ("phool", Keys.dkey("फूल")),
+            ("geet", Keys.dkey("गीत")),
+            ("shree", Keys.dkey("श्री")),
+            ("paraa", Keys.dkey("पारा")),
+        ]
+        for (inp, want) in rkeyCases {
+            XCTAssertEqual(Keys.rkey(inp), want, "Keys.rkey(\(inp))")
+        }
+    }
 }
