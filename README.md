@@ -53,8 +53,8 @@ telemetry.
 
 ## Install
 
-1. Download `nepali-keyboard-<short-sha>.apk` from the Actions run.
-2. Side-load it (`adb install -r nepali-keyboard-<sha>.apk`).
+1. Download `nepali-keyboard-<short-sha>-arm64-v8a.apk` (64-bit phones) or `nepali-keyboard-<short-sha>-armeabi-v7a.apk` (32-bit / Android Go phones) from the Actions run.
+2. Side-load it (`adb install -r nepali-keyboard-<sha>-<abi>.apk`).
 3. Open **Nepali Keyboard** and follow the onboarding: enable the keyboard, then
    select it as the current input method.
 4. Type anywhere: the first chip in the suggestion strip is the romanized input,
@@ -70,7 +70,7 @@ cd nepali-keyboard
 ./gradlew assembleRelease          # JDK 17+; CI uses JDK 21
 ```
 
-The output is one universal APK in `app/build/outputs/apk/release/`.
+The output is two ABI-split APKs (`arm64-v8a` and `armeabi-v7a`, each under 20 MB) in `app/build/outputs/apk/release/`.
 
 Release signing uses `keystore/release.keystore` with credentials written inline
 in `app/build.gradle.kts`. That is intentional: it is a committed demo key so CI
