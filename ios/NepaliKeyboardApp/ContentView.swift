@@ -1,8 +1,11 @@
 import SwiftUI
+import UIKit
 
 struct ContentView: View {
-    @EnvironmentObject private var preferences: KeyboardPreferences
+    @Environment(\.scenePhase) private var scenePhase
+    @FocusState private var isSandboxFocused: Bool
     @State private var sandboxText: String = ""
+    @State private var isKeyboardEnabled: Bool = false
 
     var body: some View {
         NavigationStack {
@@ -10,12 +13,45 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 20) {
                     privacyBanner
                     setupGuideCard
-                    themePickerCard
                     typingSandboxCard
                 }
                 .padding(16)
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Nepali Keyboard")
+            .toolbar {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") {
+                        isSandboxFocused = false
+                    }
+                    .font(.body.weight(.semibold))
+                }
+            }
+        }
+        .onAppear {
+            refreshKeyboardStatus()
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active {
+                refreshKeyboardStatus()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+            refreshKeyboardStatus()
+        }
+    }
+
+    private func refreshKeyboardStatus() {
+        let extensionBundleID = (Bundle.main.bundleIdentifier ?? "np.com.nepalikeyboard.ios") + ".keyboard"
+        let activeModes = UITextInputMode.activeInputModes
+        if let keyboards = UserDefaults.standard.stringArray(forKey: "AppleKeyboards") {
+            isKeyboardEnabled = keyboards.contains { $0 == extensionBundleID || $0.hasPrefix(extensionBundleID) }
+        } else {
+            isKeyboardEnabled = activeModes.contains { mode in
+                guard let lang = mode.primaryLanguage?.lowercased() else { return false }
+                return lang == "ne-np" || lang == "ne" || lang.hasPrefix("ne-")
+            }
         }
     }
 
@@ -39,8 +75,13 @@ struct ContentView: View {
 
     private var setupGuideCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Enable in 3 Steps")
-                .font(.headline)
+            HStack(spacing: 8) {
+                Text("Enable in 3 Steps")
+                    .font(.headline)
+                Spacer()
+                keyboardStatusBadge
+            }
+
             setupRow(number: "1", title: "Open Keyboard Settings", detail: "Go to Settings → General → Keyboard → Keyboards.")
             setupRow(number: "2", title: "Add Nepali Keyboard", detail: "Tap Add New Keyboard… and choose Nepali Keyboard. Leave Full Access OFF.")
             setupRow(number: "3", title: "Switch with the Globe Key", detail: "Tap 🌐 in Messages, Notes, or the test box below to type Romanized Nepali.")
@@ -55,9 +96,36 @@ struct ContentView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(.teal)
+
+            Divider()
+
+            HStack(alignment: .center, spacing: 8) {
+                Image(systemName: "gearshape")
+                    .font(.subheadline)
+                    .foregroundStyle(.teal)
+                Text("Tap the gear icon on the keyboard strip to change Theme & Padayog.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         .padding(14)
         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var keyboardStatusBadge: some View {
+        HStack(spacing: 4) {
+            Image(systemName: isKeyboardEnabled ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+                .font(.caption2)
+            Text(isKeyboardEnabled ? "Enabled" : "Not Enabled")
+                .font(.caption.weight(.semibold))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+        .foregroundStyle(isKeyboardEnabled ? Color.teal : Color.orange)
+        .background(
+            Capsule()
+                .fill(isKeyboardEnabled ? Color.teal.opacity(0.15) : Color.orange.opacity(0.15))
+        )
     }
 
     private func setupRow(number: String, title: String, detail: String) -> some View {
@@ -74,66 +142,34 @@ struct ContentView: View {
         }
     }
 
-    private var themePickerCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Theme & Grammar")
-                .font(.headline)
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-                ForEach(KeyboardTheme.allCases) { theme in
-                    Button {
-                        preferences.theme = theme
-                    } label: {
-                        HStack {
-                            Text(theme.displayName)
-                                .font(.subheadline.weight(.medium))
-                            Spacer()
-                            if preferences.theme == theme {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .foregroundStyle(.teal)
-                            }
-                        }
-                        .padding(12)
-                        .background(
-                            RoundedRectangle(cornerRadius: 10)
-                                .fill(Color(.tertiarySystemBackground))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 10)
-                                        .stroke(preferences.theme == theme ? Color.teal : Color.clear, lineWidth: 2)
-                                )
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-
-            Toggle("Join Padayog postpositions (ghar ko → घरको)", isOn: $preferences.joinPadayog)
-                .font(.subheadline)
-        }
-        .padding(14)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
-    }
-
     private var typingSandboxCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
+            HStack(spacing: 12) {
                 Text("Typing Sandbox")
                     .font(.headline)
                 Spacer()
                 if !sandboxText.isEmpty {
                     Button("Clear") { sandboxText = "" }
-                        .font(.caption)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                if isSandboxFocused {
+                    Button("Done") { isSandboxFocused = false }
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.teal)
                 }
             }
             Text("Try typing: namaste, ma ghar jaanchhu, hami janchhau, sansar")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             TextEditor(text: $sandboxText)
+                .focused($isSandboxFocused)
                 .frame(minHeight: 110)
                 .padding(8)
                 .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 10))
                 .overlay(
                     RoundedRectangle(cornerRadius: 10)
-                        .stroke(Color(.separator), lineWidth: 1)
+                        .stroke(isSandboxFocused ? Color.teal : Color(.separator), lineWidth: 1)
                 )
         }
         .padding(14)

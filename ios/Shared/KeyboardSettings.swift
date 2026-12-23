@@ -96,4 +96,20 @@ public final class KeyboardPreferences: ObservableObject {
             self.joinPadayog = true
         }
     }
+
+    public func reload() {
+        let storedTheme = defaults.string(forKey: Self.themeKey).flatMap(KeyboardTheme.init(rawValue:)) ?? .system
+        if theme != storedTheme {
+            theme = storedTheme
+        }
+        let storedPadayog: Bool
+        if defaults.object(forKey: Self.padayogKey) != nil {
+            storedPadayog = defaults.bool(forKey: Self.padayogKey)
+        } else {
+            storedPadayog = true
+        }
+        if joinPadayog != storedPadayog {
+            joinPadayog = storedPadayog
+        }
+    }
 }
