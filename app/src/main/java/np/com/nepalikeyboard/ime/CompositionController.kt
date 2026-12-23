@@ -1,6 +1,7 @@
 package np.com.nepalikeyboard.ime
 
 import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import np.com.nepalikeyboard.engine.PhoneticEngine
@@ -230,17 +231,32 @@ internal class CompositionController(
         return last.second
     }
 
+    private var lastReopenAt = 0L
+
     fun reopenComposition(ic: InputConnection, word: String, roman: String): Boolean {
         if (word.isEmpty() || roman.isEmpty()) return false
         return try {
+            var deleted = false
+            var setOk = false
             ic.beginBatchEdit()
             try {
-                ic.deleteSurroundingText(word.length, 0)
-                ic.setComposingText(word, 1)
+                deleted = ic.deleteSurroundingText(word.length, 0)
+                if (deleted) {
+                    setOk = ic.setComposingText(word, 1)
+                    if (!setOk) {
+                        ic.commitText(word, 1)
+                    }
+                }
             } finally {
                 ic.endBatchEdit()
             }
-            touched()
+            if (!deleted || !setOk) {
+                invalidateMirror()
+                return false
+            }
+            val now = uptimeMillis()
+            lastSelfEditAt = now
+            lastReopenAt = now
             mirrorDeleteLast(word.length)
             buffer.setLength(0)
             buffer.append(roman)
@@ -264,6 +280,12 @@ internal class CompositionController(
         if (!composingActive) return false
         val compositionGone = composingStart < 0 || composingEnd < 0
         if (compositionGone) {
+            // An async onUpdateSelection(-1, -1) from the prior Space commit can arrive right after
+            // reopenComposition() sets a new composing span. Ignore that stale callback during the
+            // brief grace window when there is no active range selection.
+            if (selectionStart == selectionEnd && uptimeMillis() - lastReopenAt <= REOPEN_GRACE_MS) {
+                return false
+            }
             composingActive = false
             buffer.setLength(0)
             resetField()
@@ -361,21 +383,39 @@ internal class CompositionController(
      * Ends the composition, replacing it with [text] when provided.
      * Returns the text that was actually committed (may be empty).
      */
-    fun commitComposition(ic: InputConnection, text: String?): String {
+    fun commitComposition(ic: InputConnection, text: String?, addSpaceAfter: Boolean = false): String {
         val roman = buffer.toString()
         val payload = text ?: fieldText.ifEmpty { roman }
         buffer.setLength(0)
         composingActive = false
         hasActiveSelection = false
         resetField()
-        if (payload.isNotEmpty()) {
+        if (payload.isNotEmpty() || addSpaceAfter) {
             try {
                 // commitText replaces the composing region in place; finishComposingText first would leave the
                 // old composing text behind and the payload would be appended after it (duplicated words).
-                ic.commitText(payload, 1)
-                touched()
-                mirrorAppend(payload)
-                recordCommit(payload, roman)
+                if (addSpaceAfter && payload.isNotEmpty()) {
+                    ic.beginBatchEdit()
+                    try {
+                        ic.commitText(payload, 1)
+                        ic.commitText(" ", 1)
+                    } finally {
+                        ic.endBatchEdit()
+                    }
+                    touched()
+                    mirrorAppend(payload)
+                    mirrorAppend(" ")
+                    recordCommit(payload, roman)
+                } else if (payload.isNotEmpty()) {
+                    ic.commitText(payload, 1)
+                    touched()
+                    mirrorAppend(payload)
+                    recordCommit(payload, roman)
+                } else {
+                    ic.commitText(" ", 1)
+                    touched()
+                    mirrorAppend(" ")
+                }
             } catch (_: RuntimeException) {
                 invalidateMirror()
                 return payload
@@ -438,7 +478,25 @@ internal class CompositionController(
         } catch (_: RuntimeException) {
             null
         }
-        if (selected.isNullOrEmpty() && !hasActiveSelection) return null
+        if (selected != null && selected.isEmpty()) {
+            // Editor explicitly reported an empty selection; clear stale tracking so Backspace falls through.
+            hasActiveSelection = false
+            return null
+        }
+        if (selected == null) {
+            if (!hasActiveSelection) return null
+            // Verify with ExtractedText when available so a stale hasActiveSelection does not turn
+            // Backspace into a no-op commitText("", 1) on editors that missed a selection collapse.
+            val extracted = try {
+                ic.getExtractedText(extractedRequest, 0)
+            } catch (_: RuntimeException) {
+                null
+            }
+            if (extracted != null && extracted.selectionStart >= 0 && extracted.selectionStart == extracted.selectionEnd) {
+                hasActiveSelection = false
+                return null
+            }
+        }
         val hadComposition = composingActive
         buffer.setLength(0)
         composingActive = false
@@ -535,20 +593,63 @@ internal class CompositionController(
     }
     /** Deletes one grapheme cluster and returns the deleted text, or null if nothing was deleted. */
     fun deleteClusterAndReturn(ic: InputConnection): String? {
-        val before = readTextBefore(ic, DELETE_LOOKBACK) ?: return null
-        if (before.isEmpty()) return null
+        var before = readTextBefore(ic, DELETE_LOOKBACK)
+        if (before.isNullOrEmpty() && mirrorValid) {
+            // Re-read directly from the editor in case the local mirror drifted (e.g. Instagram/WebView).
+            invalidateMirror()
+            before = try {
+                ic.getTextBeforeCursor(DELETE_LOOKBACK, 0)?.toString()
+            } catch (_: RuntimeException) {
+                null
+            }
+        }
+        if (before.isNullOrEmpty()) {
+            // Some editors (e.g. Instagram DMs/comments, WebViews) return null or empty from
+            // getTextBeforeCursor even when text exists before the caret. Fall back to KEYCODE_DEL.
+            return if (sendBackspaceKey(ic)) {
+                touched()
+                invalidateMirror()
+                ""
+            } else {
+                null
+            }
+        }
         val boundary = Graphemes.prevBoundary(before, before.length)
         val count = before.length - boundary
         if (count <= 0) return null
         val deleted = before.substring(boundary)
         return try {
-            ic.deleteSurroundingText(count, 0)
-            touched()
-            mirrorDeleteLast(count)
-            deleted
+            if (ic.deleteSurroundingText(count, 0)) {
+                touched()
+                mirrorDeleteLast(count)
+                deleted
+            } else {
+                invalidateMirror()
+                if (sendBackspaceKey(ic)) {
+                    touched()
+                    ""
+                } else {
+                    null
+                }
+            }
         } catch (_: RuntimeException) {
             invalidateMirror()
-            null
+            if (sendBackspaceKey(ic)) {
+                touched()
+                ""
+            } else {
+                null
+            }
+        }
+    }
+
+    private fun sendBackspaceKey(ic: InputConnection): Boolean {
+        return try {
+            val down = ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL))
+            val up = ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL))
+            down || up
+        } catch (_: RuntimeException) {
+            false
         }
     }
 
@@ -923,6 +1024,7 @@ internal class CompositionController(
     internal companion object {
         const val MIRROR_MAX = 320
         const val SELF_EDIT_WINDOW_MS = 400L
+        const val REOPEN_GRACE_MS = 250L
         const val INITIAL_BUFFER = 64
         const val MAX_BUFFER = 128
         const val DELETE_LOOKBACK = 32

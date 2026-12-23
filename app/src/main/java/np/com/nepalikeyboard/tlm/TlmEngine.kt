@@ -888,7 +888,8 @@ class HybridEngine(
             for (v in pool.values) mx = max(mx, v.lp ?: -1e9)
             val thr = if (sent && !p.shBeam.isNaN()) max(p.beamThr, p.shBeam) else p.beamThr
             forceBeam = lang != "ne" || pool.isEmpty()
-            needsBeam = forceBeam || mx < thr
+            val needMinPool = !sent && pool.size < 3
+            needsBeam = forceBeam || needMinPool || mx < thr
             if (needsBeam) {
                 if (lang == "ne") {
                     val c2 = comp2Cands(w).filter { it.key !in pool }
@@ -926,7 +927,8 @@ class HybridEngine(
         // only when they agree on whether to run beam search. Apply the shield separately.
         if (nn === neural && lang == "ne") {
             val otherThr = if (!sent && !p.shBeam.isNaN()) max(p.beamThr, p.shBeam) else p.beamThr
-            if (needsBeam == (forceBeam || mx < otherThr)) {
+            val otherNeedMinPool = sent && pool.size < 3
+            if (needsBeam == (forceBeam || otherNeedMinPool || mx < otherThr)) {
                 cache[cacheKey(lang, !sent, w) + "|s"] = rankPool(w, lang, !sent, pool)
             }
         }
@@ -957,6 +959,19 @@ class HybridEngine(
                 if (x.kind != "direct" && gbn != null && n != gbn && w.contains("b") && !w.contains("v") && !w.contains("w") && gbn.drop(1).contains("ब") && !gbn.drop(1).contains("व") && n.drop(1).contains("व") && !n.drop(1).contains("ब") && gmx > -0.65 && (gmx - l) > 1.2 && x.f < 100) sc -= 2.0 * (gmx - l)
             }
             val cur = best[m]; if (cur == null || sc > cur.first) best[m] = sc to x.kind
+            if (m != n) {
+                val curN = best[n]
+                if (curN == null || sc - 0.15 > curN.first) best[n] = (sc - 0.15) to x.kind
+            }
+        }
+        if (lang == "ne" && !sent && best.isNotEmpty()) {
+            var tw: String? = null
+            var ts = -1e9
+            for ((k, v) in best) if (v.first > ts) { ts = v.first; tw = k }
+            if (tw != null && tw.contains('\u0901')) {
+                val altNas = tw.replace('\u0901', '\u0902')
+                if (altNas !in best) best[altNas] = (ts - 0.85) to "alt"
+            }
         }
         return best.map { Triple(it.key, it.value.first, it.value.second) }.sortedByDescending { it.second }.take(12)
     }

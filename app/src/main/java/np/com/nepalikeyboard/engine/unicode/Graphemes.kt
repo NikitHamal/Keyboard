@@ -30,12 +30,14 @@ object Graphemes {
         index = stepBack(text, index)
         var guard = 0
         while (index > floor && guard++ < MAX_BOUNDARY_SCAN) {
-            val previous = text[index - 1]
+            val current = text[index]
             when {
-                Devanagari.isCombiningMark(previous) -> index = stepBack(text, index)
-                previous == Devanagari.ZWJ || previous == Devanagari.ZWNJ -> index = stepBack(text, index)
-                isRegionalIndicatorTail(text, index, floor) -> index = stepBack(text, index)
-                isVariationSelector(previous) -> index = stepBack(text, index)
+                Devanagari.isCombiningMark(current) -> index = stepBack(text, index)
+                current == Devanagari.ZWJ || current == Devanagari.ZWNJ -> index = stepBack(text, index)
+                isVariationSelector(current) || current == Devanagari.COMBINING_KEYCAP -> index = stepBack(text, index)
+                isRegionalIndicatorAt(text, index) && isRegionalIndicatorTail(text, index, floor) -> {
+                    return stepBack(text, index)
+                }
                 else -> return index
             }
         }

@@ -449,7 +449,10 @@ internal class KeyboardController(
         }
         when (key.kind) {
             KeyKind.BACKSPACE -> {
-                flushPendingSpace()
+                if (pendingSpaceGeneration >= 0) {
+                    cancelPendingSpace()
+                    return
+                }
                 handleBackspace()
             }
             else -> Unit
@@ -583,7 +586,10 @@ internal class KeyboardController(
             publish()
             return
         }
-        flushPendingSpace()
+        if (pendingSpaceGeneration >= 0) {
+            cancelPendingSpace()
+            return
+        }
         handleBackspace()
     }
 
@@ -888,11 +894,11 @@ internal class KeyboardController(
         )
         if (best?.joinPrev == true && snapshot.joinPadayog) {
             composer.commitJoined(ic, payload)
+            if (addSpaceAfter) {
+                composer.commitText(ic, " ", addSpaceAfter = false, devanagariDigits = false)
+            }
         } else {
-            composer.commitComposition(ic, payload)
-        }
-        if (addSpaceAfter) {
-            composer.commitText(ic, " ", addSpaceAfter = false, devanagariDigits = false)
+            composer.commitComposition(ic, payload, addSpaceAfter = addSpaceAfter)
         }
         val previous = lastCommittedWord
         learnWord(payload, roman)
