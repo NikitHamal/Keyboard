@@ -226,5 +226,53 @@ class SlangAndTieredKeepTest {
         assertEquals("'घर'", engine.transliterate("'ghar'"))
         assertEquals("\u2018घर\u2019", engine.transliterate("\u2018ghar\u2019"))
     }
+
+    @Test
+    fun run3XRedditVariantsAndGuardedAltRomanAndDigitSuffixes() {
+        val (engine, direct) = buildEngine()
+        val expected = mapOf(
+            "batw" to "बाट",
+            "jpt" to "जेपायोत्यही",
+            "thaxaina" to "थाहा छैन",
+            "thaxa" to "थाहा छ",
+            "bhayepaxi" to "भएपछि",
+            "raixan" to "रहेछन्",
+            "rahexas" to "रहेछस्",
+            "sabei" to "सबै",
+            "parni" to "पर्ने",
+            "lagni" to "लाग्ने",
+            "leyedeko" to "लिइदिएको",
+            "bujnuna" to "बुझ्नु न",
+            "bhansinna" to "भन्सिन्न",
+            "hoisinna" to "होइसिन्न",
+            "haniraxan" to "हानिरहेछन्",
+            "aaihalxan" to "आइहाल्छन्",
+            "amuini" to "आम्मै नि",
+            "patay" to "पठाए",
+            "2tai" to "दुइटै",
+            "2ta" to "दुइटा",
+            "4jana" to "चारजना",
+        )
+        for ((rom, dev) in expected) {
+            assertEquals("Expected direct top-1 $dev for $rom", dev, direct[rom]?.firstOrNull())
+            val cands = engine.candidates(rom, n = 8)
+            assertTrue("Expected $dev in Layer-1 candidates for $rom, got $cands", dev in cands)
+        }
+        assertEquals("bata", np.com.nepalikeyboard.tlm.altRoman("batw"))
+        assertEquals("garera", np.com.nepalikeyboard.tlm.altRoman("garerw"))
+        assertEquals("bhayera", np.com.nepalikeyboard.tlm.altRoman("vayerw"))
+        assertEquals("new", np.com.nepalikeyboard.tlm.altRoman("new"))
+        assertEquals("www", np.com.nepalikeyboard.tlm.altRoman("www"))
+        assertEquals("btw", np.com.nepalikeyboard.tlm.altRoman("btw"))
+        assertEquals("duitai", np.com.nepalikeyboard.tlm.altRoman("2tai"))
+        assertEquals("duita", np.com.nepalikeyboard.tlm.altRoman("2ta"))
+        assertEquals("charjana", np.com.nepalikeyboard.tlm.altRoman("4jana"))
+        assertEquals("4k", np.com.nepalikeyboard.tlm.altRoman("4k"))
+        assertEquals("mp3", np.com.nepalikeyboard.tlm.altRoman("mp3"))
+
+        // English alphanumeric tokens must stay unconverted
+        assertEquals("4k", engine.transliterate("4k"))
+        assertEquals("mp3", engine.transliterate("mp3"))
+    }
 }
 

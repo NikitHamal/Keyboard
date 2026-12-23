@@ -150,7 +150,7 @@ final class TlmParityTests: XCTestCase {
         let loadResult = try TlmLoader.load(from: dir)
         let engine = loadResult.engine
         XCTAssertNotNil(engine.prefixes, "Prefix table should load cleanly: \(loadResult.notes)")
-        XCTAssertEqual(engine.prefixes?.count, 4326)
+        XCTAssertEqual(engine.prefixes?.count, 4393)
 
         // Fingerprint & checksum validation
         var prefixBytes = try Data(contentsOf: dir.appendingPathComponent("prefixes.bin"))
@@ -829,5 +829,19 @@ final class TlmParityTests: XCTestCase {
         for (roman, expected) in directCases {
             XCTAssertEqual(try engine.transliterate(roman), expected, "Unexpected transliteration for '\(roman)'")
         }
+    }
+
+    func testRun3GuardedAltRomanAndDigitSuffixes() {
+        XCTAssertEqual(altRoman("batw"), "bata")
+        XCTAssertEqual(altRoman("garerw"), "garera")
+        XCTAssertEqual(altRoman("vayerw"), "bhayera")
+        XCTAssertEqual(altRoman("new"), "new")
+        XCTAssertEqual(altRoman("www"), "www")
+        XCTAssertEqual(altRoman("btw"), "btw")
+        XCTAssertEqual(altRoman("2tai"), "duitai")
+        XCTAssertEqual(altRoman("2ta"), "duita")
+        XCTAssertEqual(altRoman("4jana"), "charjana")
+        XCTAssertEqual(altRoman("4k"), "4k")
+        XCTAssertEqual(altRoman("mp3"), "mp3")
     }
 }
