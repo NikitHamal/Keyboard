@@ -101,10 +101,10 @@ public final class RomanComposer {
     /// The text left of the active composition (used as left context for `HybridEngine.suggest`).
     public func leftContext(from proxy: TextDocumentSink) -> String {
         let raw = proxy.documentContextBeforeInput ?? ""
-        guard !displayedText.isEmpty, raw.hasSuffix(displayedText) else {
+        guard !displayedText.isEmpty, raw.scalarEnds(with: displayedText) else {
             return raw
         }
-        return String(raw.dropLast(displayedText.count))
+        return raw.dropLastScalars(displayedText.scalarCount)
     }
 
     /// Inserts a typed ASCII letter into the Roman buffer and updates the in-field preview.
@@ -210,9 +210,37 @@ public final class RomanComposer {
 
     private func deleteDisplayed(in proxy: TextDocumentSink) {
         guard !displayedText.isEmpty else { return }
-        // UITextDocumentProxy.deleteBackward() deletes one composed character / grapheme cluster at a time.
-        for _ in displayedText {
-            proxy.deleteBackward()
+        let scalarCount = displayedText.unicodeScalars.count
+        if let before = proxy.documentContextBeforeInput, before.scalarEnds(with: displayedText) {
+            let expectedPrefix = before.dropLastScalars(scalarCount)
+            let maxDeletes = scalarCount + 4
+            var prev = before
+            var deleted = 0
+            while deleted < maxDeletes {
+                proxy.deleteBackward()
+                deleted += 1
+                guard let current = proxy.documentContextBeforeInput else {
+                    // Host app stopped returning context mid-deletion; finish with scalar-count fallback.
+                    if deleted < scalarCount {
+                        for _ in deleted..<scalarCount {
+                            proxy.deleteBackward()
+                        }
+                    }
+                    break
+                }
+                if expectedPrefix.isEmpty {
+                    if current.isEmpty { break }
+                } else if current == expectedPrefix || (current.scalarCount >= expectedPrefix.scalarCount && current.scalarEnds(with: expectedPrefix)) {
+                    break
+                }
+                if current == prev { break }
+                prev = current
+            }
+        } else {
+            // Fallback when documentContextBeforeInput is nil or truncated by the host app.
+            for _ in 0..<scalarCount {
+                proxy.deleteBackward()
+            }
         }
         displayedText = ""
     }

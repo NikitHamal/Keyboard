@@ -190,6 +190,7 @@
 				S20000010000000000000001 /* Sources */,
 				F20000010000000000000001 /* Frameworks */,
 				R20000010000000000000001 /* Resources */,
+				X20000010000000000000001 /* Pack TLX2 Lexicon */,
 			);
 			buildRules = (
 			);
@@ -259,6 +260,31 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		X20000010000000000000001 /* Pack TLX2 Lexicon */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 0;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/../app/src/main/assets/tlm/lex_ne.tsv",
+				"$(SRCROOT)/Scripts/pack_tlx2.py",
+			);
+			name = "Pack TLX2 Lexicon";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/lex_ne.tlx",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -euo pipefail\nPYTHON_BIN=\"$(command -v python3 || echo /usr/bin/python3)\"\n\"${PYTHON_BIN}\" \"${SRCROOT}/Scripts/pack_tlx2.py\" \"${SRCROOT}/../app/src/main/assets/tlm/lex_ne.tsv\" \"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/lex_ne.tlx\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		S10000010000000000000001 /* Sources */ = {
