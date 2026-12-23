@@ -1,5 +1,6 @@
 package np.com.nepalikeyboard.asr
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -9,35 +10,59 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import np.com.nepalikeyboard.ime.VoiceErrorCode
 import np.com.nepalikeyboard.ime.VoiceStatus
 import np.com.nepalikeyboard.ime.VoiceTypingState
 import np.com.nepalikeyboard.util.KeyboardLog
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+
+internal interface VoiceStreamingSession : AutoCloseable {
+    fun feedPcm(pcm: FloatArray, length: Int = pcm.size, offset: Int = 0): StreamChunkResult
+    fun finalizeUtterance(): StreamChunkResult = finish()
+    fun finish(): StreamChunkResult
+}
+
+internal interface VoiceStreamingEngine {
+    val hasAedRescorer: Boolean get() = false
+    fun openStreamingSession(enableWhisperAgc: Boolean = true): VoiceStreamingSession
+}
 
 /**
  * Coordinates on-device Shrota Swara voice typing:
  *
  * - Captures 16 kHz mono PCM16 on [VoiceAudioRecorder]'s urgent-audio thread;
+ * - Serializes AudioRecord startup and teardown on a dedicated audio lifecycle executor;
  * - Buffers chunks through a bounded non-blocking [Channel] so audio capture never stalls;
- * - Runs ONNX Runtime streaming inference sequentially on a dedicated single-thread dispatcher;
- * - Tracks speech/silence with [VoiceActivityTracker] for automatic pause commit;
- * - Publishes immutable [VoiceTypingState] updates on the caller's main-thread [scope].
+ * - Runs VAD endpointing and ONNX Runtime streaming inference sequentially on [inferDispatcher];
+ * - Publishes immutable [VoiceTypingState] updates and final transcripts on the caller's main-thread [scope].
  */
 internal class VoiceTypingManager(
     private val scope: CoroutineScope,
     private val loadEngine: suspend () -> ShrotaAsrEngine?,
     private val onStateChanged: (VoiceTypingState) -> Unit,
     private val onFinalTranscript: (String) -> Unit,
-    private val recorderFactory: () -> VoiceAudioCapture = { VoiceAudioRecorder() },
+    private val recorderFactory: (() -> VoiceAudioCapture)? = null,
     private val inferenceDispatcher: CoroutineDispatcher? = null,
+    private val loadStreamingEngine: (suspend () -> VoiceStreamingEngine?)? = null,
+    private val isAedReady: () -> Boolean = { false },
 ) {
-    private data class AudioPacket(
-        val pcm: FloatArray,
-        val length: Int,
-        val meterLevel: Float,
-    )
+    private sealed interface LoopEvent {
+        class Audio(
+            val pcm: FloatArray,
+            val length: Int,
+            val meterLevel: Float,
+            val db: Double,
+        ) : LoopEvent
 
-    private val ownedExecutor = if (inferenceDispatcher == null) {
+        class FlushUtterance(
+            val trailingPunctuation: String?,
+        ) : LoopEvent
+    }
+
+    private val ownedExecutor: ExecutorService? = if (inferenceDispatcher == null) {
         Executors.newSingleThreadExecutor { r ->
             Thread(r, "shrota-asr-infer").apply { isDaemon = true }
         }
@@ -45,21 +70,28 @@ internal class VoiceTypingManager(
         null
     }
 
+    private val ownedAudioExecutor: ExecutorService? = if (recorderFactory == null) {
+        VoiceAudioRecorder.newLifecycleExecutor()
+    } else {
+        null
+    }
+
     private val inferDispatcher: CoroutineDispatcher =
         inferenceDispatcher ?: ownedExecutor!!.asCoroutineDispatcher()
 
-    private var activeRecorder: VoiceAudioCapture? = null
+    private val activeRecorder = AtomicReference<VoiceAudioCapture?>(null)
     private var sessionJob: Job? = null
-    private var audioChannel: Channel<AudioPacket>? = null
+    private var audioChannel: Channel<LoopEvent>? = null
+    @Volatile
     private var currentState: VoiceTypingState = VoiceTypingState()
-    private var generation: Long = 0L
+    private val generation = AtomicLong(0L)
 
     val state: VoiceTypingState get() = currentState
 
     fun start(systemFallbackAvailable: Boolean) {
         stopInternal(commitFinal = false, nextStatus = VoiceStatus.LOADING_MODEL, systemFallbackAvailable = systemFallbackAvailable)
-        val runGen = ++generation
-        val channel = Channel<AudioPacket>(capacity = 48, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        val runGen = generation.incrementAndGet()
+        val channel = Channel<LoopEvent>(capacity = 64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         audioChannel = channel
 
         emit(
@@ -68,19 +100,22 @@ internal class VoiceTypingManager(
                 partialText = "",
                 meterLevel = 0f,
                 isSpeaking = false,
-                errorMessage = null,
+                errorCode = null,
                 systemFallbackAvailable = systemFallbackAvailable,
+                aedRescorerReady = isAedReady(),
+                aedDownloading = currentState.aedDownloading,
             ),
         )
 
         sessionJob = scope.launch {
             val engine = try {
-                withContext(inferDispatcher) { loadEngine() }
+                withContext(inferDispatcher) { resolveStreamingEngine() }
             } catch (error: Throwable) {
+                if (error is CancellationException) throw error
                 KeyboardLog.e("Shrota Swara load failed", error)
                 null
             }
-            if (!isActive || runGen != generation) return@launch
+            if (!isActive || runGen != generation.get()) return@launch
 
             if (engine == null) {
                 emit(
@@ -88,33 +123,34 @@ internal class VoiceTypingManager(
                         status = VoiceStatus.ERROR,
                         meterLevel = 0f,
                         isSpeaking = false,
-                        errorMessage = "Voice model unavailable on this device",
+                        errorCode = VoiceErrorCode.MODEL_UNAVAILABLE,
+                        aedRescorerReady = isAedReady(),
                     ),
                 )
                 return@launch
             }
 
-            val recorder = recorderFactory()
-            activeRecorder = recorder
+            val recorder = createRecorder()
+            activeRecorder.getAndSet(recorder)?.stop()
             val started = recorder.start(
                 object : VoiceAudioCapture.Listener {
-                    override fun onAudioChunk(pcm: FloatArray, length: Int, meterLevel: Float) {
+                    override fun onAudioChunk(pcm: FloatArray, length: Int, meterLevel: Float, db: Double) {
                         // Copy slice so the audio thread can immediately reuse its read buffer.
                         val copy = pcm.copyOf(length)
-                        channel.trySend(AudioPacket(copy, length, meterLevel))
+                        channel.trySend(LoopEvent.Audio(copy, length, meterLevel, db))
                     }
 
-                    override fun onError(message: String, cause: Throwable?) {
-                        KeyboardLog.w("VoiceAudioRecorder error: $message")
+                    override fun onError(errorCode: VoiceErrorCode, detail: String?, cause: Throwable?) {
+                        KeyboardLog.w("VoiceAudioRecorder error: $errorCode${detail?.let { " ($it)" } ?: ""}")
                         scope.launch {
-                            if (runGen != generation) return@launch
+                            if (runGen != generation.get()) return@launch
                             stopInternal(commitFinal = false, nextStatus = VoiceStatus.ERROR, systemFallbackAvailable = systemFallbackAvailable)
                             emit(
                                 currentState.copy(
                                     status = VoiceStatus.ERROR,
                                     meterLevel = 0f,
                                     isSpeaking = false,
-                                    errorMessage = message,
+                                    errorCode = errorCode,
                                 ),
                             )
                         }
@@ -123,7 +159,7 @@ internal class VoiceTypingManager(
             )
 
             if (!started) {
-                activeRecorder = null
+                activeRecorder.compareAndSet(recorder, null)
                 return@launch
             }
 
@@ -132,31 +168,58 @@ internal class VoiceTypingManager(
                     status = VoiceStatus.LISTENING,
                     meterLevel = 0f,
                     isSpeaking = false,
-                    errorMessage = null,
+                    errorCode = null,
+                    aedRescorerReady = engine.hasAedRescorer || isAedReady(),
                 ),
             )
 
-            runStreamingLoop(engine, channel, runGen)
+            withContext(inferDispatcher) {
+                runStreamingLoop(engine, channel, runGen)
+            }
         }
     }
 
     /**
+     * Flushes the current partial utterance on the inference loop (optionally appending
+     * [trailingPunctuation] such as `।`, `,`, `?`, or `\n`) and keeps listening for
+     * subsequent sentences without stopping the microphone.
+     */
+    fun flushCurrentUtterance(trailingPunctuation: String? = null) {
+        if (currentState.status == VoiceStatus.LISTENING) {
+            audioChannel?.trySend(LoopEvent.FlushUtterance(trailingPunctuation))
+        }
+    }
+
+    /**
+     * Updates optional AED rescorer availability / download state shown in the VoicePanel.
+     */
+    fun setAedStatus(ready: Boolean, downloading: Boolean) {
+        emit(
+            currentState.copy(
+                aedRescorerReady = ready,
+                aedDownloading = downloading,
+            ),
+        )
+    }
+
+    /**
      * Stops microphone capture, flushes any remaining buffered audio through the final
-     * streaming chunk, and delivers the final transcript via [onFinalTranscript].
+     * streaming chunk, runs CTC beam search + AED rescoring, and delivers the final
+     * transcript via [onFinalTranscript].
      */
     fun stopAndCommit() {
-        val runGen = generation
-        val recorder = activeRecorder
-        activeRecorder = null
-        recorder?.stop()
+        val runGen = generation.get()
+        activeRecorder.getAndSet(null)?.stop()
         audioChannel?.close()
         if (currentState.status == VoiceStatus.LISTENING) {
             emit(currentState.copy(status = VoiceStatus.PROCESSING, meterLevel = 0f, isSpeaking = false))
         } else if (currentState.status != VoiceStatus.PROCESSING && currentState.partialText.isNotBlank()) {
-            val text = currentState.partialText.trim()
-            if (runGen == generation) {
+            val text = SpokenPunctuationMapper.apply(currentState.partialText.trim())
+            if (runGen == generation.get()) {
                 emit(currentState.copy(status = VoiceStatus.IDLE, partialText = "", meterLevel = 0f, isSpeaking = false))
-                onFinalTranscript(text)
+                if (text.isNotEmpty()) {
+                    onFinalTranscript(text)
+                }
             }
         }
     }
@@ -168,8 +231,14 @@ internal class VoiceTypingManager(
         stopInternal(commitFinal = false, nextStatus = VoiceStatus.IDLE, systemFallbackAvailable = currentState.systemFallbackAvailable)
     }
 
-    fun showPermissionRequired(systemFallbackAvailable: Boolean) {
+    fun showPermissionRequired(
+        systemFallbackAvailable: Boolean,
+        permanentlyDenied: Boolean = false,
+    ) {
         stopInternal(commitFinal = false, nextStatus = VoiceStatus.PERMISSION_REQUIRED, systemFallbackAvailable = systemFallbackAvailable)
+        if (permanentlyDenied) {
+            emit(currentState.copy(permissionPermanentlyDenied = true))
+        }
     }
 
     fun showModelNotDownloaded(systemFallbackAvailable: Boolean) {
@@ -192,7 +261,7 @@ internal class VoiceTypingManager(
         emit(
             currentState.copy(
                 status = VoiceStatus.DOWNLOADING_MODEL,
-                errorMessage = null,
+                errorCode = null,
                 systemFallbackAvailable = systemFallbackAvailable,
                 downloadProgress = progress.coerceIn(0f, 1f),
                 downloadedMb = downloadedMb.coerceAtLeast(0),
@@ -201,9 +270,9 @@ internal class VoiceTypingManager(
         )
     }
 
-    fun showError(message: String, systemFallbackAvailable: Boolean) {
+    fun showError(errorCode: VoiceErrorCode, systemFallbackAvailable: Boolean) {
         stopInternal(commitFinal = false, nextStatus = VoiceStatus.ERROR, systemFallbackAvailable = systemFallbackAvailable)
-        emit(currentState.copy(status = VoiceStatus.ERROR, errorMessage = message))
+        emit(currentState.copy(status = VoiceStatus.ERROR, errorCode = errorCode))
     }
 
     fun clearPartialText() {
@@ -214,114 +283,227 @@ internal class VoiceTypingManager(
 
     fun destroy() {
         cancel()
-        ownedExecutor?.shutdownNow()
+        ownedAudioExecutor?.shutdown()
+        ownedExecutor?.shutdown()
+    }
+
+    internal fun areOwnedExecutorsShutdown(): Boolean {
+        val inferShutdown = ownedExecutor?.isShutdown ?: true
+        val audioShutdown = ownedAudioExecutor?.isShutdown ?: true
+        return inferShutdown && audioShutdown
+    }
+
+    private fun createRecorder(): VoiceAudioCapture {
+        val customFactory = recorderFactory
+        if (customFactory != null) return customFactory()
+        return VoiceAudioRecorder(lifecycleExecutor = ownedAudioExecutor!!)
+    }
+
+    private suspend fun resolveStreamingEngine(): VoiceStreamingEngine? {
+        val customLoader = loadStreamingEngine
+        if (customLoader != null) return customLoader()
+        val engine = loadEngine() ?: return null
+        return ShrotaStreamingEngineAdapter(engine)
     }
 
     private suspend fun runStreamingLoop(
-        engine: ShrotaAsrEngine,
-        channel: Channel<AudioPacket>,
+        engine: VoiceStreamingEngine,
+        channel: Channel<LoopEvent>,
         runGen: Long,
     ) {
         val vad = VoiceActivityTracker()
-        var streamSession: ShrotaAsrEngine.StreamingSession? = null
+        var streamSession: VoiceStreamingSession? = null
         var lastPartial = ""
-        var autoStopped = false
         var timedOutSilent = false
+        val uiSeq = AtomicLong(0L)
+        val lastAppliedUiSeq = AtomicLong(0L)
 
         try {
-            streamSession = withContext(inferDispatcher) { engine.openStreamingSession(enableWhisperAgc = true) }
+            streamSession = engine.openStreamingSession(enableWhisperAgc = true)
 
-            for (packet in channel) {
-                if (runGen != generation) break
-                val vadSnap = vad.update(packet.pcm, packet.length)
-                val result = withContext(inferDispatcher) {
-                    streamSession.feedPcm(packet.pcm, packet.length)
-                }
-                if (runGen != generation) break
+            for (event in channel) {
+                if (runGen != generation.get()) break
+                when (event) {
+                    is LoopEvent.FlushUtterance -> {
+                        val finalized = streamSession.finalizeUtterance()
+                        if (runGen != generation.get()) break
+                        val baseText = finalized.text.trimEnd(' ', '\t').trimStart(' ', '\t')
+                        val punct = event.trailingPunctuation
+                        val combined = when {
+                            baseText.isEmpty() && !punct.isNullOrEmpty() -> punct
+                            baseText.isNotEmpty() && !punct.isNullOrEmpty() -> {
+                                if (baseText.endsWith(punct)) baseText else "$baseText$punct"
+                            }
+                            else -> baseText
+                        }
+                        vad.reset()
+                        lastPartial = ""
+                        val seq = uiSeq.incrementAndGet()
+                        scope.launch {
+                            if (runGen != generation.get()) return@launch
+                            advanceMonotonic(lastAppliedUiSeq, seq)
+                            emit(
+                                currentState.copy(
+                                    status = VoiceStatus.LISTENING,
+                                    partialText = "",
+                                    meterLevel = 0f,
+                                    isSpeaking = false,
+                                    errorCode = null,
+                                ),
+                            )
+                            if (combined.isNotEmpty()) {
+                                onFinalTranscript(combined)
+                            }
+                        }.join()
+                    }
 
-                val textChanged = result.text != lastPartial
-                if (textChanged) lastPartial = result.text
+                    is LoopEvent.Audio -> {
+                        val vadSnap = if (event.db.isNaN()) {
+                            vad.update(event.pcm, event.length)
+                        } else {
+                            vad.updateWithDb(event.db, event.length)
+                        }
+                        val result = streamSession.feedPcm(event.pcm, event.length)
+                        if (runGen != generation.get()) break
 
-                emit(
-                    currentState.copy(
-                        status = VoiceStatus.LISTENING,
-                        partialText = lastPartial,
-                        meterLevel = packet.meterLevel,
-                        isSpeaking = vadSnap.isSpeaking,
-                        errorMessage = null,
-                    ),
-                )
+                        val textChanged = result.text != lastPartial
+                        if (textChanged) lastPartial = result.text
 
-                if (vadSnap.shouldAutoStop && lastPartial.isNotBlank()) {
-                    autoStopped = true
-                    break
-                }
-                if (vadSnap.timedOutWithoutSpeech && lastPartial.isBlank()) {
-                    timedOutSilent = true
-                    break
+                        val partialSnapshot = lastPartial
+                        val meterSnapshot = event.meterLevel
+                        val speakingSnapshot = vadSnap.isSpeaking
+                        val seq = uiSeq.incrementAndGet()
+                        scope.launch {
+                            if (runGen != generation.get()) return@launch
+                            if (currentState.status != VoiceStatus.LISTENING) return@launch
+                            if (!advanceMonotonic(lastAppliedUiSeq, seq)) return@launch
+                            emit(
+                                currentState.copy(
+                                    status = VoiceStatus.LISTENING,
+                                    partialText = partialSnapshot,
+                                    meterLevel = meterSnapshot,
+                                    isSpeaking = speakingSnapshot,
+                                    errorCode = null,
+                                ),
+                            )
+                        }
+
+                        if (vadSnap.shouldAutoStop && lastPartial.isNotBlank()) {
+                            // Continuous multi-sentence commit: finalize this utterance with
+                            // CTC beam search + AED rescoring + spoken punctuation and keep listening.
+                            val finalized = streamSession.finalizeUtterance()
+                            if (runGen != generation.get()) break
+                            val committed = finalized.text.trimEnd(' ', '\t').trimStart(' ', '\t')
+                            vad.reset()
+                            lastPartial = ""
+                            val flushSeq = uiSeq.incrementAndGet()
+                            scope.launch {
+                                if (runGen != generation.get()) return@launch
+                                advanceMonotonic(lastAppliedUiSeq, flushSeq)
+                                emit(
+                                    currentState.copy(
+                                        status = VoiceStatus.LISTENING,
+                                        partialText = "",
+                                        meterLevel = 0f,
+                                        isSpeaking = false,
+                                        errorCode = null,
+                                    ),
+                                )
+                                if (committed.isNotEmpty()) {
+                                    onFinalTranscript(committed)
+                                }
+                            }.join()
+                            continue
+                        }
+                        if (vadSnap.timedOutWithoutSpeech && lastPartial.isBlank()) {
+                            timedOutSilent = true
+                            break
+                        }
+                    }
                 }
             }
 
             // Stop microphone before flushing the final chunk.
-            val recorder = activeRecorder
-            activeRecorder = null
-            recorder?.stop()
+            activeRecorder.getAndSet(null)?.stop()
 
-            if (runGen != generation) return
+            if (runGen != generation.get()) return
 
             if (timedOutSilent && lastPartial.isBlank()) {
+                emitOnScope(runGen) { current ->
+                    current.copy(
+                        status = VoiceStatus.IDLE,
+                        partialText = "",
+                        meterLevel = 0f,
+                        isSpeaking = false,
+                        errorCode = null,
+                        silenceTimedOut = true,
+                    )
+                }
+                return
+            }
+
+            emitOnScope(runGen) { current ->
+                current.copy(
+                    status = VoiceStatus.PROCESSING,
+                    meterLevel = 0f,
+                    isSpeaking = false,
+                )
+            }
+            val finalResult = streamSession.finish()
+            if (runGen != generation.get()) return
+
+            val finalText = finalResult.text.trimEnd(' ', '\t').trimStart(' ', '\t')
+            scope.launch {
+                if (runGen != generation.get()) return@launch
                 emit(
                     currentState.copy(
                         status = VoiceStatus.IDLE,
                         partialText = "",
                         meterLevel = 0f,
                         isSpeaking = false,
-                        errorMessage = null,
+                        errorCode = null,
                     ),
                 )
-                return
-            }
-
-            emit(currentState.copy(status = VoiceStatus.PROCESSING, meterLevel = 0f, isSpeaking = false))
-            val finalResult = withContext(inferDispatcher) {
-                streamSession.finish()
-            }
-            if (runGen != generation) return
-
-            val finalText = finalResult.text.trim()
-            emit(
-                currentState.copy(
-                    status = VoiceStatus.IDLE,
-                    partialText = "",
-                    meterLevel = 0f,
-                    isSpeaking = false,
-                    errorMessage = null,
-                ),
-            )
-            if (finalText.isNotEmpty()) {
-                onFinalTranscript(finalText)
-            } else if (!autoStopped) {
-                // Keep panel open in IDLE so user can tap mic again cleanly.
-            }
+                if (finalText.isNotEmpty()) {
+                    onFinalTranscript(finalText)
+                }
+            }.join()
         } catch (error: Throwable) {
-            if (runGen == generation) {
+            if (error is CancellationException) throw error
+            if (runGen == generation.get()) {
                 KeyboardLog.e("Shrota Swara streaming error", error)
-                emit(
-                    currentState.copy(
+                emitOnScope(runGen) { current ->
+                    current.copy(
                         status = VoiceStatus.ERROR,
                         meterLevel = 0f,
                         isSpeaking = false,
-                        errorMessage = error.message ?: "Voice recognition failed",
-                    ),
-                )
+                        errorCode = VoiceErrorCode.RECOGNITION_FAILED,
+                    )
+                }
             }
         } finally {
             val sessionToClose = streamSession
             if (sessionToClose != null) {
-                withContext(inferDispatcher) {
-                    runCatching { sessionToClose.close() }
-                }
+                runCatching { sessionToClose.close() }
             }
+        }
+    }
+
+    private suspend fun emitOnScope(
+        runGen: Long,
+        transform: (VoiceTypingState) -> VoiceTypingState,
+    ) {
+        scope.launch {
+            if (runGen != generation.get()) return@launch
+            emit(transform(currentState))
+        }.join()
+    }
+
+    private fun advanceMonotonic(cursor: AtomicLong, next: Long): Boolean {
+        while (true) {
+            val prev = cursor.get()
+            if (next <= prev) return false
+            if (cursor.compareAndSet(prev, next)) return true
         }
     }
 
@@ -331,11 +513,9 @@ internal class VoiceTypingManager(
         systemFallbackAvailable: Boolean,
     ) {
         if (!commitFinal) {
-            generation++
+            generation.incrementAndGet()
         }
-        val recorder = activeRecorder
-        activeRecorder = null
-        recorder?.stop()
+        activeRecorder.getAndSet(null)?.stop()
         audioChannel?.close()
         audioChannel = null
         if (!commitFinal) {
@@ -348,8 +528,10 @@ internal class VoiceTypingManager(
                 partialText = "",
                 meterLevel = 0f,
                 isSpeaking = false,
-                errorMessage = null,
+                errorCode = null,
                 systemFallbackAvailable = systemFallbackAvailable,
+                aedRescorerReady = isAedReady(),
+                aedDownloading = currentState.aedDownloading,
             ),
         )
     }
@@ -357,5 +539,29 @@ internal class VoiceTypingManager(
     private fun emit(next: VoiceTypingState) {
         currentState = next
         onStateChanged(next)
+    }
+
+    private class ShrotaStreamingEngineAdapter(
+        private val engine: ShrotaAsrEngine,
+    ) : VoiceStreamingEngine {
+        override val hasAedRescorer: Boolean get() = engine.hasAedRescorer
+
+        override fun openStreamingSession(enableWhisperAgc: Boolean): VoiceStreamingSession {
+            val session = engine.openStreamingSession(enableWhisperAgc = enableWhisperAgc)
+            return object : VoiceStreamingSession {
+                override fun feedPcm(pcm: FloatArray, length: Int, offset: Int): StreamChunkResult =
+                    session.feedPcm(pcm, length, offset)
+
+                override fun finalizeUtterance(): StreamChunkResult = session.finalizeUtterance()
+
+                override fun finish(): StreamChunkResult = session.finish()
+
+                override fun close() = session.close()
+            }
+        }
+    }
+
+    companion object {
+        const val SILENCE_TIMEOUT_MESSAGE = "No speech heard. Tap Speak to try again."
     }
 }

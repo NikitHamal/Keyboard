@@ -42,6 +42,21 @@ interface Neural {
 interface CtxScorer {
     val vocab: Map<String, Int>
     fun score(win: IntArray, cand: IntArray): FloatArray
+
+    /** When set and it returns true, long computations abort with [TlmStale] (a newer keystroke superseded the request). */
+    var stale: (() -> Boolean)?
+        get() = null
+        set(_) {}
+
+    /** Native pointer to an atomic generation counter polled lock-free by C++ loops (0L disables native polling). */
+    var cancelFlagPtr: Long
+        get() = 0L
+        set(_) {}
+
+    /** Expected generation value for [cancelFlagPtr]; mismatch triggers [TlmStale]. */
+    var expectedGeneration: Long
+        get() = 0L
+        set(_) {}
 }
 
 object Keys {
@@ -106,15 +121,31 @@ object Keys {
         }
         if (!hasLetter) return ""
 
-        // Filter to lowercase ASCII letters (plus '6' since hasLetter is true).
+        // Filter to lowercase ASCII letters (plus '6' since hasLetter is true)
+        // and collapse runs of 3+ identical lowercase ASCII letters to one character.
         val clean = CharArray(len)
         var n = 0
+        var runChar = '\u0000'
+        var runLen = 0
         for (i in 0 until len) {
-            val c = r[i]
-            when {
-                c in 'a'..'z' -> clean[n++] = c
-                c in 'A'..'Z' -> clean[n++] = (c.code + 32).toChar()
-                c == '6' -> clean[n++] = '6'
+            val raw = r[i]
+            val c = when {
+                raw in 'a'..'z' -> raw
+                raw in 'A'..'Z' -> (raw.code + 32).toChar()
+                raw == '6' -> '6'
+                else -> continue
+            }
+            if (c in 'a'..'z' && c == runChar) {
+                runLen++
+                if (runLen == 3) {
+                    n--
+                } else if (runLen < 3) {
+                    clean[n++] = c
+                }
+            } else {
+                runChar = c
+                runLen = 1
+                clean[n++] = c
             }
         }
         if (n == 0) return ""
@@ -355,6 +386,130 @@ class TlmLexicon {
         sortedKeys = keys
     }
 
+    /**
+     * Encodes this lexicon into the versioned `TLX1` binary format verified by
+     * [TlmLexicon] (bytes, expectedSourceSize, expectedSourceCrc32).
+     */
+    fun encodeTlx1(sourceSize: Int, sourceCrc32: Int): ByteArray {
+        val rows = freq.entries
+            .map { it.key to it.value }
+            .sortedWith(compareBy<Pair<String, Int>>({ -it.second }, { it.first }))
+        val wordToId = HashMap<String, Int>(hashCapacity(rows.size))
+        for (i in rows.indices) {
+            wordToId[rows[i].first] = i
+        }
+
+        val initialCapacity = if (sourceSize > 0) (sourceSize * 2).coerceAtLeast(1024) else 4096
+        val out = TlxByteBuffer(initialCapacity)
+
+        fun writeIntLe(v: Int) {
+            out.write(v and 0xFF)
+            out.write((v ushr 8) and 0xFF)
+            out.write((v ushr 16) and 0xFF)
+            out.write((v ushr 24) and 0xFF)
+        }
+
+        fun writeVarInt(v0: Int) {
+            require(v0 >= 0) { "Negative varint value: $v0" }
+            var v = v0
+            while (v >= 0x80) {
+                out.write((v and 0x7F) or 0x80)
+                v = v ushr 7
+            }
+            out.write(v)
+        }
+
+        fun writeUtf8(s: String) {
+            val b = s.toByteArray(Charsets.UTF_8)
+            writeVarInt(b.size)
+            out.write(b)
+        }
+
+        // Header: magic "TLX1" + sourceSize + sourceCrc32
+        out.write('T'.code)
+        out.write('L'.code)
+        out.write('X'.code)
+        out.write('1'.code)
+        writeIntLe(sourceSize)
+        writeIntLe(sourceCrc32)
+
+        // Word table (sorted by -freq, word)
+        writeVarInt(rows.size)
+        if (rows.isNotEmpty()) {
+            var prevFreq = rows[0].second
+            writeVarInt(prevFreq)
+            for (i in rows.indices) {
+                val (w, f) = rows[i]
+                writeUtf8(w)
+                if (i > 0) {
+                    writeVarInt(prevFreq - f)
+                    prevFreq = f
+                }
+            }
+        }
+
+        // full + sortedKeys
+        val sortedFullKeys = sortedKeys
+        val sameAsFullKeys = HashSet<String>(hashCapacity(sortedFullKeys.size))
+        for (k in sortedFullKeys) {
+            if ('n' !in k && nn[k] == full[k]) sameAsFullKeys.add(k)
+        }
+        writeVarInt(sortedFullKeys.size)
+        writeVarInt(nn.size)
+        for (k in sortedFullKeys) {
+            writeUtf8(k)
+            val words = full.getValue(k)
+            val same = k in sameAsFullKeys
+            writeVarInt((words.size shl 1) or (if (same) 1 else 0))
+            var prev = 0
+            for (w in words) {
+                val wid = wordToId.getValue(w)
+                writeVarInt(wid - prev)
+                prev = wid
+            }
+        }
+
+        // Remaining nn entries not identical to full[k]
+        val extraNnKeys = nn.keys.filter { it !in sameAsFullKeys }.sorted()
+        writeVarInt(extraNnKeys.size)
+        for (k in extraNnKeys) {
+            writeUtf8(k)
+            val words = nn.getValue(k)
+            writeVarInt(words.size)
+            var prev = 0
+            for (w in words) {
+                val wid = wordToId.getValue(w)
+                writeVarInt(wid - prev)
+                prev = wid
+            }
+        }
+
+        // snap entries ordered by ascending wordId
+        val snapEntries = snap.entries
+            .map { (k, w) -> k to wordToId.getValue(w) }
+            .sortedBy { it.second }
+        writeVarInt(snapEntries.size)
+        var prevWid = -1
+        for ((k, wid) in snapEntries) {
+            writeVarInt(wid - prevWid - 1)
+            prevWid = wid
+            if (k == rows[wid].first) {
+                writeVarInt(0)
+            } else {
+                writeUtf8(k)
+            }
+        }
+
+        // Footer CRC32 computed in-place over the buffer to avoid an extra full copy
+        val crc = out.crc32()
+        writeIntLe(crc)
+        return out.toByteArray()
+    }
+
+    private class TlxByteBuffer(initialCapacity: Int) : java.io.ByteArrayOutputStream(initialCapacity) {
+        fun crc32(): Int = java.util.zip.CRC32().apply { update(buf, 0, count) }.value.toInt()
+    }
+
     private class TlxCursor(private val bytes: ByteArray, private val limit: Int) {
         var pos = 12
 
@@ -470,18 +625,18 @@ private val IRAHE_ROMAN = Regex("irahe(chh|x)")
 private val SAK_RE = Regex("^सक(ेको|ेका|्यो|ियो|ेँ|्यौं|ेछ|्छ|्छु|ेन)")
 private val PAR_TAIL_RE = Regex("(्न|ान|उन)$")
 private val PARA_RE = Regex("^paraa?$")
-private val NORM_VOWEL_RE = Regex("([aeiou])\\1{3,}")
-private val NORM_CONS_RE = Regex("([^aeiou])\\1{3,}")
+private val NORM_RUN_RE = Regex("([a-zA-Z])\\1{2,}")
 private val ALT_YE_RE = Regex("^ye(?=[a-z]{2})")
 private val ALT_TE_RE = Regex("^te(?=[sht])")
 private val ALT_IRAKHE_RE = Regex("irakhe")
 private val ALT_EY_RE = Regex("([bcdfghjklmnpqrstvwxz])ey(?=$|[bcdfghjklmnpqrstvwxz])")
 private val ALT_SIX_RE = Regex("6(?=[aeiou])")
-private val NEPALI_6_RE = Regex("^[A-Za-z]*6[aeiouAEIOU][A-Za-z']*$")
-private val WORD_RE = Regex("^(?:6(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_']*$")
+private val NEPALI_6_RE = Regex("^[A-Za-z]*6[aeiouAEIOU][A-Za-z'\u2019]*$")
+private val WORD_RE = Regex("^(?:6(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_'\u2019]*$")
+private val EN_CONTRACTION_RE = Regex("^(?:[a-z]+n't+|[a-z]+'(?:s+|m+|re+|ve+|ll+|d+)|y'a+ll+)$")
 private val NUM_RE = Regex("^\\d+(?:[.,]\\d+)*$")
 private val TOKEN_RE = Regex(
-    """[Hh][Tt][Tt][Pp][Ss]?://\S+|[Ww][Ww][Ww]\.\S+|[\p{L}\p{M}\p{N}_.+-]+@[\p{L}\p{M}\p{N}_-]+\.[\p{L}\p{M}\p{N}_.-]+|[#@][\p{L}\p{M}\p{N}_]+|(?:6(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_]*(?:'+[A-Za-z0-9_]+)*|\d+(?:[.,]\d+)*|\s+|[\s\S]""",
+    """[Hh][Tt][Tt][Pp][Ss]?://\S+|[Ww][Ww][Ww]\.\S+|[\p{L}\p{M}\p{N}_.+-]+@[\p{L}\p{M}\p{N}_-]+\.[\p{L}\p{M}\p{N}_.-]+|[#@][\p{L}\p{M}\p{N}_]+|(?:6(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_]*(?:['\u2019]+[A-Za-z0-9_]+)*|\d+(?:[.,]\d+)*|\s+|[\s\S]""",
 )
 private val LEFT_TOKEN_RE = Regex("\\s+|[।?!,;:]|[^\\s।?!,;:]+")
 
@@ -494,8 +649,8 @@ private fun isWs(s: String): Boolean {
 private fun isDeva(c: Char) = c in '\u0900'..'\u097F'
 private fun isDevl(c: Char) = c in '\u0900'..'\u0963' || c in '\u0971'..'\u097F'
 
-/** s14 informal typing: collapse elongation (paraaaa -> paraa). */
-fun normRoman(w: String): String = NORM_CONS_RE.replace(NORM_VOWEL_RE.replace(w, "$1$1"), "$1")
+/** s14 informal typing: collapse 3+ repeated ASCII letter runs to one character (paraaaa -> para, merooo -> mero). */
+fun normRoman(w: String): String = NORM_RUN_RE.replace(w, "$1")
 
 /** s14 chat conventions (ye->ya, te->tya, v->bh, -ey->-e, eo->yo, 6->chh) so the model can score words typed the way people text. */
 fun altRoman(w: String): String {
@@ -548,11 +703,11 @@ class HybridEngine(
     private val combinedKeep: Set<String> = if (chatKeepWords.isEmpty()) baseKeep else baseKeep + chatKeepWords
 
     @Volatile
-    private var activeKeep: Set<String> = baseKeep
+    private var activeKeep: Set<String> = combinedKeep
 
     /** When enabled, Nepanglish chat slang tokens (keep_tiers.chat) stay in Latin by default on the next keystroke. */
     @Volatile
-    var chatKeepEnabled: Boolean = false
+    var chatKeepEnabled: Boolean = true
         set(value) {
             if (field == value) return
             field = value
@@ -830,7 +985,8 @@ class HybridEngine(
 
     private fun isWord(t: String): Boolean {
         if (!WORD_RE.matches(t)) return false
-        if (t.any { it.isDigit() } && (!NEPALI_6_RE.matches(t) || t.equals("6am", ignoreCase = true))) return false
+        val norm = t.replace('\u2019', '\'')
+        if (norm.any { it.isDigit() } && (!NEPALI_6_RE.matches(norm) || norm.equals("6am", ignoreCase = true))) return false
         if (keepsLatin(t)) return false
         return true
     }
@@ -888,12 +1044,12 @@ class HybridEngine(
                     (g.out == "प्रति" && (prevOut in pratiNot || prevOut.endsWith("एको") || prevOut.endsWith("एका") || prevOut.endsWith("एकी") || prevOut in particles)) ||
                     (g.out == "भन्दा" && (prevOut in particles || prevOut in bhandaNot || prevOut.endsWith("एर"))) ||
                     (g.out == "मा" && (prevOut in particles || maJoinNot.any { prevOut.endsWith(it) }))
-                ) { res.add(g); where[i] = res.size - 1; head[res.size - 1] = i }
+                ) { res.add(g.copy()); where[i] = res.size - 1; head[res.size - 1] = i }
                 else {
                     res.removeAt(n - 1); val pv = res.last(); val s = g.out
                     pv.out += s; pv.src += " " + g.src; pv.alts = listOf(pv.out) + pv.alts.drop(1).map { a -> a + s }; where[i] = res.size - 1
                 }
-            } else { res.add(g); where[i] = res.size - 1; head[res.size - 1] = i }
+            } else { res.add(g.copy()); where[i] = res.size - 1; head[res.size - 1] = i }
         }
         return Joined(res, where, head)
     }
@@ -1173,6 +1329,11 @@ class HybridEngine(
             it.cancelFlagPtr = cancelFlagPtr
             it.expectedGeneration = expectedGen
         }
+        ctx?.let {
+            it.stale = stale
+            it.cancelFlagPtr = cancelFlagPtr
+            it.expectedGeneration = expectedGen
+        }
         try {
             return suggestInner(left, roman, n, byakaran, deep)
         } finally {
@@ -1180,6 +1341,11 @@ class HybridEngine(
             neural.cancelFlagPtr = 0L
             neural.expectedGeneration = 0L
             ensemble?.let {
+                it.stale = null
+                it.cancelFlagPtr = 0L
+                it.expectedGeneration = 0L
+            }
+            ctx?.let {
                 it.stale = null
                 it.cancelFlagPtr = 0L
                 it.expectedGeneration = 0L
@@ -1219,8 +1385,11 @@ class HybridEngine(
         return Suggestion(words, joins, pending)
     }
 
-    /** English/technical tokens (email, app, NEB ...) stay Latin: the literal chip leads for these. */
-    fun keepsLatin(t: String) = t.lowercase().trimEnd('\'') in activeKeep || (t.length >= 2 && t == t.uppercase())
+    /** English/technical tokens (email, app, NEB ...) and English contractions/possessives stay Latin: the literal chip leads for these. */
+    fun keepsLatin(t: String): Boolean {
+        val k = t.replace('\u2019', '\'').lowercase().trimEnd('\'')
+        return k in activeKeep || ('\'' in k && EN_CONTRACTION_RE.matches(k)) || (t.length >= 2 && t == t.uppercase())
+    }
 
     fun transliterate(text: String, byakaran: Boolean = true): String = analyze(text, byakaran).joinToString("") { it.out }
 }

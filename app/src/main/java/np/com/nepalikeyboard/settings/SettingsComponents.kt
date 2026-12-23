@@ -29,15 +29,19 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.content.Context
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import np.com.nepalikeyboard.R
+import np.com.nepalikeyboard.data.AppLanguage
 import np.com.nepalikeyboard.data.SettingsRepository
 import np.com.nepalikeyboard.ime.ImeRuntime
 import np.com.nepalikeyboard.ui.theme.*
+import np.com.nepalikeyboard.util.AppLocaleManager
 
 @Stable
 class SettingsWriter(
+    private val context: Context,
     private val scope: CoroutineScope,
     private val runtime: ImeRuntime,
 ) {
@@ -48,9 +52,21 @@ class SettingsWriter(
         scope.launch { block(repo) }
     }
 
+    fun setAppLanguage(language: AppLanguage) {
+        scope.launch {
+            runtime.settings.setAppLanguage(language)
+            AppLocaleManager.applySystemAppLocale(context, language)
+        }
+    }
+
     fun setOnboardingCompleted(value: Boolean) = write { it.setOnboardingCompleted(value) }
 
-    fun resetAll() = write { it.resetToDefaults() }
+    fun resetAll() {
+        scope.launch {
+            runtime.settings.resetToDefaults()
+            AppLocaleManager.applySystemAppLocale(context, AppLanguage.SYSTEM)
+        }
+    }
 
     fun addPersonalWord(word: String, roman: String) {
         runtime.learning.addPersonalWord(word.trim(), roman.trim())
@@ -72,7 +88,10 @@ class SettingsWriter(
 fun rememberSettingsWriter(): SettingsWriter {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    return remember(context, scope) { SettingsWriter(scope, ImeRuntime.get(context)) }
+    return remember(context, scope) {
+        val appContext = context.applicationContext
+        SettingsWriter(appContext, scope, ImeRuntime.get(appContext))
+    }
 }
 
 @Composable

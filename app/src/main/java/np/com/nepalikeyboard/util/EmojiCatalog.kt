@@ -761,4 +761,147 @@ object EmojiCatalog {
 
     fun entriesFor(category: EmojiCategory): List<EmojiEntry> =
         byCategory[category] ?: emptyList()
+
+    private const val VARIATION_SELECTOR_16 = 0xFE0F
+    private const val ZWJ = 0x200D
+    private const val FITZPATRICK_FIRST = 0x1F3FB
+    private const val FITZPATRICK_LAST = 0x1F3FF
+
+    private val SKIN_TONE_MODIFIERS: List<String> = listOf(
+        "\uD83C\uDFFB", // Light
+        "\uD83C\uDFFC", // Medium-Light
+        "\uD83C\uDFFD", // Medium
+        "\uD83C\uDFFE", // Medium-Dark
+        "\uD83C\uDFFF", // Dark
+    )
+
+    /**
+     * Unicode Emoji_Modifier_Base codepoints present in the catalog (hands, people, and sports).
+     * Non-human or silhouette emojis (e.g. ghost, skull, bust, family, flags) are excluded.
+     */
+    private val SKIN_TONE_BASES: Set<Int> = setOf(
+        // Hands & gestures
+        0x261D, // ☝️ index pointing up
+        0x270A, // ✊ raised fist
+        0x270B, // ✋ raised hand
+        0x270C, // ✌️ victory hand
+        0x270D, // ✍️ writing hand
+        0x1F446, // 👆 backhand index pointing up
+        0x1F447, // 👇 backhand index pointing down
+        0x1F448, // 👈 backhand index pointing left
+        0x1F449, // 👉 backhand index pointing right
+        0x1F44A, // 👊 oncoming fist
+        0x1F44B, // 👋 waving hand
+        0x1F44C, // 👌 OK hand
+        0x1F44D, // 👍 thumbs up
+        0x1F44E, // 👎 thumbs down
+        0x1F44F, // 👏 clapping hands
+        0x1F450, // 👐 open hands
+        0x1F485, // 💅 nail polish
+        0x1F4AA, // 💪 flexed biceps
+        0x1F590, // 🖐️ hand with fingers splayed
+        0x1F64C, // 🙌 raising hands
+        0x1F64F, // 🙏 folded hands
+        0x1F90C, // 🤌 pinched fingers
+        0x1F918, // 🤘 sign of the horns
+        0x1F91A, // 🤚 raised back of hand
+        0x1F91B, // 🤛 left-facing fist
+        0x1F91C, // 🤜 right-facing fist
+        0x1F91D, // 🤝 handshake
+        0x1F91E, // 🤞 crossed fingers
+        0x1F91F, // 🤟 love-you gesture
+        0x1F932, // 🤲 palms up together
+        0x1F933, // 🤳 selfie
+        // People & roles
+        0x1F466, // 👦 boy
+        0x1F467, // 👧 girl
+        0x1F468, // 👨 man (and ZWJ professions)
+        0x1F469, // 👩 woman (and ZWJ professions)
+        0x1F46E, // 👮 police officer
+        0x1F474, // 👴 older man
+        0x1F475, // 👵 older woman
+        0x1F476, // 👶 baby
+        0x1F477, // 👷 construction worker (and ZWJ)
+        0x1F478, // 👸 princess
+        0x1F482, // 💂 guard
+        0x1F483, // 💃 woman dancing
+        0x1F575, // 🕵️ detective
+        0x1F57A, // 🕺 man dancing
+        0x1F645, // 🙅 person gesturing no
+        0x1F646, // 🙆 person gesturing ok
+        0x1F64D, // 🙍 person frowning
+        0x1F64E, // 🙎 person pouting
+        0x1F934, // 🤴 prince
+        0x1F9D1, // 🧑 person (and ZWJ professions)
+        0x1F9D9, // 🧙 mage
+        0x1F9DD, // 🧝 elf
+        // Sports / activities
+        0x1F3C2, // 🏂 snowboarder
+        0x1F3C4, // 🏄 person surfing
+        0x1F3C7, // 🏇 horse racing
+        0x1F3CA, // 🏊 person swimming
+        0x1F3CB, // 🏋️ person lifting weights
+        0x1F6B5, // 🚵 person mountain biking
+        0x1F938, // 🤸 person cartwheeling
+        0x1F93D, // 🤽 person playing water polo
+        0x1F93E, // 🤾 person playing handball
+    )
+
+    /** Codepoints whose unmodified default emoji presentation uses trailing U+FE0F. */
+    private val FE0F_DEFAULT_BASES: Set<Int> = setOf(
+        0x261D,
+        0x270C,
+        0x270D,
+        0x1F575,
+        0x1F590,
+        0x1F3CB,
+    )
+
+    /**
+     * Returns `[default, light, mediumLight, medium, mediumDark, dark]` Fitzpatrick
+     * skin-tone variants (`U+1F3FB`..`U+1F3FF`) for eligible hand and person emojis,
+     * or an empty list if [emoji] does not support skin-tone modifiers.
+     *
+     * Handles trailing `U+FE0F` variation selectors (stripping `U+FE0F` before the
+     * modifier per UTS #51) and multi-codepoint ZWJ sequences (inserting the modifier
+     * immediately before `U+200D` while preserving the rest of the sequence).
+     */
+    fun skinToneVariants(emoji: String): List<String> {
+        if (emoji.isEmpty()) return emptyList()
+        val baseCp = emoji.codePointAt(0)
+        if (baseCp !in SKIN_TONE_BASES) return emptyList()
+
+        val firstLen = Character.charCount(baseCp)
+        val basePart = emoji.substring(0, firstLen)
+
+        var cursor = firstLen
+        var hadSkinTone = false
+        while (cursor < emoji.length) {
+            val cp = emoji.codePointAt(cursor)
+            when {
+                cp == VARIATION_SELECTOR_16 -> cursor += Character.charCount(cp)
+                cp in FITZPATRICK_FIRST..FITZPATRICK_LAST -> {
+                    hadSkinTone = true
+                    cursor += Character.charCount(cp)
+                }
+                else -> break
+            }
+        }
+        val rest = emoji.substring(cursor)
+        if (rest.isNotEmpty() && rest.codePointAt(0) != ZWJ) return emptyList()
+
+        val defaultBase = if (!hadSkinTone) {
+            emoji
+        } else {
+            val vs = if (baseCp in FE0F_DEFAULT_BASES) "\uFE0F" else ""
+            basePart + vs + rest
+        }
+
+        val variants = ArrayList<String>(1 + SKIN_TONE_MODIFIERS.size)
+        variants += defaultBase
+        for (modifier in SKIN_TONE_MODIFIERS) {
+            variants += basePart + modifier + rest
+        }
+        return variants
+    }
 }

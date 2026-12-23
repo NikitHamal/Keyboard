@@ -22,6 +22,33 @@ public protocol TextDocumentSink: AnyObject {
     var documentContextBeforeInput: String? { get }
     func insertText(_ text: String)
     func deleteBackward()
+    func adjustTextPosition(byCharacterOffset offset: Int)
+}
+
+/// Pure-Swift horizontal drag quantizer for spacebar trackpad cursor movement.
+/// Accumulates fractional drag points so slow and fast drags move the cursor smoothly without drift.
+public struct TrackpadCursorStepper: Equatable, Sendable {
+    public let pointsPerCharacter: Double
+    private var residualPoints: Double = 0
+
+    public init(pointsPerCharacter: Double = 10.0) {
+        self.pointsPerCharacter = max(1.0, pointsPerCharacter)
+    }
+
+    /// Consumes a horizontal drag delta in points and returns the discrete character offset to apply.
+    public mutating func consume(deltaX: Double) -> Int {
+        residualPoints += deltaX
+        let steps = Int((residualPoints / pointsPerCharacter).rounded(.towardZero))
+        if steps != 0 {
+            residualPoints -= Double(steps) * pointsPerCharacter
+        }
+        return steps
+    }
+
+    /// Clears any accumulated sub-character remainder when trackpad mode starts or ends.
+    public mutating func reset() {
+        residualPoints = 0
+    }
 }
 
 /// Pure-Swift Romanized Nepali composing controller for iOS `UIInputViewController`.
@@ -134,6 +161,15 @@ public final class RomanComposer {
     public func commitChip(_ chip: CandidateChip, appendSpace: Bool = true, in proxy: TextDocumentSink) {
         let shouldJoin = joinPadayog && !chip.isLiteral && chip.joinPrev
         commitWord(chip.text, joinPrev: shouldJoin, trailing: appendSpace ? " " : "", in: proxy)
+    }
+
+    /// Commits any active composition cleanly (without trailing text) and moves the text cursor by `offset` characters.
+    public func moveCursor(byCharacterOffset offset: Int, in proxy: TextDocumentSink) {
+        if isComposing {
+            commitPrimary(trailing: "", in: proxy)
+        }
+        guard offset != 0 else { return }
+        proxy.adjustTextPosition(byCharacterOffset: offset)
     }
 
     /// Resets composition state (e.g., on external caret move, editor change, or script switch).

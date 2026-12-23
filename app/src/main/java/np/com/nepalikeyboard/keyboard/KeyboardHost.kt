@@ -65,6 +65,7 @@ import np.com.nepalikeyboard.ime.KeyboardActionSink
 import np.com.nepalikeyboard.ime.KeyboardMode
 import np.com.nepalikeyboard.ui.theme.KeyboardTokens
 import np.com.nepalikeyboard.ui.theme.LocalKeyboardTokens
+import np.com.nepalikeyboard.util.EmojiCatalog
 
 /**
  * The complete keyboard window.
@@ -123,6 +124,9 @@ fun KeyboardHost(
     }
     val actionLabel = state.customActionLabel ?: stringResource(state.actionLabelRes)
     var moreExpanded by remember(state.panel, state.toolbarVisible) { mutableStateOf(false) }
+    var searchSkinToneTarget by remember(state.panel, state.emojiSearchActive, state.emojiQuery) {
+        mutableStateOf<String?>(null)
+    }
 
     Column(
         modifier = modifier
@@ -153,11 +157,56 @@ fun KeyboardHost(
                 .weight(1f),
         ) {
             when (state.panel) {
-                ImePanel.EMOJI -> EmojiPanel(
-                    state = state,
-                    sink = sink,
-                    modifier = Modifier.fillMaxSize(),
-                )
+                ImePanel.EMOJI -> if (state.emojiSearchActive) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        EmojiSearchStrip(
+                            state = state,
+                            sink = sink,
+                            onOpenSkinTones = { searchSkinToneTarget = it },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OneHandedFrame(
+                            side = state.oneHanded,
+                            widthFraction = state.oneHandedWidthFraction,
+                            tokens = tokens,
+                            onExpand = { sink.onOneHandedChanged(OneHandedSide.OFF) },
+                            onSwitchSide = {
+                                sink.onOneHandedChanged(
+                                    if (state.oneHanded == OneHandedSide.LEFT) {
+                                        OneHandedSide.RIGHT
+                                    } else {
+                                        OneHandedSide.LEFT
+                                    },
+                                )
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                        ) {
+                            val layout = state.layout
+                            if (layout == null) {
+                                Box(Modifier.fillMaxSize())
+                            } else {
+                                KeyboardSurface(
+                                    layout = layout,
+                                    interaction = interaction,
+                                    sink = sink,
+                                    gestureConfig = gestureConfig,
+                                    feedback = feedback,
+                                    actionLabel = actionLabel,
+                                    scriptLabel = scriptLabel,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    EmojiPanel(
+                        state = state,
+                        sink = sink,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
 
                 ImePanel.CLIPBOARD -> ClipboardPanel(
                     state = state,
@@ -214,6 +263,25 @@ fun KeyboardHost(
                             modifier = Modifier.fillMaxSize(),
                         )
                     }
+                }
+            }
+
+            val activeSearchSkinTarget = searchSkinToneTarget
+            if (state.panel == ImePanel.EMOJI && state.emojiSearchActive && activeSearchSkinTarget != null) {
+                val variants = remember(activeSearchSkinTarget) {
+                    EmojiCatalog.skinToneVariants(activeSearchSkinTarget)
+                }
+                if (variants.isNotEmpty()) {
+                    SkinTonePickerOverlay(
+                        variants = variants,
+                        tokens = tokens,
+                        onSelect = { chosen ->
+                            searchSkinToneTarget = null
+                            sink.onEmojiSelected(chosen)
+                        },
+                        onDismiss = { searchSkinToneTarget = null },
+                        modifier = Modifier.fillMaxSize(),
+                    )
                 }
             }
 
