@@ -137,6 +137,8 @@ class SettingsRepository(
 
     suspend fun setVoiceDownloadWifiOnly(value: Boolean) = write(Keys.VOICE_DOWNLOAD_WIFI_ONLY, value)
 
+    suspend fun setVoiceKeepEnglish(value: Boolean) = write(Keys.VOICE_KEEP_ENGLISH, value)
+
     suspend fun setAppLanguage(value: AppLanguage) = write(Keys.APP_LANGUAGE, value.name)
 
     suspend fun setOnboardingCompleted(value: Boolean) = write(Keys.ONBOARDING_DONE, value)
@@ -192,6 +194,7 @@ class SettingsRepository(
             longPressSymbols = prefs[Keys.LONG_PRESS_SYMBOLS] ?: defaults.longPressSymbols,
             clipboardEnabled = prefs[Keys.CLIPBOARD_ENABLED] ?: defaults.clipboardEnabled,
             voiceDownloadWifiOnly = prefs[Keys.VOICE_DOWNLOAD_WIFI_ONLY] ?: defaults.voiceDownloadWifiOnly,
+            voiceKeepEnglish = prefs[Keys.VOICE_KEEP_ENGLISH] ?: defaults.voiceKeepEnglish,
             appLanguage = prefs[Keys.APP_LANGUAGE].toEnumOr(defaults.appLanguage),
             onboardingCompleted = prefs[Keys.ONBOARDING_DONE] ?: defaults.onboardingCompleted,
             schemaVersion = version,
@@ -227,6 +230,7 @@ class SettingsRepository(
         val LONG_PRESS_SYMBOLS = booleanPreferencesKey("long_press_symbols")
         val CLIPBOARD_ENABLED = booleanPreferencesKey("clipboard_enabled")
         val VOICE_DOWNLOAD_WIFI_ONLY = booleanPreferencesKey("voice_download_wifi_only")
+        val VOICE_KEEP_ENGLISH = booleanPreferencesKey("voice_keep_english")
         val APP_LANGUAGE = stringPreferencesKey("app_language")
         val ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
     }

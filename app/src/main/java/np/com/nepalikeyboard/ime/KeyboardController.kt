@@ -140,6 +140,14 @@ internal class KeyboardController(
             commitVoiceTranscript(text)
         },
         isAedReady = { runtime.isAedRescorerReady() },
+        isEnglishKeepEnabled = { snapshot.voiceKeepEnglish },
+        onFinalTranscriptWithOriginal = { text, originalDevanagariText, englishKeepCount ->
+            commitVoiceTranscript(
+                text = text,
+                originalDevanagariText = originalDevanagariText,
+                englishKeepCount = englishKeepCount,
+            )
+        },
     )
 
     private var handwriting = HandwritingState()
@@ -238,6 +246,7 @@ internal class KeyboardController(
         }
         oneHanded = settings.oneHanded
         runtime.tlm?.chatKeepEnabled = settings.nepanglishChatKeep
+        voiceManager.setKeepEnglishEnabled(settings.voiceKeepEnglish)
         if ((settings.autoTransliterate != previous.autoTransliterate ||
                 settings.nepanglishChatKeep != previous.nepanglishChatKeep) && composer.hasRomanInput
         ) {
@@ -1511,6 +1520,19 @@ internal class KeyboardController(
                     originalText = active.originalText,
                 )
             }
+
+            UndoKind.VOICE_ENGLISH_KEEP -> {
+                val expected = active.replacementText
+                val before = composer.leftContextText(ic, expected.length)
+                if (expected.isNotEmpty() && before == expected) {
+                    composer.replaceBeforeCaret(
+                        ic = ic,
+                        deleteChars = expected.length,
+                        replacement = active.originalText,
+                        addSpaceAfter = false,
+                    )
+                }
+            }
         }
         lastCommittedWord = null
         composingPreview = ""
@@ -1856,6 +1878,45 @@ internal class KeyboardController(
         }
     }
 
+    override fun onVoiceKeepEnglishToggled() {
+        val next = !snapshot.voiceKeepEnglish
+        snapshot = snapshot.copy(voiceKeepEnglish = next)
+        voiceManager.setKeepEnglishEnabled(next)
+        scope.launch {
+            runCatching { runtime.settings.setVoiceKeepEnglish(next) }
+                .onFailure { error -> KeyboardLog.w("voiceKeepEnglish persist failed: ${error.message}") }
+        }
+        publish()
+    }
+
+    override fun onVoiceRevertEnglishRequested() {
+        val active = voice.lastEnglishRevert ?: return
+        if (host.editorDescriptor.sensitive) {
+            voiceManager.setLastEnglishRevert(null)
+            return
+        }
+        val ic = host.inputConnection ?: return
+        val trailing = if (active.addedSpaceAfter) " " else ""
+        val currentInEditor = (if (active.reverted) active.devanagariText else active.restoredText) + trailing
+        val targetInEditor = (if (active.reverted) active.restoredText else active.devanagariText) + trailing
+        val before = composer.leftContextText(ic, currentInEditor.length)
+        if (before != currentInEditor) {
+            voiceManager.setLastEnglishRevert(null)
+            return
+        }
+        composer.replaceBeforeCaret(
+            ic = ic,
+            deleteChars = currentInEditor.length,
+            replacement = targetInEditor,
+            addSpaceAfter = false,
+        )
+        voiceManager.setLastEnglishRevert(active.copy(reverted = !active.reverted))
+        if (!active.reverted) {
+            clearUndo()
+        }
+        publish()
+    }
+
     override fun onVoiceSystemFallbackRequested() {
         closeVoiceOnFinalCommit = false
         pendingVoiceAfterPermissionUntilMs = 0L
@@ -1998,7 +2059,11 @@ internal class KeyboardController(
         afterLiteralCommit(plan.text)
     }
 
-    private fun commitVoiceTranscript(text: String) {
+    private fun commitVoiceTranscript(
+        text: String,
+        originalDevanagariText: String = text,
+        englishKeepCount: Int = 0,
+    ) {
         val beforeCheck = text.trim(' ', '\t')
         if (beforeCheck.isEmpty()) {
             if (closeVoiceOnFinalCommit) {
@@ -2014,6 +2079,11 @@ internal class KeyboardController(
         clearUndo()
         val before = composer.leftContextText(ic, 4)
         val plan = computeVoiceCommitPlan(before, text) ?: return
+        val devaPlan = if (englishKeepCount > 0 && originalDevanagariText != text) {
+            computeVoiceCommitPlan(before, originalDevanagariText)
+        } else {
+            null
+        }
         if (plan.deleteBefore > 0) {
             composer.replaceBeforeCaret(
                 ic = ic,
@@ -2029,12 +2099,32 @@ internal class KeyboardController(
                 devanagariDigits = usesDevanagariNumerals(),
             )
         }
+        val revertInfo = if (devaPlan != null && devaPlan.text != plan.text) {
+            VoiceEnglishRevert(
+                restoredText = plan.text,
+                devanagariText = devaPlan.text,
+                addedSpaceAfter = plan.addSpaceAfter,
+                reverted = false,
+            )
+        } else {
+            null
+        }
+        voiceManager.setLastEnglishRevert(revertInfo)
         val closingPanel = closeVoiceOnFinalCommit
         if (closingPanel) {
             closeVoiceOnFinalCommit = false
             panel = ImePanel.NONE
         }
         afterLiteralCommit(plan.text)
+        if (revertInfo != null) {
+            val trailing = if (revertInfo.addedSpaceAfter) " " else ""
+            undo = UndoSnapshot(
+                kind = UndoKind.VOICE_ENGLISH_KEEP,
+                originalText = revertInfo.devanagariText + trailing,
+                replacementText = revertInfo.restoredText + trailing,
+            )
+            publish()
+        }
         if (closingPanel) {
             releaseAsrAsync()
         }

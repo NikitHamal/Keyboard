@@ -146,6 +146,26 @@ fun VoicePanel(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            val showKeepEnglishChip = voice.status == VoiceStatus.LISTENING ||
+                voice.status == VoiceStatus.IDLE ||
+                voice.status == VoiceStatus.PROCESSING
+            if (showKeepEnglishChip) {
+                PanelActionChip(
+                    label = stringResource(
+                        if (voice.keepEnglishEnabled) {
+                            R.string.voice_keep_english_chip_on
+                        } else {
+                            R.string.voice_keep_english_chip_off
+                        },
+                    ),
+                    tokens = tokens,
+                    onClick = { sink.onVoiceKeepEnglishToggled() },
+                    primary = voice.keepEnglishEnabled,
+                    height = tokens.toolbarHeight - 6.dp,
+                    horizontalPadding = 12.dp,
+                    textStyle = latinStyle(12.sp, FontWeight.SemiBold),
+                )
+            }
             val showAedChip = !voice.aedRescorerReady &&
                 (voice.status == VoiceStatus.LISTENING || voice.status == VoiceStatus.IDLE)
             if (showAedChip) {
@@ -408,10 +428,44 @@ fun VoicePanel(
             }
         }
 
+        val revert = voice.lastEnglishRevert
         val showQuickPunctuation = voice.status == VoiceStatus.LISTENING ||
             voice.status == VoiceStatus.IDLE ||
             voice.status == VoiceStatus.PROCESSING ||
             voice.status == VoiceStatus.LOADING_MODEL
+        if (revert != null && showQuickPunctuation) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                PanelActionChip(
+                    label = stringResource(
+                        if (revert.reverted) {
+                            R.string.voice_restore_english
+                        } else {
+                            R.string.voice_revert_to_nepali
+                        },
+                    ),
+                    tokens = tokens,
+                    onClick = { sink.onVoiceRevertEnglishRequested() },
+                    primary = !revert.reverted,
+                    height = 30.dp,
+                    horizontalPadding = 12.dp,
+                    textStyle = latinStyle(12.sp, FontWeight.SemiBold),
+                )
+                Text(
+                    text = if (revert.reverted) revert.restoredText else revert.devanagariText,
+                    style = devanagariStyle(13.sp),
+                    color = tokens.iconTint,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
         if (showQuickPunctuation) {
             VoiceQuickPunctuationStrip(
                 tokens = tokens,

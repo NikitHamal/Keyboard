@@ -380,4 +380,10 @@
     <string name="voice_model_delete_action">डाउनलोड गरिएको मोडेल मेटाउनुहोस्</string>
     <string name="voice_model_delete_confirm">भण्डारण खाली गर्न यो फोनबाट डाउनलोड गरिएको नेपाली आवाज मोडेल हटाउने हो? तपाईं पछि फेरि डाउनलोड गर्न सक्नुहुन्छ।</string>
     <string name="voice_model_deleted">आवाज मोडेल मेटाइयो</string>
+    <string name="voice_keep_english_title">भ्वाइस टाइपिङमा अङ्ग्रेजी शब्द राख्नुहोस्</string>
+    <string name="voice_keep_english_summary">बोलिएका अङ्ग्रेजी प्रविधि तथा सामान्य शब्दहरू (WiFi, QR, eSewa, meeting) लाई अङ्ग्रेजी लिपिमै राख्नुहोस्</string>
+    <string name="voice_keep_english_chip_on">EN: चालु</string>
+    <string name="voice_keep_english_chip_off">EN: बन्द</string>
+    <string name="voice_revert_to_nepali">नेपालीमा फर्काउनुहोस्</string>
+    <string name="voice_restore_english">अङ्ग्रेजीमा राख्नुहोस्</string>
 </resources>

@@ -398,4 +398,10 @@
     <string name="setting_nepanglish_chat_keep_desc">Keep chat terms like lmao, idk, ngl, bro, and lol in English. Devanagari remains available in suggestions.</string>
     <string name="chat_keep_on">English slang: Keep</string>
     <string name="chat_keep_off">English slang: Convert</string>
+    <string name="voice_keep_english_title">Keep English words in voice typing</string>
+    <string name="voice_keep_english_summary">Restore spoken English tech and common words (WiFi, QR, eSewa, meeting) to English script</string>
+    <string name="voice_keep_english_chip_on">EN: On</string>
+    <string name="voice_keep_english_chip_off">EN: Off</string>
+    <string name="voice_revert_to_nepali">Revert to Nepali</string>
+    <string name="voice_restore_english">Restore English</string>
 </resources>
