@@ -106,15 +106,31 @@ object Keys {
         }
         if (!hasLetter) return ""
 
-        // Filter to lowercase ASCII letters (plus '6' since hasLetter is true).
+        // Filter to lowercase ASCII letters (plus '6' since hasLetter is true)
+        // and collapse runs of 3+ identical lowercase ASCII letters to one character.
         val clean = CharArray(len)
         var n = 0
+        var runChar = '\u0000'
+        var runLen = 0
         for (i in 0 until len) {
-            val c = r[i]
-            when {
-                c in 'a'..'z' -> clean[n++] = c
-                c in 'A'..'Z' -> clean[n++] = (c.code + 32).toChar()
-                c == '6' -> clean[n++] = '6'
+            val raw = r[i]
+            val c = when {
+                raw in 'a'..'z' -> raw
+                raw in 'A'..'Z' -> (raw.code + 32).toChar()
+                raw == '6' -> '6'
+                else -> continue
+            }
+            if (c in 'a'..'z' && c == runChar) {
+                runLen++
+                if (runLen == 3) {
+                    n--
+                } else if (runLen < 3) {
+                    clean[n++] = c
+                }
+            } else {
+                runChar = c
+                runLen = 1
+                clean[n++] = c
             }
         }
         if (n == 0) return ""
@@ -451,8 +467,7 @@ private val IRAHE_ROMAN = Regex("irahe(chh|x)")
 private val SAK_RE = Regex("^सक(ेको|ेका|्यो|ियो|ेँ|्यौं|ेछ|्छ|्छु|ेन)")
 private val PAR_TAIL_RE = Regex("(्न|ान|उन)$")
 private val PARA_RE = Regex("^paraa?$")
-private val NORM_VOWEL_RE = Regex("([aeiou])\\1{3,}")
-private val NORM_CONS_RE = Regex("([^aeiou])\\1{3,}")
+private val NORM_RUN_RE = Regex("([a-zA-Z])\\1{2,}")
 private val ALT_YE_RE = Regex("^ye(?=[a-z]{2})")
 private val ALT_TE_RE = Regex("^te(?=[sht])")
 private val ALT_IRAKHE_RE = Regex("irakhe")
@@ -475,8 +490,8 @@ private fun isWs(s: String): Boolean {
 private fun isDeva(c: Char) = c in '\u0900'..'\u097F'
 private fun isDevl(c: Char) = c in '\u0900'..'\u0963' || c in '\u0971'..'\u097F'
 
-/** s14 informal typing: collapse elongation (paraaaa -> paraa). */
-fun normRoman(w: String): String = NORM_CONS_RE.replace(NORM_VOWEL_RE.replace(w, "$1$1"), "$1")
+/** s14 informal typing: collapse 3+ repeated ASCII letter runs to one character (paraaaa -> para, merooo -> mero). */
+fun normRoman(w: String): String = NORM_RUN_RE.replace(w, "$1")
 
 /** s14 chat conventions (ye->ya, te->tya, v->bh, -ey->-e, eo->yo, 6->chh) so the model can score words typed the way people text. */
 fun altRoman(w: String): String {
