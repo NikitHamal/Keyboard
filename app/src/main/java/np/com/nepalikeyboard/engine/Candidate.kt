@@ -25,6 +25,9 @@ enum class CandidateKind {
 
     /** Inline offline utility result (BS date, cheque words, land unit conversion). */
     UTILITY,
+
+    /** Recognized Devanagari candidate from the offline handwriting pad. */
+    HANDWRITING,
 }
 
 /**
