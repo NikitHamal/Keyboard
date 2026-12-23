@@ -1025,12 +1025,12 @@ class HybridEngine(
                     (g.out == "प्रति" && (prevOut in pratiNot || prevOut.endsWith("एको") || prevOut.endsWith("एका") || prevOut.endsWith("एकी") || prevOut in particles)) ||
                     (g.out == "भन्दा" && (prevOut in particles || prevOut in bhandaNot || prevOut.endsWith("एर"))) ||
                     (g.out == "मा" && (prevOut in particles || maJoinNot.any { prevOut.endsWith(it) }))
-                ) { res.add(g); where[i] = res.size - 1; head[res.size - 1] = i }
+                ) { res.add(g.copy()); where[i] = res.size - 1; head[res.size - 1] = i }
                 else {
                     res.removeAt(n - 1); val pv = res.last(); val s = g.out
                     pv.out += s; pv.src += " " + g.src; pv.alts = listOf(pv.out) + pv.alts.drop(1).map { a -> a + s }; where[i] = res.size - 1
                 }
-            } else { res.add(g); where[i] = res.size - 1; head[res.size - 1] = i }
+            } else { res.add(g.copy()); where[i] = res.size - 1; head[res.size - 1] = i }
         }
         return Joined(res, where, head)
     }
