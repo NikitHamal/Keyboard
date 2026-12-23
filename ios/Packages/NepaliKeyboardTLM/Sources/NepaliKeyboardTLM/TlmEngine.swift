@@ -26,6 +26,7 @@ public enum TlmKeys {
     ]
     private static let rsg: [UInt8: UInt8] = [
         UInt8(ascii: "x"): UInt8(ascii: "C"),
+        UInt8(ascii: "6"): UInt8(ascii: "C"),
         UInt8(ascii: "f"): UInt8(ascii: "P"),
         UInt8(ascii: "w"): UInt8(ascii: "b"),
         UInt8(ascii: "v"): UInt8(ascii: "b"),
@@ -94,21 +95,30 @@ public enum TlmKeys {
     }
 
     public static func rkey(_ r: String) -> String {
+        let lower = r.lowercased()
+        let hasLetter = lower.utf8.contains { $0 >= UInt8(ascii: "a") && $0 <= UInt8(ascii: "z") }
+        guard hasLetter else { return "" }
         var bytes: [UInt8] = []
-        bytes.reserveCapacity(r.utf8.count)
+        bytes.reserveCapacity(lower.utf8.count)
         var runByte: UInt8 = 0
         var runLen = 0
-        for b in r.lowercased().utf8 where b >= UInt8(ascii: "a") && b <= UInt8(ascii: "z") {
-            if b == runByte {
-                runLen += 1
-                if runLen == 3 {
-                    bytes.removeLast()
-                } else if runLen < 3 {
+        for b in lower.utf8 where (b >= UInt8(ascii: "a") && b <= UInt8(ascii: "z")) || b == UInt8(ascii: "6") {
+            if b >= UInt8(ascii: "a") && b <= UInt8(ascii: "z") {
+                if b == runByte {
+                    runLen += 1
+                    if runLen == 3 {
+                        bytes.removeLast()
+                    } else if runLen < 3 {
+                        bytes.append(b)
+                    }
+                } else {
+                    runByte = b
+                    runLen = 1
                     bytes.append(b)
                 }
             } else {
-                runByte = b
-                runLen = 1
+                runByte = 0
+                runLen = 0
                 bytes.append(b)
             }
         }
@@ -274,6 +284,9 @@ public struct TlmParams: Sendable {
     public var ctxBeta: Double = 1.0
     public var ctxMargin: Double = 8.0
     public var ctxUnk: Double = 2.0
+    public var ctxTemp: Double = 1.0
+    public var ctxMinLp: Double = .nan
+    public var joinHon: Bool = true
     public var oov: Double = 0.0
     public var oovConf: Double = 0.0
     public var confLp: Double = -0.3
@@ -309,6 +322,11 @@ public struct TlmParams: Sendable {
             if let v = dict[k] as? NSNumber { return v.intValue }
             return def
         }
+        func bool(_ k: String, _ def: Bool) -> Bool {
+            if let v = dict[k] as? Bool { return v }
+            if let v = dict[k] as? NSNumber { return v.boolValue }
+            return def
+        }
         p.lam = dbl("lam", p.lam)
         p.mu = dbl("mu", p.mu)
         p.direct = dbl("direct", p.direct)
@@ -326,6 +344,11 @@ public struct TlmParams: Sendable {
         p.ctxBeta = dbl("ctx_beta", p.ctxBeta)
         p.ctxMargin = dbl("ctx_margin", p.ctxMargin)
         p.ctxUnk = dbl("ctx_unk", p.ctxUnk)
+        p.ctxTemp = dbl("ctx_temp", p.ctxTemp)
+        if dict["ctx_min_lp"] != nil && !(dict["ctx_min_lp"] is NSNull) {
+            p.ctxMinLp = dbl("ctx_min_lp", p.ctxMinLp)
+        }
+        p.joinHon = bool("join_hon", p.joinHon)
         p.oov = dbl("oov", p.oov)
         p.oovConf = dbl("oov_conf", p.oovConf)
         p.confLp = dbl("conf_lp", p.confLp)
@@ -421,11 +444,14 @@ private let NORM_RUN_RE = compileRegex("([a-zA-Z])\\1{2,}")
 private let ALT_YE_RE = compileRegex("^ye(?=[a-z]{2})")
 private let ALT_TE_RE = compileRegex("^te(?=[sht])")
 private let ALT_IRAKHE_RE = compileRegex("irakhe")
-private let WORD_RE = compileRegex("^[A-Za-z][A-Za-z0-9_'\u{2019}]*$")
+private let ALT_EY_RE = compileRegex("([bcdfghjklmnpqrstvwxz])ey(?=$|[bcdfghjklmnpqrstvwxz])")
+private let ALT_SIX_RE = compileRegex("6(?=[aeiou])")
+private let NEPALI_6_RE = compileRegex("^[A-Za-z]*6[aeiouAEIOU][A-Za-z'\u{2019}]*$")
+private let WORD_RE = compileRegex("^(?:6(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_'\u{2019}]*$")
 private let EN_CONTRACTION_RE = compileRegex("^(?:[a-z]+n't+|[a-z]+'(?:s+|m+|re+|ve+|ll+|d+)|y'a+ll+)$")
 private let NUM_RE = compileRegex("^\\d+(?:[.,]\\d+)*$")
 private let TOKEN_RE = compileRegex(
-    #"[Hh][Tt][Tt][Pp][Ss]?://\S+|[Ww][Ww][Ww]\.\S+|[\p{L}\p{M}\p{N}_.+-]+@[\p{L}\p{M}\p{N}_-]+\.[\p{L}\p{M}\p{N}_.-]+|[#@][\p{L}\p{M}\p{N}_]+|[A-Za-z][A-Za-z0-9_]*(?:['\u2019]+[A-Za-z0-9_]+)*|\d+(?:[.,]\d+)*|\s+|[\s\S]"#
+    #"[Hh][Tt][Tt][Pp][Ss]?://\S+|[Ww][Ww][Ww]\.\S+|[\p{L}\p{M}\p{N}_.+-]+@[\p{L}\p{M}\p{N}_-]+\.[\p{L}\p{M}\p{N}_.-]+|[#@][\p{L}\p{M}\p{N}_]+|(?:6(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_]*(?:['\u2019]+[A-Za-z0-9_]+)*|\d+(?:[.,]\d+)*|\s+|[\s\S]"#
 )
 private let LEFT_TOKEN_RE = compileRegex(#"\s+|[।?!,;:]|[^\s।?!,;:]+"#)
 
@@ -454,10 +480,19 @@ public func normRoman(_ w: String) -> String {
 }
 
 public func altRoman(_ w: String) -> String {
-    if w.scalarCount < 4 { return w }
-    let s1 = regexReplace(ALT_YE_RE, w, "ya")
-    let s2 = regexReplace(ALT_TE_RE, s1, "tya").scalarReplacing("v", with: "bh")
-    return regexReplace(ALT_IRAKHE_RE, s2, "irahe")
+    var a = w
+    if a.scalarContains("6") && a.utf8.contains(where: { $0 >= UInt8(ascii: "a") && $0 <= UInt8(ascii: "z") }) {
+        a = regexReplace(ALT_SIX_RE, a, "chh")
+    }
+    if a.scalarCount >= 4 {
+        let s1 = regexReplace(ALT_YE_RE, a, "ya")
+        let s2 = regexReplace(ALT_TE_RE, s1, "tya").scalarReplacing("v", with: "bh")
+        a = regexReplace(ALT_IRAKHE_RE, s2, "irahe").scalarReplacing("eo", with: "yo")
+    }
+    if a.scalarCount >= 3 {
+        a = regexReplace(ALT_EY_RE, a, "$1e")
+    }
+    return a
 }
 
 private let FSM_CONS: Set<UnicodeScalar> = Set("कखगघङचछजझञटठडढणतथदधनपफबभमयरलवशषसहळ".unicodeScalars)
@@ -964,7 +999,8 @@ public final class HybridEngine {
 
     private func isWord(_ t: String) -> Bool {
         if !regexMatchesWhole(WORD_RE, t) { return false }
-        for sc in t.unicodeScalars where sc.value >= 0x30 && sc.value <= 0x39 { return false }
+        let hasDigit = t.unicodeScalars.contains { $0.value >= 0x30 && $0.value <= 0x39 }
+        if hasDigit && (!regexMatchesWhole(NEPALI_6_RE, t) || t.lowercased() == "6am") { return false }
         if keepsLatin(t) { return false }
         return true
     }
@@ -1025,7 +1061,7 @@ public final class HybridEngine {
 
         for (i, g) in segs.enumerated() {
             let n = res.count
-            if g.word && hon.contains(g.out) && n >= 2 && res[n - 1].out == " " && !join.contains(res[n - 2].out) &&
+            if p.joinHon && g.word && hon.contains(g.out) && n >= 2 && res[n - 1].out == " " && !join.contains(res[n - 2].out) &&
                 (res[n - 2].out.scalarEnds(with: "नु") || (par.contains(g.out) && regexContains(PAR_TAIL_RE, res[n - 2].out))) {
                 res.removeLast()
                 var pv = res.removeLast()
@@ -1194,15 +1230,18 @@ public final class HybridEngine {
             let known = cid.indices.filter { cid[$0] != 1 }
             if known.isEmpty { continue }
             let lg = cx.score(win: win, cand: cid)
-            let mx = known.map { Double(lg[$0]) }.max()!
+            let temp = p.ctxTemp > 0.0 ? p.ctxTemp : 1.0
+            let slg = lg.map { Double($0) / temp }
+            let mx = known.map { slg[$0] }.max()!
             var sumExp = 0.0
-            for idx in known { sumExp += exp(Double(lg[idx]) - mx) }
+            for idx in known { sumExp += exp(slg[idx] - mx) }
             let z = mx + log(sumExp)
             var lp = [Double](repeating: .nan, count: cs.count)
             for idx in 0..<cs.count where cid[idx] != 1 {
-                lp[idx] = Double(lg[idx]) - z
+                let v = slg[idx] - z
+                lp[idx] = p.ctxMinLp.isNaN ? v : max(v, p.ctxMinLp)
             }
-            let floorVal = lp.filter { !$0.isNaN }.max()! - p.ctxUnk
+            let floorVal = lp.filter { !$0.isNaN }.min()! - p.ctxUnk
             var bestIdx = 0
             var bestScore = cs[0].score + p.ctxBeta * (lp[0].isNaN ? floorVal : lp[0])
             for j in 1..<cs.count {

@@ -58,6 +58,9 @@ struct KeyboardRootView: View {
             }
         }
         .background(palette.background)
+        .onDisappear {
+            viewModel.cancelTransientInteractions()
+        }
     }
 
     private func candidateStrip(palette: KeyboardTheme.Palette) -> some View {
@@ -259,11 +262,38 @@ struct KeyboardRootView: View {
                                 GlobeKeyView(
                                     palette: palette,
                                     iconSize: isCompactHeight ? 15 : 18,
+                                    onPressDown: {
+                                        viewModel.triggerKeyPressHaptic()
+                                    },
                                     attachTarget: { button in
                                         viewModel.attachGlobeKeyTarget(to: button)
                                     }
                                 )
                                 .frame(width: keyWidth, height: keyHeight)
+                            } else if key.action == .space {
+                                SpacebarKeyView(
+                                    key: key,
+                                    palette: palette,
+                                    width: keyWidth,
+                                    height: keyHeight,
+                                    isCompactHeight: isCompactHeight,
+                                    isTrackpadMode: viewModel.isTrackpadMode,
+                                    onPressDown: {
+                                        viewModel.triggerKeyPressHaptic()
+                                    },
+                                    onTap: {
+                                        viewModel.handleKey(.space)
+                                    },
+                                    onTrackpadBegin: {
+                                        viewModel.beginTrackpadMode()
+                                    },
+                                    onTrackpadDrag: { deltaX in
+                                        viewModel.updateTrackpadDrag(deltaX: deltaX)
+                                    },
+                                    onTrackpadEnd: {
+                                        viewModel.endTrackpadMode()
+                                    }
+                                )
                             } else {
                                 let calloutAlignment = Self.calloutAlignment(
                                     forIndex: keyIndex,
@@ -284,6 +314,18 @@ struct KeyboardRootView: View {
                                         } else if pressedKeyID == key.id {
                                             pressedKeyID = nil
                                             pressedRowID = nil
+                                        }
+                                    },
+                                    onPressDown: {
+                                        if key.action == .backspace {
+                                            viewModel.beginBackspacePress()
+                                        } else {
+                                            viewModel.triggerKeyPressHaptic()
+                                        }
+                                    },
+                                    onPressEnd: {
+                                        if key.action == .backspace {
+                                            viewModel.endBackspacePress()
                                         }
                                     },
                                     onTrigger: {
@@ -326,14 +368,12 @@ private struct KeyCapView: View {
     let isCompactHeight: Bool
     let calloutAlignment: Alignment
     let onPressChange: (Bool) -> Void
+    let onPressDown: () -> Void
+    let onPressEnd: () -> Void
     let onTrigger: () -> Void
 
     @State private var isPressed = false
     @State private var didExitBounds = false
-    @State private var repeatTask: Task<Void, Never>?
-
-    private static let backspaceInitialDelayNs: UInt64 = 400_000_000
-    private static let backspaceRepeatIntervalNs: UInt64 = 80_000_000
 
     private var backgroundColor: Color {
         if key.isProminentAction {
@@ -430,33 +470,33 @@ private struct KeyCapView: View {
                     if !isPressed && !didExitBounds && isInside {
                         isPressed = true
                         onPressChange(true)
-                        if key.action == .backspace {
-                            onTrigger()
-                            startBackspaceRepeat()
-                        }
+                        onPressDown()
                     } else if isPressed && !isInside {
                         isPressed = false
                         didExitBounds = true
                         onPressChange(false)
-                        stopBackspaceRepeat()
+                        onPressEnd()
                     }
                 }
                 .onEnded { _ in
+                    let wasPressed = isPressed
                     let shouldTrigger = isPressed && !didExitBounds && key.action != .backspace
                     isPressed = false
                     didExitBounds = false
                     onPressChange(false)
-                    stopBackspaceRepeat()
+                    if wasPressed {
+                        onPressEnd()
+                    }
                     if shouldTrigger {
                         onTrigger()
                     }
                 }
         )
         .onDisappear {
-            stopBackspaceRepeat()
             if isPressed {
                 isPressed = false
                 onPressChange(false)
+                onPressEnd()
             }
             didExitBounds = false
         }
@@ -468,25 +508,133 @@ private struct KeyCapView: View {
             onTrigger()
         }
     }
+}
 
-    private func startBackspaceRepeat() {
-        stopBackspaceRepeat()
-        repeatTask = Task { @MainActor in
-            do {
-                try await Task.sleep(nanoseconds: Self.backspaceInitialDelayNs)
-                while !Task.isCancelled {
-                    onTrigger()
-                    try await Task.sleep(nanoseconds: Self.backspaceRepeatIntervalNs)
+private struct SpacebarKeyView: View {
+    let key: KeyboardKeyDef
+    let palette: KeyboardTheme.Palette
+    let width: CGFloat
+    let height: CGFloat
+    let isCompactHeight: Bool
+    let isTrackpadMode: Bool
+    let onPressDown: () -> Void
+    let onTap: () -> Void
+    let onTrackpadBegin: () -> Void
+    let onTrackpadDrag: (CGFloat) -> Void
+    let onTrackpadEnd: () -> Void
+
+    @State private var isPressed = false
+    @State private var isTracking = false
+    @State private var isTrackpadActive = false
+    @State private var lastLocationX: CGFloat = 0
+    @State private var holdTask: Task<Void, Never>?
+
+    var body: some View {
+        let trackpadVisual = isTrackpadActive || isTrackpadMode
+        ZStack {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(isPressed || isTrackpadActive ? palette.keyFacePressed : palette.keyFace)
+                .shadow(color: (isPressed || isTrackpadActive) ? .clear : palette.keyShadow, radius: 0, x: 0, y: 1)
+
+            Text(trackpadVisual ? "◀  ●  ▶" : key.label)
+                .font(.system(size: isCompactHeight ? 13 : (trackpadVisual ? 13 : 15), weight: .medium))
+                .foregroundStyle(trackpadVisual ? palette.subtleText : palette.keyText)
+                .lineLimit(1)
+                .minimumScaleFactor(0.72)
+                .padding(.horizontal, 4)
+        }
+        .frame(width: width, height: height)
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                .onChanged { value in
+                    let slop: CGFloat = 12
+                    let isInside = value.location.x >= -slop
+                        && value.location.x <= width + slop
+                        && value.location.y >= -slop
+                        && value.location.y <= height + slop
+
+                    if !isTracking {
+                        isTracking = true
+                        isPressed = true
+                        isTrackpadActive = false
+                        lastLocationX = value.location.x
+                        onPressDown()
+                        startHoldTimer()
+                    } else if isTrackpadActive {
+                        let deltaX = value.location.x - lastLocationX
+                        lastLocationX = value.location.x
+                        onTrackpadDrag(deltaX)
+                    } else {
+                        lastLocationX = value.location.x
+                        if !isInside {
+                            isPressed = false
+                            cancelHoldTimer()
+                        }
+                    }
                 }
-            } catch {
-                // Cancelled on touch-up or drag exit.
+                .onEnded { value in
+                    cancelHoldTimer()
+                    let slop: CGFloat = 12
+                    let isInside = value.location.x >= -slop
+                        && value.location.x <= width + slop
+                        && value.location.y >= -slop
+                        && value.location.y <= height + slop
+
+                    if isTrackpadActive {
+                        isTrackpadActive = false
+                        isPressed = false
+                        isTracking = false
+                        onTrackpadEnd()
+                    } else {
+                        let shouldFire = isPressed && isInside
+                        isPressed = false
+                        isTracking = false
+                        if shouldFire {
+                            onTap()
+                        }
+                    }
+                }
+        )
+        .onChange(of: isTrackpadMode) { active in
+            if !active && isTrackpadActive {
+                cancelHoldTimer()
+                isTrackpadActive = false
+                isPressed = false
+                isTracking = false
             }
+        }
+        .onDisappear {
+            cancelHoldTimer()
+            if isTrackpadActive {
+                isTrackpadActive = false
+                onTrackpadEnd()
+            }
+            isPressed = false
+            isTracking = false
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(key.accessibilityLabel)
+        .accessibilityValueIfPresent(key.accessibilityValue)
+        .accessibilityAddTraits(.isKeyboardKey)
+        .accessibilityAction {
+            onTap()
         }
     }
 
-    private func stopBackspaceRepeat() {
-        repeatTask?.cancel()
-        repeatTask = nil
+    private func startHoldTimer() {
+        cancelHoldTimer()
+        holdTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled, isTracking, isPressed, !isTrackpadActive else { return }
+            isTrackpadActive = true
+            onTrackpadBegin()
+        }
+    }
+
+    private func cancelHoldTimer() {
+        holdTask?.cancel()
+        holdTask = nil
     }
 }
 
@@ -511,6 +659,7 @@ private final class GlobeKeyButton: UIButton {
     var shadowUIColor: UIColor = .clear {
         didSet { updateAppearance() }
     }
+    var onPressDown: (() -> Void)?
 
     override var isHighlighted: Bool {
         didSet { updateAppearance() }
@@ -527,11 +676,16 @@ private final class GlobeKeyButton: UIButton {
         accessibilityTraits = .keyboardKey
         setContentHuggingPriority(.defaultLow, for: .horizontal)
         setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        addTarget(self, action: #selector(handleTouchDown), for: .touchDown)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    @objc private func handleTouchDown() {
+        onPressDown?()
     }
 
     func updateAppearance() {
@@ -544,6 +698,7 @@ private final class GlobeKeyButton: UIButton {
 private struct GlobeKeyView: UIViewRepresentable {
     let palette: KeyboardTheme.Palette
     let iconSize: CGFloat
+    let onPressDown: () -> Void
     let attachTarget: (UIButton) -> Void
 
     func makeUIView(context: Context) -> GlobeKeyButton {
@@ -567,5 +722,6 @@ private struct GlobeKeyView: UIViewRepresentable {
         button.normalBackgroundColor = UIColor(palette.actionKeyFace)
         button.pressedBackgroundColor = UIColor(palette.pressedActionKeyFace)
         button.shadowUIColor = UIColor(palette.keyShadow)
+        button.onPressDown = onPressDown
     }
 }
