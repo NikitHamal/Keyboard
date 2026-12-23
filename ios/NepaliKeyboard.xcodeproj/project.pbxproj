@@ -20,7 +20,6 @@
 		A20000010000000000000010 /* s2s.tlmw in Resources */ = {isa = PBXBuildFile; fileRef = B30000010000000000000001 /* s2s.tlmw */; };
 		A20000010000000000000011 /* ctx.tlmw in Resources */ = {isa = PBXBuildFile; fileRef = B30000010000000000000002 /* ctx.tlmw */; };
 		A20000010000000000000012 /* lex_ne.tsv in Resources */ = {isa = PBXBuildFile; fileRef = B30000010000000000000003 /* lex_ne.tsv */; };
-		A20000010000000000000018 /* lex_ne.tlx in Resources */ = {isa = PBXBuildFile; fileRef = B30000010000000000000009 /* lex_ne.tlx */; };
 		A20000010000000000000013 /* direct_ne.tsv in Resources */ = {isa = PBXBuildFile; fileRef = B30000010000000000000004 /* direct_ne.tsv */; };
 		A20000010000000000000014 /* prefixes.bin in Resources */ = {isa = PBXBuildFile; fileRef = B30000010000000000000005 /* prefixes.bin */; };
 		A20000010000000000000015 /* config.json in Resources */ = {isa = PBXBuildFile; fileRef = B30000010000000000000006 /* config.json */; };
@@ -69,7 +68,6 @@
 		B30000010000000000000001 /* s2s.tlmw */ = {isa = PBXFileReference; lastKnownFileType = file; name = s2s.tlmw; path = ../app/src/main/assets/tlm/s2s.tlmw; sourceTree = "<group>"; };
 		B30000010000000000000002 /* ctx.tlmw */ = {isa = PBXFileReference; lastKnownFileType = file; name = ctx.tlmw; path = ../app/src/main/assets/tlm/ctx.tlmw; sourceTree = "<group>"; };
 		B30000010000000000000003 /* lex_ne.tsv */ = {isa = PBXFileReference; lastKnownFileType = text; name = lex_ne.tsv; path = ../app/src/main/assets/tlm/lex_ne.tsv; sourceTree = "<group>"; };
-		B30000010000000000000009 /* lex_ne.tlx */ = {isa = PBXFileReference; lastKnownFileType = file; name = lex_ne.tlx; path = ../app/src/main/assets/tlm/lex_ne.tlx; sourceTree = "<group>"; };
 		B30000010000000000000004 /* direct_ne.tsv */ = {isa = PBXFileReference; lastKnownFileType = text; name = direct_ne.tsv; path = ../app/src/main/assets/tlm/direct_ne.tsv; sourceTree = "<group>"; };
 		B30000010000000000000005 /* prefixes.bin */ = {isa = PBXFileReference; lastKnownFileType = file; name = prefixes.bin; path = ../app/src/main/assets/tlm/prefixes.bin; sourceTree = "<group>"; };
 		B30000010000000000000006 /* config.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = config.json; path = ../app/src/main/assets/tlm/config.json; sourceTree = "<group>"; };
@@ -145,7 +143,6 @@
 				B30000010000000000000001 /* s2s.tlmw */,
 				B30000010000000000000002 /* ctx.tlmw */,
 				B30000010000000000000003 /* lex_ne.tsv */,
-				B30000010000000000000009 /* lex_ne.tlx */,
 				B30000010000000000000004 /* direct_ne.tsv */,
 				B30000010000000000000005 /* prefixes.bin */,
 				B30000010000000000000006 /* config.json */,
@@ -193,6 +190,7 @@
 				S20000010000000000000001 /* Sources */,
 				F20000010000000000000001 /* Frameworks */,
 				R20000010000000000000001 /* Resources */,
+				X20000010000000000000001 /* Pack TLX2 Lexicon */,
 			);
 			buildRules = (
 			);
@@ -253,7 +251,6 @@
 				A20000010000000000000010 /* s2s.tlmw in Resources */,
 				A20000010000000000000011 /* ctx.tlmw in Resources */,
 				A20000010000000000000012 /* lex_ne.tsv in Resources */,
-				A20000010000000000000018 /* lex_ne.tlx in Resources */,
 				A20000010000000000000013 /* direct_ne.tsv in Resources */,
 				A20000010000000000000014 /* prefixes.bin in Resources */,
 				A20000010000000000000015 /* config.json in Resources */,
@@ -263,6 +260,31 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		X20000010000000000000001 /* Pack TLX2 Lexicon */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 0;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/../app/src/main/assets/tlm/lex_ne.tsv",
+				"$(SRCROOT)/Scripts/pack_tlx2.py",
+			);
+			name = "Pack TLX2 Lexicon";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/lex_ne.tlx",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -euo pipefail\nPYTHON_BIN=\"$(command -v python3 || echo /usr/bin/python3)\"\n\"${PYTHON_BIN}\" \"${SRCROOT}/Scripts/pack_tlx2.py\" \"${SRCROOT}/../app/src/main/assets/tlm/lex_ne.tsv\" \"${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/lex_ne.tlx\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		S10000010000000000000001 /* Sources */ = {
