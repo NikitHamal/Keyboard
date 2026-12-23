@@ -78,6 +78,9 @@
     <string name="clipboard_header">Clipboard history</string>
 
     <string name="emoji_search_hint">Search emoji</string>
+    <string name="emoji_search_clear">Clear search</string>
+    <string name="emoji_search_back">Back to emoji</string>
+    <string name="emoji_skin_tone_picker">Choose skin tone</string>
     <string name="emoji_empty">No emoji match that search.</string>
     <string name="emoji_category_recent">Recent</string>
     <string name="emoji_category_smileys">Smileys</string>
