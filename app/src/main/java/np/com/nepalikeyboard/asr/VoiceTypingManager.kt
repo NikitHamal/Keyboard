@@ -191,8 +191,14 @@ internal class VoiceTypingManager(
         stopInternal(commitFinal = false, nextStatus = VoiceStatus.IDLE, systemFallbackAvailable = currentState.systemFallbackAvailable)
     }
 
-    fun showPermissionRequired(systemFallbackAvailable: Boolean) {
+    fun showPermissionRequired(
+        systemFallbackAvailable: Boolean,
+        permanentlyDenied: Boolean = false,
+    ) {
         stopInternal(commitFinal = false, nextStatus = VoiceStatus.PERMISSION_REQUIRED, systemFallbackAvailable = systemFallbackAvailable)
+        if (permanentlyDenied) {
+            emit(currentState.copy(permissionPermanentlyDenied = true))
+        }
     }
 
     fun showModelNotDownloaded(systemFallbackAvailable: Boolean) {
@@ -355,7 +361,8 @@ internal class VoiceTypingManager(
                         partialText = "",
                         meterLevel = 0f,
                         isSpeaking = false,
-                        errorMessage = null,
+                        errorMessage = SILENCE_TIMEOUT_MESSAGE,
+                        silenceTimedOut = true,
                     ),
                 )
                 if (finalText.isNotEmpty()) {
@@ -450,5 +457,9 @@ internal class VoiceTypingManager(
                 override fun close() = session.close()
             }
         }
+    }
+
+    companion object {
+        const val SILENCE_TIMEOUT_MESSAGE = "No speech heard. Tap Speak to try again."
     }
 }

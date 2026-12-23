@@ -2,6 +2,8 @@ package np.com.nepalikeyboard.asr
 
 import android.content.Context
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -9,9 +11,9 @@ import java.security.MessageDigest
 import java.util.concurrent.CancellationException
 
 /**
- * Manages on-demand download, SHA-256 verification, and local caching of the
- * Shrota Swara streaming ONNX model (`model.stream.int8.onnx`, ~30 MB) so the
- * keyboard APK stays lightweight (< 20 MB) while still supporting full offline
+ * Manages on-demand download, HTTP Range resume, SHA-256 verification, and local
+ * caching of the Shrota Swara streaming ONNX model (`model.stream.int8.onnx`, ~30 MB)
+ * so the keyboard APK stays lightweight (< 20 MB) while still supporting full offline
  * Nepali voice typing once downloaded.
  */
 object AsrModelStore {
@@ -25,12 +27,16 @@ object AsrModelStore {
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 30_000
     private const val PROGRESS_EMIT_STEP_BYTES = 128 * 1024L
+    private const val HTTP_RANGE_NOT_SATISFIABLE = 416
 
     fun modelDir(context: Context, version: String = MODEL_VERSION): File =
         File(context.filesDir, "asr/$version")
 
     fun modelFile(context: Context, version: String = MODEL_VERSION): File =
         File(modelDir(context, version), ShrotaAsrEngine.MODEL_FILE)
+
+    fun tempModelFile(context: Context, version: String = MODEL_VERSION): File =
+        File(modelDir(context, version), "${ShrotaAsrEngine.MODEL_FILE}.tmp")
 
     fun readyMarker(context: Context, version: String = MODEL_VERSION): File =
         File(modelDir(context, version), ".ready")
@@ -59,14 +65,35 @@ object AsrModelStore {
         return isWeightBundledInAssets(context)
     }
 
-    /** Removes any downloaded model files from internal storage. */
+    /** Size in bytes of the completed downloaded model on disk, or 0 if not downloaded. */
+    fun downloadedModelSizeBytes(context: Context, version: String = MODEL_VERSION): Long {
+        val cached = modelFile(context, version)
+        val marker = readyMarker(context, version)
+        return if (cached.isFile && marker.isFile && cached.length() > 0L) cached.length() else 0L
+    }
+
+    /** Size in bytes of an in-progress/paused `.tmp` download file, or 0 if none exists. */
+    fun partialDownloadBytes(context: Context, version: String = MODEL_VERSION): Long {
+        val tmp = tempModelFile(context, version)
+        return if (tmp.isFile && tmp.length() > 0L) tmp.length() else 0L
+    }
+
+    /** True if either a completed model or partial download exists in internal storage. */
+    fun hasDownloadedOrPartialModel(context: Context, version: String = MODEL_VERSION): Boolean =
+        downloadedModelSizeBytes(context, version) > 0L || partialDownloadBytes(context, version) > 0L
+
+    /** Removes any downloaded or partial model files from internal storage. */
     fun deleteDownloadedModel(context: Context, version: String = MODEL_VERSION) {
         runCatching { modelDir(context, version).deleteRecursively() }
     }
 
     /**
-     * Downloads `model.stream.int8.onnx` from [url], verifies its SHA-256 digest against
-     * [expectedSha256] (when non-empty), and atomically moves it into `filesDir/asr/<version>/`.
+     * Downloads `model.stream.int8.onnx` from [url], resuming any existing `.tmp` file via
+     * HTTP `Range` headers, verifies its full-file SHA-256 digest against [expectedSha256]
+     * (when non-empty), and atomically moves it into `filesDir/asr/<version>/`.
+     *
+     * Partial `.tmp` bytes are intentionally preserved on cancellation or transient I/O
+     * errors so subsequent attempts can resume without re-downloading.
      */
     fun downloadModel(
         context: Context,
@@ -76,10 +103,27 @@ object AsrModelStore {
         expectedSizeBytes: Long = MODEL_SIZE_BYTES,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
         isCancelled: () -> Boolean = { false },
+    ): File = downloadModelToDir(
+        dir = modelDir(context, version),
+        version = version,
+        url = url,
+        expectedSha256 = expectedSha256,
+        expectedSizeBytes = expectedSizeBytes,
+        onProgress = onProgress,
+        isCancelled = isCancelled,
+    )
+
+    internal fun downloadModelToDir(
+        dir: File,
+        version: String = MODEL_VERSION,
+        url: String = MODEL_URL,
+        expectedSha256: String = MODEL_SHA256,
+        expectedSizeBytes: Long = MODEL_SIZE_BYTES,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+        isCancelled: () -> Boolean = { false },
     ): File {
-        val dir = modelDir(context, version)
-        val target = modelFile(context, version)
-        val marker = readyMarker(context, version)
+        val target = File(dir, ShrotaAsrEngine.MODEL_FILE)
+        val marker = File(dir, ".ready")
         if (target.isFile && marker.isFile && target.length() > 0L) {
             onProgress(target.length(), target.length())
             return target
@@ -87,78 +131,141 @@ object AsrModelStore {
 
         dir.mkdirs()
         val tmpFile = File(dir, "${ShrotaAsrEngine.MODEL_FILE}.tmp")
-        if (tmpFile.exists()) tmpFile.delete()
+        var existingBytes = if (tmpFile.isFile) tmpFile.length() else 0L
 
-        var connection: HttpURLConnection? = null
-        try {
-            connection = (URL(url).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = true
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                requestMethod = "GET"
-                setRequestProperty("User-Agent", "NepaliKeyboard-Android")
+        if (expectedSizeBytes > 0L && existingBytes > expectedSizeBytes) {
+            runCatching { tmpFile.delete() }
+            existingBytes = 0L
+        } else if (expectedSizeBytes > 0L && existingBytes == expectedSizeBytes) {
+            if (expectedSha256.isBlank() || verifySha256(tmpFile, expectedSha256)) {
+                onProgress(existingBytes, existingBytes)
+                return promoteTempFile(tmpFile, target, marker, version)
+            } else {
+                runCatching { tmpFile.delete() }
+                existingBytes = 0L
             }
+        }
 
-            val code = connection.responseCode
-            if (code !in 200..299) {
-                throw IOException("Download failed (HTTP $code)")
-            }
-
-            val contentLength = connection.contentLengthLong.let { len ->
-                if (len > 0L) len else expectedSizeBytes
-            }
-            onProgress(0L, contentLength)
-
-            val digest = MessageDigest.getInstance("SHA-256")
-            var downloaded = 0L
-            var lastReported = 0L
-            val buffer = ByteArray(64 * 1024)
-
-            connection.inputStream.use { input ->
-                tmpFile.outputStream().use { output ->
-                    while (true) {
-                        if (isCancelled()) {
-                            throw CancellationException("Model download cancelled")
-                        }
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        if (read == 0) continue
-                        output.write(buffer, 0, read)
-                        digest.update(buffer, 0, read)
-                        downloaded += read
-                        if (downloaded - lastReported >= PROGRESS_EMIT_STEP_BYTES) {
-                            lastReported = downloaded
-                            onProgress(downloaded, contentLength)
-                        }
-                    }
-                    output.flush()
-                }
-            }
-
+        var attempt = 0
+        while (attempt < 2) {
+            attempt++
             if (isCancelled()) {
                 throw CancellationException("Model download cancelled")
             }
-            onProgress(downloaded, contentLength)
 
-            if (expectedSha256.isNotBlank()) {
-                val actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
-                if (!actualSha256.equals(expectedSha256, ignoreCase = true)) {
+            var connection: HttpURLConnection? = null
+            try {
+                connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = true
+                    connectTimeout = CONNECT_TIMEOUT_MS
+                    readTimeout = READ_TIMEOUT_MS
+                    requestMethod = "GET"
+                    setRequestProperty("User-Agent", "NepaliKeyboard-Android")
+                    if (existingBytes > 0L) {
+                        setRequestProperty("Range", "bytes=$existingBytes-")
+                    }
+                }
+
+                val code = connection.responseCode
+                if (code == HTTP_RANGE_NOT_SATISFIABLE && existingBytes > 0L) {
+                    if (expectedSha256.isNotBlank() && tmpFile.isFile && verifySha256(tmpFile, expectedSha256)) {
+                        onProgress(existingBytes, existingBytes)
+                        return promoteTempFile(tmpFile, target, marker, version)
+                    }
+                    runCatching { tmpFile.delete() }
+                    existingBytes = 0L
+                    continue
+                }
+
+                if (code != HttpURLConnection.HTTP_OK && code != HttpURLConnection.HTTP_PARTIAL) {
+                    throw IOException("Download failed (HTTP $code)")
+                }
+
+                val isResuming = code == HttpURLConnection.HTTP_PARTIAL && existingBytes > 0L
+                val totalBytes = if (isResuming) {
+                    parseContentRangeTotal(connection.getHeaderField("Content-Range"))
+                        ?: connection.contentLengthLong.takeIf { it > 0L }?.let { existingBytes + it }
+                        ?: expectedSizeBytes
+                } else {
+                    connection.contentLengthLong.takeIf { it > 0L } ?: expectedSizeBytes
+                }
+
+                var downloaded = if (isResuming) existingBytes else 0L
+                var lastReported = downloaded
+                onProgress(downloaded, totalBytes)
+
+                val buffer = ByteArray(64 * 1024)
+                connection.inputStream.use { input ->
+                    FileOutputStream(tmpFile, isResuming).use { output ->
+                        while (true) {
+                            if (isCancelled()) {
+                                output.flush()
+                                throw CancellationException("Model download cancelled")
+                            }
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            if (read == 0) continue
+                            output.write(buffer, 0, read)
+                            downloaded += read
+                            if (downloaded - lastReported >= PROGRESS_EMIT_STEP_BYTES) {
+                                lastReported = downloaded
+                                onProgress(downloaded, totalBytes)
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+
+                if (isCancelled()) {
+                    throw CancellationException("Model download cancelled")
+                }
+                onProgress(downloaded, totalBytes)
+
+                if (expectedSha256.isNotBlank() && !verifySha256(tmpFile, expectedSha256)) {
+                    // The completed file failed integrity verification; discard it so the next
+                    // attempt starts cleanly rather than resuming a corrupt file.
+                    runCatching { tmpFile.delete() }
                     throw IOException("Downloaded model failed integrity check")
                 }
-            }
 
-            if (target.exists()) target.delete()
-            if (!tmpFile.renameTo(target)) {
-                tmpFile.copyTo(target, overwrite = true)
-                tmpFile.delete()
+                return promoteTempFile(tmpFile, target, marker, version)
+            } finally {
+                connection?.disconnect()
             }
-            marker.writeText(version)
-            return target
-        } catch (error: Throwable) {
-            runCatching { tmpFile.delete() }
-            throw error
-        } finally {
-            connection?.disconnect()
         }
+        throw IOException("Download failed after range reset")
+    }
+
+    internal fun parseContentRangeTotal(contentRange: String?): Long? {
+        if (contentRange.isNullOrBlank()) return null
+        val slash = contentRange.lastIndexOf('/')
+        if (slash < 0 || slash + 1 >= contentRange.length) return null
+        return contentRange.substring(slash + 1).trim().toLongOrNull()?.takeIf { it > 0L }
+    }
+
+    internal fun computeSha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(64 * 1024)
+        FileInputStream(file).use { input ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                if (read > 0) digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun verifySha256(file: File, expectedSha256: String): Boolean =
+        computeSha256(file).equals(expectedSha256, ignoreCase = true)
+
+    private fun promoteTempFile(tmpFile: File, target: File, marker: File, version: String): File {
+        if (target.exists()) target.delete()
+        if (!tmpFile.renameTo(target)) {
+            tmpFile.copyTo(target, overwrite = true)
+            tmpFile.delete()
+        }
+        marker.writeText(version)
+        return target
     }
 }

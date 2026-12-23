@@ -338,14 +338,16 @@ class NepaliImeService : InputMethodService(), ImeHost {
     override fun hasRecordAudioPermission(): Boolean =
         np.com.nepalikeyboard.asr.VoicePermissionActivity.hasRecordAudioPermission(this)
 
-    override fun requestRecordAudioPermission(onResult: (Boolean) -> Unit) {
+    override fun requestRecordAudioPermission(
+        onResult: (np.com.nepalikeyboard.asr.VoicePermissionResult) -> Unit,
+    ) {
         if (hasRecordAudioPermission()) {
-            onResult(true)
+            onResult(np.com.nepalikeyboard.asr.VoicePermissionResult(granted = true))
             return
         }
-        np.com.nepalikeyboard.asr.VoicePermissionBridge.setListener { granted ->
+        np.com.nepalikeyboard.asr.VoicePermissionBridge.setListener { result ->
             serviceScope.launch {
-                onResult(granted)
+                onResult(result)
             }
         }
         try {
@@ -353,8 +355,12 @@ class NepaliImeService : InputMethodService(), ImeHost {
         } catch (error: RuntimeException) {
             KeyboardLog.w("VoicePermissionActivity launch failed: ${error.message}")
             np.com.nepalikeyboard.asr.VoicePermissionBridge.setListener(null)
-            onResult(false)
+            onResult(np.com.nepalikeyboard.asr.VoicePermissionResult(granted = false))
         }
+    }
+
+    override fun openAppSettings() {
+        np.com.nepalikeyboard.asr.VoicePermissionActivity.openAppSettings(this)
     }
 
     override fun switchToVoiceInputMethod() {

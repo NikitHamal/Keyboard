@@ -205,6 +205,39 @@ class ImeRuntime private constructor(
     fun isAsrModelReady(): Boolean =
         np.com.nepalikeyboard.asr.AsrModelStore.isModelReady(context)
 
+    /** Size in bytes of the downloaded Shrota Swara ONNX weights on disk (0 if not downloaded). */
+    fun downloadedAsrModelSizeBytes(): Long =
+        np.com.nepalikeyboard.asr.AsrModelStore.downloadedModelSizeBytes(context)
+
+    /** Size in bytes of any paused/partial `.tmp` download on disk. */
+    fun partialAsrDownloadBytes(): Long =
+        np.com.nepalikeyboard.asr.AsrModelStore.partialDownloadBytes(context)
+
+    /** True if either the completed model or a partial download exists on disk. */
+    fun hasDownloadedOrPartialAsrModel(): Boolean =
+        np.com.nepalikeyboard.asr.AsrModelStore.hasDownloadedOrPartialModel(context)
+
+    /** Observes the persistent WorkManager download progress for the Shrota Swara model. */
+    fun observeVoiceDownload(): kotlinx.coroutines.flow.Flow<np.com.nepalikeyboard.asr.ModelDownloadProgress> =
+        np.com.nepalikeyboard.asr.AsrModelDownloadWorker.observeProgress(context)
+
+    /** Enqueues (or keeps) the unique WorkManager job to download the Shrota Swara model. */
+    fun startVoiceModelDownload(wifiOnly: Boolean = settings.current.voiceDownloadWifiOnly) {
+        np.com.nepalikeyboard.asr.AsrModelDownloadWorker.enqueue(context, wifiOnly = wifiOnly)
+    }
+
+    /** Explicitly cancels the unique WorkManager download job. */
+    fun cancelVoiceModelDownload() {
+        np.com.nepalikeyboard.asr.AsrModelDownloadWorker.cancel(context)
+    }
+
+    /** Cancels any active download, releases the ONNX session, and deletes model files on disk. */
+    fun deleteVoiceModel() {
+        cancelVoiceModelDownload()
+        releaseAsr()
+        np.com.nepalikeyboard.asr.AsrModelStore.deleteDownloadedModel(context)
+    }
+
     /** Downloads and verifies the Shrota Swara ONNX weights (~30 MB) into app internal storage. */
     fun downloadAsrModel(
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit,
