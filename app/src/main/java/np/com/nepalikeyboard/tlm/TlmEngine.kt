@@ -42,6 +42,21 @@ interface Neural {
 interface CtxScorer {
     val vocab: Map<String, Int>
     fun score(win: IntArray, cand: IntArray): FloatArray
+
+    /** When set and it returns true, long computations abort with [TlmStale] (a newer keystroke superseded the request). */
+    var stale: (() -> Boolean)?
+        get() = null
+        set(_) {}
+
+    /** Native pointer to an atomic generation counter polled lock-free by C++ loops (0L disables native polling). */
+    var cancelFlagPtr: Long
+        get() = 0L
+        set(_) {}
+
+    /** Expected generation value for [cancelFlagPtr]; mismatch triggers [TlmStale]. */
+    var expectedGeneration: Long
+        get() = 0L
+        set(_) {}
 }
 
 object Keys {
@@ -1154,6 +1169,11 @@ class HybridEngine(
             it.cancelFlagPtr = cancelFlagPtr
             it.expectedGeneration = expectedGen
         }
+        ctx?.let {
+            it.stale = stale
+            it.cancelFlagPtr = cancelFlagPtr
+            it.expectedGeneration = expectedGen
+        }
         try {
             return suggestInner(left, roman, n, byakaran, deep)
         } finally {
@@ -1161,6 +1181,11 @@ class HybridEngine(
             neural.cancelFlagPtr = 0L
             neural.expectedGeneration = 0L
             ensemble?.let {
+                it.stale = null
+                it.cancelFlagPtr = 0L
+                it.expectedGeneration = 0L
+            }
+            ctx?.let {
                 it.stale = null
                 it.cancelFlagPtr = 0L
                 it.expectedGeneration = 0L
