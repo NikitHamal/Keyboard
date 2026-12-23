@@ -1,4 +1,5 @@
 import Foundation
+import NepaliKeyboardTLM
 
 public enum KeyboardPage: Equatable, Sendable {
     case qwerty
@@ -25,39 +26,6 @@ public enum KeyAction: Equatable, Sendable {
     case nextKeyboard
     case space
     case returnKey
-}
-
-public enum KeyboardReturnKeyType: Equatable, Sendable {
-    case `default`
-    case go
-    case join
-    case next
-    case search
-    case send
-    case done
-    case `continue`
-
-    public var title: String {
-        switch self {
-        case .default: return "Return"
-        case .go: return "Go"
-        case .join: return "Join"
-        case .next: return "Next"
-        case .search: return "Search"
-        case .send: return "Send"
-        case .done: return "Done"
-        case .continue: return "Continue"
-        }
-    }
-
-    public var isProminentAction: Bool {
-        switch self {
-        case .go, .join, .search, .send, .done, .continue:
-            return true
-        case .default, .next:
-            return false
-        }
-    }
 }
 
 public struct KeyboardKeyDef: Identifiable, Equatable, Sendable {
@@ -122,7 +90,7 @@ public enum KeyboardLayoutCatalog {
         shift: ShiftState,
         isRomanizedNepali: Bool,
         showGlobeKey: Bool,
-        returnKeyType: KeyboardReturnKeyType = .default
+        returnKey: ReturnKeyDescriptor = .default
     ) -> [KeyboardRowDef] {
         switch page {
         case .qwerty:
@@ -130,19 +98,19 @@ public enum KeyboardLayoutCatalog {
                 shift: shift,
                 isRomanizedNepali: isRomanizedNepali,
                 showGlobeKey: showGlobeKey,
-                returnKeyType: returnKeyType
+                returnKey: returnKey
             )
         case .numbers:
             return numbersRows(
                 isRomanizedNepali: isRomanizedNepali,
                 showGlobeKey: showGlobeKey,
-                returnKeyType: returnKeyType
+                returnKey: returnKey
             )
         case .symbols:
             return symbolsRows(
                 isRomanizedNepali: isRomanizedNepali,
                 showGlobeKey: showGlobeKey,
-                returnKeyType: returnKeyType
+                returnKey: returnKey
             )
         }
     }
@@ -226,7 +194,7 @@ public enum KeyboardLayoutCatalog {
         shift: ShiftState,
         isRomanizedNepali: Bool,
         showGlobeKey: Bool,
-        returnKeyType: KeyboardReturnKeyType
+        returnKey: ReturnKeyDescriptor
     ) -> [KeyboardRowDef] {
         let up = shift.isUpper
         let r1 = ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"].map { up ? $0.uppercased() : $0 }
@@ -274,7 +242,7 @@ public enum KeyboardLayoutCatalog {
             isRomanizedNepali: isRomanizedNepali,
             showGlobeKey: showGlobeKey,
             periodChar: isRomanizedNepali ? "।" : ".",
-            returnKeyType: returnKeyType
+            returnKey: returnKey
         )
         return [
             KeyboardRowDef(id: "qwerty-r1", keys: charKeys(r1)),
@@ -287,7 +255,7 @@ public enum KeyboardLayoutCatalog {
     private static func numbersRows(
         isRomanizedNepali: Bool,
         showGlobeKey: Bool,
-        returnKeyType: KeyboardReturnKeyType
+        returnKey: ReturnKeyDescriptor
     ) -> [KeyboardRowDef] {
         let r1 = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
         let r2 = ["@", "#", "$", "_", "&", "-", "+", "(", ")", "/"]
@@ -317,7 +285,7 @@ public enum KeyboardLayoutCatalog {
             isRomanizedNepali: isRomanizedNepali,
             showGlobeKey: showGlobeKey,
             periodChar: ".",
-            returnKeyType: returnKeyType
+            returnKey: returnKey
         )
         return [
             KeyboardRowDef(id: "num-r1", keys: charKeys(r1)),
@@ -330,7 +298,7 @@ public enum KeyboardLayoutCatalog {
     private static func symbolsRows(
         isRomanizedNepali: Bool,
         showGlobeKey: Bool,
-        returnKeyType: KeyboardReturnKeyType
+        returnKey: ReturnKeyDescriptor
     ) -> [KeyboardRowDef] {
         let r1 = ["~", "`", "|", "•", "√", "π", "÷", "×", "¶", "।"]
         let r2 = ["£", "¢", "€", "¥", "^", "°", "=", "{", "}", "\\"]
@@ -360,7 +328,7 @@ public enum KeyboardLayoutCatalog {
             isRomanizedNepali: isRomanizedNepali,
             showGlobeKey: showGlobeKey,
             periodChar: ".",
-            returnKeyType: returnKeyType
+            returnKey: returnKey
         )
         return [
             KeyboardRowDef(id: "sym-r1", keys: charKeys(r1)),
@@ -375,7 +343,7 @@ public enum KeyboardLayoutCatalog {
         isRomanizedNepali: Bool,
         showGlobeKey: Bool,
         periodChar: String,
-        returnKeyType: KeyboardReturnKeyType
+        returnKey: ReturnKeyDescriptor
     ) -> [KeyboardKeyDef] {
         let punctuationWeight: CGFloat = showGlobeKey ? 0.85 : 0.9
         let spaceWeight: CGFloat = showGlobeKey ? 3.35 : 4.25
@@ -428,12 +396,12 @@ public enum KeyboardLayoutCatalog {
         ))
         row.append(KeyboardKeyDef(
             id: "return",
-            label: returnKeyType.title,
+            label: returnKey.label,
             action: .returnKey,
             weight: 1.7,
             isFunction: true,
-            isProminentAction: returnKeyType.isProminentAction,
-            accessibilityLabel: returnKeyType.title
+            isProminentAction: returnKey.isAccent,
+            accessibilityLabel: returnKey.label
         ))
         return row
     }

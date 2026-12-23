@@ -64,10 +64,8 @@ struct KeyboardRootView: View {
         HStack(spacing: 0) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    if viewModel.chips.isEmpty {
-                        Text(viewModel.isRomanizedNepali
-                             ? (viewModel.engineReady ? "नेपाली · Offline" : "Loading Nepali engine…")
-                             : "English")
+                    if viewModel.isSecureTextEntry || viewModel.chips.isEmpty {
+                        Text(stripStatusText)
                             .font(.footnote)
                             .foregroundStyle(palette.subtleText)
                             .padding(.horizontal, 10)
@@ -119,6 +117,16 @@ struct KeyboardRootView: View {
         }
         .frame(height: stripHeight)
         .background(palette.stripBackground)
+    }
+
+    private var stripStatusText: String {
+        if viewModel.isRomanizedNepali {
+            return viewModel.engineReady ? "नेपाली · Offline" : "Loading Nepali engine…"
+        }
+        if viewModel.isTemporaryEnglish {
+            return "English · Auto"
+        }
+        return "English"
     }
 
     private func settingsHeaderStrip(palette: KeyboardTheme.Palette) -> some View {
@@ -226,7 +234,7 @@ struct KeyboardRootView: View {
             shift: viewModel.shift,
             isRomanizedNepali: viewModel.isRomanizedNepali,
             showGlobeKey: viewModel.showGlobeKey,
-            returnKeyType: viewModel.returnKeyType
+            returnKey: viewModel.returnKeyDescriptor
         )
         let totalGridHeight = CGFloat(rows.count) * keyHeight
             + CGFloat(max(0, rows.count - 1)) * rowSpacing
