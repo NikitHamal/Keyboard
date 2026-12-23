@@ -73,6 +73,15 @@ enum class VoiceErrorCode {
     DOWNLOAD_INTEGRITY_FAILED,
 }
 
+/** Tracks the most recent voice utterance with restored English terms so the user can toggle/revert inline. */
+@Immutable
+data class VoiceEnglishRevert(
+    val restoredText: String,
+    val devanagariText: String,
+    val addedSpaceAfter: Boolean = true,
+    val reverted: Boolean = false,
+)
+
 /** UI state rendered by the in-window VoicePanel. */
 @Immutable
 data class VoiceTypingState(
@@ -89,6 +98,8 @@ data class VoiceTypingState(
     val totalMb: Int = 30,
     val aedRescorerReady: Boolean = false,
     val aedDownloading: Boolean = false,
+    val keepEnglishEnabled: Boolean = true,
+    val lastEnglishRevert: VoiceEnglishRevert? = null,
 )
 
 /** The on-device writing tools (see `tlm/TextTools.kt`). */
@@ -129,6 +140,9 @@ enum class UndoKind {
 
     /** Text replaced by a writing tool (Fix). */
     WRITE_REPLACE,
+
+    /** English-keep restoration applied to a voice transcript (one-tap revert to Devanagari). */
+    VOICE_ENGLISH_KEEP,
 }
 
 /**
@@ -351,6 +365,12 @@ interface KeyboardActionSink : ImeKeySink {
 
     /** Downloads the optional Shrota Swara AED rescorer (~5.49 MB) on demand. */
     fun onVoiceAedDownloadRequested() = Unit
+
+    /** Toggles post-ASR English-keep restoration on/off from inside the voice panel. */
+    fun onVoiceKeepEnglishToggled() = Unit
+
+    /** Reverts (or re-applies) the last voice English-keep restoration in the editor. */
+    fun onVoiceRevertEnglishRequested() = Unit
 
     /** Hands off to an enabled system voice IME subtype as a fallback. */
     fun onVoiceSystemFallbackRequested() = Unit

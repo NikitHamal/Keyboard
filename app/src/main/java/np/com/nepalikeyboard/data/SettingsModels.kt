@@ -40,6 +40,8 @@ data class SettingsSnapshot(
     val longPressSymbols: Boolean = true,
     val clipboardEnabled: Boolean = true,
     val voiceDownloadWifiOnly: Boolean = false,
+    /** Restore phonetically transliterated English words (WiFi, QR, eSewa, meeting...) to Latin script during voice typing. */
+    val voiceKeepEnglish: Boolean = true,
     val appLanguage: AppLanguage = AppLanguage.SYSTEM,
     val onboardingCompleted: Boolean = false,
     val schemaVersion: Int = SETTINGS_SCHEMA_VERSION,

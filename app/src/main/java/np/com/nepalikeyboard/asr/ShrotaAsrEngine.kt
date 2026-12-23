@@ -114,14 +114,20 @@ class LocalVocabularyBooster(
 }
 
 /**
- * Combines CTC prefix beam scores with optional AED rescorer log-probabilities (weight [aedLambda])
- * and a small local dictionary boost for user vocabulary, returning the highest-scoring hypothesis.
+ * Combines CTC prefix beam scores with optional AED rescorer log-probabilities (weight [aedLambda]),
+ * optional post-ASR English-keep restoration boost ([englishKeep]), and a small local dictionary
+ * boost for user vocabulary, returning the highest-scoring hypothesis.
+ *
+ * When [englishKeep] is provided, the returned [CtcHypothesis.text] contains the restored
+ * mixed Nepali-English text while [CtcHypothesis.rawText] preserves the pre-restoration
+ * Devanagari text.
  */
 fun rescoreHypotheses(
     hypotheses: List<CtcHypothesis>,
     aedScores: FloatArray?,
     aedLambda: Float = 0.35f,
     userVocabularyBoost: (String) -> Float = { 0f },
+    englishKeep: AsrEnglishKeepPostprocessor? = null,
 ): CtcHypothesis? {
     if (hypotheses.isEmpty()) return null
     val lambda = aedLambda.coerceIn(0f, 1f)
@@ -136,10 +142,21 @@ fun rescoreHypotheses(
         } else {
             h.ctcScore
         }
-        val total = baseScore + userVocabularyBoost(h.text)
+        val keepResult = englishKeep?.apply(h.text)
+        val candidateText = keepResult?.text ?: h.text
+        val keepBoost = if (keepResult != null) englishKeep.scoreBoost(keepResult) else 0f
+        val vocabBoost = max(
+            userVocabularyBoost(h.text),
+            if (candidateText != h.text) userVocabularyBoost(candidateText) else Float.NEGATIVE_INFINITY,
+        )
+        val total = baseScore + keepBoost + vocabBoost
         if (total > bestScore) {
             bestScore = total
-            best = h
+            best = if (keepResult != null && keepResult.hasReplacements) {
+                h.copy(rawText = h.text, text = keepResult.text)
+            } else {
+                h
+            }
         }
     }
     return best
@@ -357,6 +374,8 @@ data class StreamChunkResult(
     val emittedNewTokens: Boolean,
     val computeMs: Double,
     val totalAudioMs: Long,
+    val originalDevanagariText: String = text,
+    val englishKeepCount: Int = 0,
 )
 
 /**
@@ -372,6 +391,7 @@ class ShrotaAsrEngine private constructor(
     private val session: OrtSession,
     private val aedRescorer: AedHypothesisScorer?,
     private val userVocabularyBoost: (String) -> Float,
+    private val englishKeepPostprocessor: AsrEnglishKeepPostprocessor,
     val meta: AsrModelMeta,
     private val cmvn: CmvnStats,
     private val tokenizer: AsrTokenizerConfig,
@@ -386,7 +406,10 @@ class ShrotaAsrEngine private constructor(
     /** True when the optional on-device AED rescorer (`aed_rescorer.int8.onnx`) is loaded. */
     val hasAedRescorer: Boolean get() = aedRescorer != null && !closed
 
-    fun openStreamingSession(enableWhisperAgc: Boolean = true): StreamingSession {
+    fun openStreamingSession(
+        enableWhisperAgc: Boolean = true,
+        isEnglishKeepEnabled: () -> Boolean = { true },
+    ): StreamingSession {
         sessionLock.read {
             check(!closed) { "ShrotaAsrEngine has been closed" }
             return StreamingSession(
@@ -394,6 +417,8 @@ class ShrotaAsrEngine private constructor(
                 session = session,
                 aedRescorer = aedRescorer,
                 userVocabularyBoost = userVocabularyBoost,
+                englishKeepPostprocessor = englishKeepPostprocessor,
+                isEnglishKeepEnabled = isEnglishKeepEnabled,
                 sessionLock = sessionLock,
                 isEngineClosed = { closed },
                 meta = meta,
@@ -423,6 +448,8 @@ class ShrotaAsrEngine private constructor(
         private val session: OrtSession,
         private val aedRescorer: AedHypothesisScorer?,
         private val userVocabularyBoost: (String) -> Float,
+        private val englishKeepPostprocessor: AsrEnglishKeepPostprocessor,
+        private val isEnglishKeepEnabled: () -> Boolean,
         private val sessionLock: ReentrantReadWriteLock,
         private val isEngineClosed: () -> Boolean,
         private val meta: AsrModelMeta,
@@ -572,11 +599,19 @@ class ShrotaAsrEngine private constructor(
                 totalComputeMs += ms
             }
 
+            val rawPartial = decoder.currentText()
+            val partialKeep = if (isEnglishKeepEnabled() && rawPartial.isNotEmpty()) {
+                englishKeepPostprocessor.apply(rawPartial)
+            } else {
+                null
+            }
             return StreamChunkResult(
-                text = decoder.currentText(),
+                text = partialKeep?.text ?: rawPartial,
                 emittedNewTokens = anyEmitted,
                 computeMs = totalComputeMs,
                 totalAudioMs = totalAudioSamples * 1000L / LogMelExtractor.SAMPLE_RATE,
+                originalDevanagariText = rawPartial,
+                englishKeepCount = partialKeep?.replacementCount ?: 0,
             )
         }
 
@@ -627,27 +662,52 @@ class ShrotaAsrEngine private constructor(
             }
 
             val tRescore0 = System.nanoTime()
-            val finalText = runCatching {
+            val rescored = runCatching {
                 decodeAndRescoreUtterance()
             }.getOrElse { error ->
                 KeyboardLog.w("Shrota Swara final rescore failed; falling back to greedy transcript: ${error.message}")
-                SpokenPunctuationMapper.apply(decoder.currentText())
+                val deva = SpokenPunctuationMapper.apply(decoder.currentText())
+                val keep = if (isEnglishKeepEnabled() && deva.isNotEmpty()) {
+                    englishKeepPostprocessor.apply(deva)
+                } else {
+                    null
+                }
+                RescoredUtterance(
+                    text = keep?.text ?: deva,
+                    originalDevanagariText = deva,
+                    englishKeepCount = keep?.replacementCount ?: 0,
+                )
             }
             computeMs += (System.nanoTime() - tRescore0) / 1_000_000.0
 
             return StreamChunkResult(
-                text = finalText,
+                text = rescored.text,
                 emittedNewTokens = emitted,
                 computeMs = computeMs,
                 totalAudioMs = totalAudioSamples * 1000L / LogMelExtractor.SAMPLE_RATE,
+                originalDevanagariText = rescored.originalDevanagariText,
+                englishKeepCount = rescored.englishKeepCount,
             )
         }
 
-        private fun decodeAndRescoreUtterance(): String {
+        private data class RescoredUtterance(
+            val text: String,
+            val originalDevanagariText: String,
+            val englishKeepCount: Int,
+        )
+
+        private fun decodeAndRescoreUtterance(): RescoredUtterance {
+            val activeKeep = if (isEnglishKeepEnabled()) englishKeepPostprocessor else null
             val nbest = meta.aedNbest.coerceAtLeast(1)
             val hypotheses = decoder.beamSearch(nbest = nbest)
             if (hypotheses.isEmpty()) {
-                return SpokenPunctuationMapper.apply(decoder.currentText())
+                val deva = SpokenPunctuationMapper.apply(decoder.currentText())
+                val keep = activeKeep?.apply(deva)
+                return RescoredUtterance(
+                    text = keep?.text ?: deva,
+                    originalDevanagariText = deva,
+                    englishKeepCount = keep?.replacementCount ?: 0,
+                )
             }
 
             val aedScores = if (aedRescorer != null && !isEngineClosed()) {
@@ -675,9 +735,19 @@ class ShrotaAsrEngine private constructor(
                 aedScores = aedScores,
                 aedLambda = meta.aedLambda,
                 userVocabularyBoost = userVocabularyBoost,
+                englishKeep = activeKeep,
             )
-            val chosenText = best?.text ?: decoder.currentText()
-            return SpokenPunctuationMapper.apply(chosenText)
+            val chosenDevanagari = SpokenPunctuationMapper.apply(
+                best?.rawText?.takeIf { activeKeep != null && best.text != best.rawText }
+                    ?: best?.text
+                    ?: decoder.currentText(),
+            )
+            val finalKeep = activeKeep?.apply(chosenDevanagari)
+            return RescoredUtterance(
+                text = finalKeep?.text ?: chosenDevanagari,
+                originalDevanagariText = chosenDevanagari,
+                englishKeepCount = finalKeep?.replacementCount ?: 0,
+            )
         }
 
         private fun runChunk(pcm: FloatArray, length: Int): Pair<Boolean, Double> {
@@ -898,6 +968,7 @@ class ShrotaAsrEngine private constructor(
         fun loadFromAssets(
             context: Context,
             userVocabularyBoost: (String) -> Float = { 0f },
+            englishKeepPostprocessor: AsrEnglishKeepPostprocessor = AsrEnglishKeepPostprocessor.DEFAULT,
         ): ShrotaAsrEngine {
             val assets = context.assets
             val metaText = assets.open("$ASSET_DIR/$META_FILE").bufferedReader().use { it.readText() }
@@ -914,7 +985,16 @@ class ShrotaAsrEngine private constructor(
 
             val modelFile = ensureExtractedModel(context, meta.version)
             val aedFile = resolveOptionalAedFile(context, meta)
-            return createEngine(modelFile, aedFile, userVocabularyBoost, meta, cmvn, tokenizer, boundaryRules)
+            return createEngine(
+                modelFile = modelFile,
+                aedModelFile = aedFile,
+                userVocabularyBoost = userVocabularyBoost,
+                englishKeepPostprocessor = englishKeepPostprocessor,
+                meta = meta,
+                cmvn = cmvn,
+                tokenizer = tokenizer,
+                boundaryRules = boundaryRules,
+            )
         }
 
         /**
@@ -927,6 +1007,7 @@ class ShrotaAsrEngine private constructor(
             modelFile: File = File(dir, MODEL_FILE),
             aedModelFile: File? = File(dir, AED_FILE).takeIf { it.isFile && it.length() > 0L },
             userVocabularyBoost: (String) -> Float = { 0f },
+            englishKeepPostprocessor: AsrEnglishKeepPostprocessor = AsrEnglishKeepPostprocessor.DEFAULT,
         ): ShrotaAsrEngine {
             val meta = json.decodeFromString(AsrModelMeta.serializer(), File(dir, META_FILE).readText())
             val cmvnRaw = json.decodeFromString(CmvnJson.serializer(), File(dir, CMVN_FILE).readText())
@@ -938,7 +1019,16 @@ class ShrotaAsrEngine private constructor(
             } else {
                 CompiledBoundaryRules.EMPTY
             }
-            return createEngine(modelFile, aedModelFile, userVocabularyBoost, meta, cmvn, tokenizer, boundaryRules)
+            return createEngine(
+                modelFile = modelFile,
+                aedModelFile = aedModelFile,
+                userVocabularyBoost = userVocabularyBoost,
+                englishKeepPostprocessor = englishKeepPostprocessor,
+                meta = meta,
+                cmvn = cmvn,
+                tokenizer = tokenizer,
+                boundaryRules = boundaryRules,
+            )
         }
 
         private fun resolveOptionalAedFile(context: Context, meta: AsrModelMeta): File? {
@@ -987,6 +1077,7 @@ class ShrotaAsrEngine private constructor(
             modelFile: File,
             aedModelFile: File?,
             userVocabularyBoost: (String) -> Float,
+            englishKeepPostprocessor: AsrEnglishKeepPostprocessor,
             meta: AsrModelMeta,
             cmvn: CmvnStats,
             tokenizer: AsrTokenizerConfig,
@@ -1012,7 +1103,17 @@ class ShrotaAsrEngine private constructor(
             } else {
                 null
             }
-            return ShrotaAsrEngine(env, session, aedRescorer, userVocabularyBoost, meta, cmvn, tokenizer, boundaryRules)
+            return ShrotaAsrEngine(
+                env = env,
+                session = session,
+                aedRescorer = aedRescorer,
+                userVocabularyBoost = userVocabularyBoost,
+                englishKeepPostprocessor = englishKeepPostprocessor,
+                meta = meta,
+                cmvn = cmvn,
+                tokenizer = tokenizer,
+                boundaryRules = boundaryRules,
+            )
         }
 
         private fun createOrtSession(

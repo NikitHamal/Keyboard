@@ -392,10 +392,24 @@ class StreamingCtcDecoder(
     }
 
     /**
-     * Convenience finalizer returning the top CTC beam hypothesis with spoken punctuation applied.
+     * Convenience finalizer returning the top CTC beam hypothesis with spoken punctuation
+     * and optional English-keep restoration applied.
      */
-    fun finalizeText(nbest: Int = DEFAULT_NBEST, beamWidth: Int = maxOf(DEFAULT_BEAM_WIDTH, nbest * 2)): String {
-        val top = beamSearch(nbest = nbest, beamWidth = beamWidth).firstOrNull()?.text ?: cachedText
+    fun finalizeText(
+        nbest: Int = DEFAULT_NBEST,
+        beamWidth: Int = maxOf(DEFAULT_BEAM_WIDTH, nbest * 2),
+        englishKeep: AsrEnglishKeepPostprocessor? = null,
+    ): String {
+        val hyps = beamSearch(nbest = nbest, beamWidth = beamWidth)
+        val top = if (englishKeep != null && hyps.isNotEmpty()) {
+            rescoreHypotheses(
+                hypotheses = hyps,
+                aedScores = null,
+                englishKeep = englishKeep,
+            )?.text ?: cachedText
+        } else {
+            hyps.firstOrNull()?.text ?: cachedText
+        }
         return SpokenPunctuationMapper.apply(top)
     }
 

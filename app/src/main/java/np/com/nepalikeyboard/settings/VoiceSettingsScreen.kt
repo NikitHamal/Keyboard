@@ -253,7 +253,7 @@ fun VoiceSettingsScreen(
 
         Spacer(Modifier.height(16.dp))
 
-        // Settings list card: Wi-Fi-only switch + Microphone permission row
+        // Settings list card: Keep English words switch + Wi-Fi-only switch + Microphone permission row
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -261,6 +261,53 @@ fun VoiceSettingsScreen(
                 .background(colors.surfaceContainerLow)
                 .padding(horizontal = 20.dp, vertical = 12.dp),
         ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .toggleable(
+                        value = snapshot.voiceKeepEnglish,
+                        role = Role.Switch,
+                        onValueChange = { enabled ->
+                            writer.write { it.setVoiceKeepEnglish(enabled) }
+                        },
+                    )
+                    .padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.voice_keep_english_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.onSurface,
+                    )
+                    Text(
+                        text = stringResource(R.string.voice_keep_english_summary),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = snapshot.voiceKeepEnglish,
+                    onCheckedChange = null,
+                    thumbContent = if (snapshot.voiceKeepEnglish) {
+                        { Icon(Icons.Rounded.Check, null, Modifier.size(SwitchDefaults.IconSize)) }
+                    } else {
+                        null
+                    },
+                )
+            }
+
+            HorizontalDivider(
+                modifier = Modifier.padding(vertical = 6.dp),
+                color = colors.surfaceContainerHigh,
+            )
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

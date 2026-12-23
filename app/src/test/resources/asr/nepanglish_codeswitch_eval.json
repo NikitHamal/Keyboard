@@ -1,0 +1,278 @@
+{
+  "schema_version": "nepanglish-codeswitch-eval.v1",
+  "description": "Bilingual Nepali-English (Nepanglish) code-switching ASR evaluation set derived from Reddit r/Nepal, r/technepal, and Nepali X dictation patterns.",
+  "utterances": [
+    {
+      "id": "tech_01",
+      "category": "tech",
+      "asr_devanagari": "मेरो घरको वाइफाइ चलिरहेको छैन",
+      "reference": "मेरो घरको WiFi चलिरहेको छैन"
+    },
+    {
+      "id": "tech_02",
+      "category": "tech",
+      "asr_devanagari": "क्युआर स्क्यान गरेर इसेवामा पैसा पठाइदेऊ",
+      "reference": "QR स्क्यान गरेर eSewaमा पैसा पठाइदेऊ"
+    },
+    {
+      "id": "tech_03",
+      "category": "tech",
+      "asr_devanagari": "वाइफाइको पासवर्ड के हो भन्नु न",
+      "reference": "WiFiको password के हो भन्नु न"
+    },
+    {
+      "id": "tech_04",
+      "category": "tech",
+      "asr_devanagari": "आज वर्ल्डलिंक राउटर फेरि स्लो भयो",
+      "reference": "आज WorldLink router फेरि स्लो भयो"
+    },
+    {
+      "id": "tech_05",
+      "category": "tech",
+      "asr_devanagari": "फोनपे क्यु आर देखाउनु त",
+      "reference": "Fonepay QR देखाउनु त"
+    },
+    {
+      "id": "tech_06",
+      "category": "tech",
+      "asr_devanagari": "ओटीपी आएन लगइन गर्न सकिनँ",
+      "reference": "OTP आएन login गर्न सकिनँ"
+    },
+    {
+      "id": "tech_07",
+      "category": "tech",
+      "asr_devanagari": "स्क्रिन सट खिचेर ह्वाट्सएपमा सेयर गर",
+      "reference": "screenshot खिचेर WhatsAppमा share गर"
+    },
+    {
+      "id": "tech_08",
+      "category": "tech",
+      "asr_devanagari": "एन्ड्रोइड किबोर्डमा भ्वाइस टाइपिङ राम्रो चल्छ",
+      "reference": "Android keyboardमा voice typing राम्रो चल्छ"
+    },
+    {
+      "id": "tech_09",
+      "category": "tech",
+      "asr_devanagari": "आइओएसमा नेपाली भ्वाइस टाइपिङ कहिले आउँछ",
+      "reference": "iOSमा नेपाली voice typing कहिले आउँछ"
+    },
+    {
+      "id": "tech_10",
+      "category": "tech",
+      "asr_devanagari": "च्याट जिपिटी र गिटहब बिना कोडिङ गाह्रो छ",
+      "reference": "ChatGPT र GitHub बिना coding गाह्रो छ"
+    },
+    {
+      "id": "tech_11",
+      "category": "tech",
+      "asr_devanagari": "युट्युबमा पाइथन र कटलिन ट्युटोरियल हेर्दै छु",
+      "reference": "YouTubeमा Python र Kotlin ट्युटोरियल हेर्दै छु"
+    },
+    {
+      "id": "tech_12",
+      "category": "tech",
+      "asr_devanagari": "रेडिट पोस्टमा युआरएल लिंक राखिदेऊ",
+      "reference": "Reddit पोस्टमा URL link राखिदेऊ"
+    },
+    {
+      "id": "tech_13",
+      "category": "tech",
+      "asr_devanagari": "मोबाइल बैंकिङ एप अपडेट गर्न बिर्सिएँ",
+      "reference": "mobile banking app update गर्न बिर्सिएँ"
+    },
+    {
+      "id": "tech_14",
+      "category": "tech",
+      "asr_devanagari": "ल्यापटपको ब्याट्री सकियो चार्जर देऊ न",
+      "reference": "laptopको battery सकियो charger देऊ न"
+    },
+    {
+      "id": "tech_15",
+      "category": "tech",
+      "asr_devanagari": "अफलाइन ब्याकअप डाउनलोड गरेर स्टोरेज जाँच गर",
+      "reference": "offline backup download गरेर storage जाँच गर"
+    },
+    {
+      "id": "college_01",
+      "category": "college",
+      "asr_devanagari": "भोलि बिहानसम्म असाइनमेन्ट बुझाउनुपर्छ",
+      "reference": "भोलि बिहानसम्म assignment बुझाउनुपर्छ"
+    },
+    {
+      "id": "college_02",
+      "category": "college",
+      "asr_devanagari": "आजको फिजिक्स लेक्चरको नोट्स पीडीएफ पठाऊ न",
+      "reference": "आजको physics lectureको notes PDF पठाऊ न"
+    },
+    {
+      "id": "college_03",
+      "category": "college",
+      "asr_devanagari": "अर्को हप्ता सेमेस्टर एक्जाम छ सिलेबस सकिएन",
+      "reference": "अर्को हप्ता semester exam छ syllabus सकिएन"
+    },
+    {
+      "id": "college_04",
+      "category": "college",
+      "asr_devanagari": "कलेजको लाइब्रेरीमा प्रोजेक्ट प्रेजेन्टेसन बनाउँदै छौं",
+      "reference": "collegeको libraryमा project presentation बनाउँदै छौं"
+    },
+    {
+      "id": "college_05",
+      "category": "college",
+      "asr_devanagari": "हाम्रो शिक्षकले नेपाली र इंग्लिस मिसाएर पढाउनुहुन्छ",
+      "reference": "हाम्रो शिक्षकले नेपाली र English मिसाएर पढाउनुहुन्छ"
+    },
+    {
+      "id": "college_06",
+      "category": "college",
+      "asr_devanagari": "असाइनमेन्टहरू समयमा सकेर गुगल क्लासमा अपलोड गर",
+      "reference": "assignmentहरू समयमा सकेर Google classमा upload गर"
+    },
+    {
+      "id": "college_07",
+      "category": "college",
+      "asr_devanagari": "क्याल्कुलस र अल्जेब्रा फर्मुला याद गर",
+      "reference": "calculus र algebra formula याद गर"
+    },
+    {
+      "id": "college_08",
+      "category": "college",
+      "asr_devanagari": "यो सेमेस्टरमा मेरो जिपिए राम्रो आयो",
+      "reference": "यो semesterमा मेरो GPA राम्रो आयो"
+    },
+    {
+      "id": "college_09",
+      "category": "college",
+      "asr_devanagari": "होम वर्क सकेर क्विज तयार पार",
+      "reference": "homework सकेर quiz तयार पार"
+    },
+    {
+      "id": "college_10",
+      "category": "college",
+      "asr_devanagari": "आइओई र एनइबी रिजल्ट कहिले आउँछ",
+      "reference": "IOE र NEB result कहिले आउँछ"
+    },
+    {
+      "id": "workplace_01",
+      "category": "workplace",
+      "asr_devanagari": "दिउँसो तीन बजे जुम मीटिङ छ",
+      "reference": "दिउँसो तीन बजे Zoom meeting छ"
+    },
+    {
+      "id": "workplace_02",
+      "category": "workplace",
+      "asr_devanagari": "अफिसको डेडलाइन आजै छ रिपोर्ट इमेल गर",
+      "reference": "officeको deadline आजै छ report email गर"
+    },
+    {
+      "id": "workplace_03",
+      "category": "workplace",
+      "asr_devanagari": "टिमसँग गुगल मिटमा सेड्युल मिलाऊ",
+      "reference": "teamसँग Google Meetमा schedule मिलाऊ"
+    },
+    {
+      "id": "workplace_04",
+      "category": "workplace",
+      "asr_devanagari": "मेरो रिज्युमे अपडेट गरेर इन्टरभ्यु दिन जान्छु",
+      "reference": "मेरो resume update गरेर interview दिन जान्छु"
+    },
+    {
+      "id": "workplace_05",
+      "category": "workplace",
+      "asr_devanagari": "अर्डरको लोकेसन र डेलिभरी टाइम पठाऊ",
+      "reference": "orderको location र delivery टाइम पठाऊ"
+    },
+    {
+      "id": "workplace_06",
+      "category": "workplace",
+      "asr_devanagari": "हस्पिटलमा डाक्टरसँग अपइन्टमेन्ट छ",
+      "reference": "hospitalमा doctorसँग appointment छ"
+    },
+    {
+      "id": "workplace_07",
+      "category": "workplace",
+      "asr_devanagari": "पठाओ वा इनड्राइभ बुकिङ गरौं न",
+      "reference": "Pathao वा inDrive booking गरौं न"
+    },
+    {
+      "id": "workplace_08",
+      "category": "workplace",
+      "asr_devanagari": "एनसेल ब्यालेन्स रिचार्ज गरेर भिडियो कल गर",
+      "reference": "Ncell balance recharge गरेर video call गर"
+    },
+    {
+      "id": "workplace_09",
+      "category": "workplace",
+      "asr_devanagari": "क्लाइन्टको फिडब्याक आएपछि डकुमेन्ट सेयर गर",
+      "reference": "क्लाइन्टको feedback आएपछि document share गर"
+    },
+    {
+      "id": "workplace_10",
+      "category": "workplace",
+      "asr_devanagari": "मीटिङ सकियो। अब अनलाइन पेमेन्ट गरौं?",
+      "reference": "meeting सकियो। अब online payment गरौं?"
+    },
+    {
+      "id": "control_01",
+      "category": "control_nepali",
+      "asr_devanagari": "नमस्ते, तपाईं कस्तो हुनुहुन्छ?",
+      "reference": "नमस्ते, तपाईं कस्तो हुनुहुन्छ?"
+    },
+    {
+      "id": "control_02",
+      "category": "control_nepali",
+      "asr_devanagari": "म आज काठमाडौँबाट पोखरा जाँदै छु।",
+      "reference": "म आज काठमाडौँबाट पोखरा जाँदै छु।"
+    },
+    {
+      "id": "control_03",
+      "category": "control_nepali",
+      "asr_devanagari": "हामीले नियमको पालन गर्नुपर्छ।",
+      "reference": "हामीले नियमको पालन गर्नुपर्छ।"
+    },
+    {
+      "id": "control_04",
+      "category": "control_nepali",
+      "asr_devanagari": "मेरो खल्तीमा पैसा कम छ तर काम राम्रो भयो।",
+      "reference": "मेरो खल्तीमा पैसा कम छ तर काम राम्रो भयो।"
+    },
+    {
+      "id": "control_05",
+      "category": "control_nepali",
+      "asr_devanagari": "नेपाल सुन्दर देश हो र नेपाली हाम्रो भाषा हो।",
+      "reference": "नेपाल सुन्दर देश हो र नेपाली हाम्रो भाषा हो।"
+    },
+    {
+      "id": "beam_01",
+      "category": "beam_rescore",
+      "asr_devanagari": "बाइ भाइ चलिरहेको छैन",
+      "reference": "WiFi चलिरहेको छैन",
+      "beam_hypotheses": [
+        { "text": "बाइ भाइ चलिरहेको छैन", "ctc_score": -1.10 },
+        { "text": "वाइफाइ चलिरहेको छैन", "ctc_score": -1.35 },
+        { "text": "भाइ भाइ चलिरहेको छैन", "ctc_score": -1.60 }
+      ]
+    },
+    {
+      "id": "beam_02",
+      "category": "beam_rescore",
+      "asr_devanagari": "ई सेवा म पैसा पठाऊ",
+      "reference": "eSewaमा पैसा पठाऊ",
+      "beam_hypotheses": [
+        { "text": "ई सेवा म पैसा पठाऊ", "ctc_score": -1.20 },
+        { "text": "इसेवामा पैसा पठाऊ", "ctc_score": -1.45 },
+        { "text": "सेवामा पैसा पठाऊ", "ctc_score": -1.80 }
+      ]
+    },
+    {
+      "id": "beam_03",
+      "category": "beam_rescore",
+      "asr_devanagari": "आज मिटि न छ",
+      "reference": "आज meeting छ",
+      "beam_hypotheses": [
+        { "text": "आज मिटि न छ", "ctc_score": -0.95 },
+        { "text": "आज मीटिङ छ", "ctc_score": -1.25 }
+      ]
+    }
+  ]
+}
