@@ -121,6 +121,7 @@ public final class KeyboardPreferences: ObservableObject {
     public static let themeKey = "nepali_keyboard_theme"
     public static let padayogKey = "nepali_keyboard_join_padayog"
     public static let chatKeepKey = "nepali_keyboard_chat_keep"
+    public static let devanagariNumeralsKey = "nepali_keyboard_devanagari_numerals"
 
     public static func sharedDefaults() -> UserDefaults {
         UserDefaults(suiteName: appGroupIdentifier) ?? .standard
@@ -150,17 +151,26 @@ public final class KeyboardPreferences: ObservableObject {
         }
     }
 
+    @Published public var devanagariNumerals: Bool {
+        didSet {
+            guard !isReloading else { return }
+            defaults.set(devanagariNumerals, forKey: Self.devanagariNumeralsKey)
+        }
+    }
+
     public init(defaults: UserDefaults = KeyboardPreferences.sharedDefaults()) {
         self.defaults = defaults
         self.theme = Self.readTheme(from: defaults)
         self.joinPadayog = Self.readJoinPadayog(from: defaults)
         self.chatKeepEnabled = Self.readChatKeepEnabled(from: defaults)
+        self.devanagariNumerals = Self.readDevanagariNumerals(from: defaults)
     }
 
     public func reload() {
         let nextTheme = Self.readTheme(from: defaults)
         let nextJoinPadayog = Self.readJoinPadayog(from: defaults)
         let nextChatKeepEnabled = Self.readChatKeepEnabled(from: defaults)
+        let nextDevanagariNumerals = Self.readDevanagariNumerals(from: defaults)
         isReloading = true
         defer { isReloading = false }
         if theme != nextTheme {
@@ -171,6 +181,9 @@ public final class KeyboardPreferences: ObservableObject {
         }
         if chatKeepEnabled != nextChatKeepEnabled {
             chatKeepEnabled = nextChatKeepEnabled
+        }
+        if devanagariNumerals != nextDevanagariNumerals {
+            devanagariNumerals = nextDevanagariNumerals
         }
     }
 
@@ -190,5 +203,12 @@ public final class KeyboardPreferences: ObservableObject {
             return defaults.bool(forKey: chatKeepKey)
         }
         return true
+    }
+
+    private static func readDevanagariNumerals(from defaults: UserDefaults) -> Bool {
+        if defaults.object(forKey: devanagariNumeralsKey) != nil {
+            return defaults.bool(forKey: devanagariNumeralsKey)
+        }
+        return false
     }
 }
