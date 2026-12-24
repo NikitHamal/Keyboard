@@ -265,11 +265,36 @@ struct KeyboardRootView: View {
                         .fill(palette.keyFace)
                 )
 
-                Text("Saved privately on-device · Full Access OFF")
-                    .font(.caption2)
-                    .foregroundStyle(palette.subtleText)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.top, 2)
+                Toggle(
+                    isOn: Binding(
+                        get: { viewModel.hapticsEnabled },
+                        set: { viewModel.setHapticsEnabled($0) }
+                    )
+                ) {
+                    (Text("Haptic feedback ")
+                        .foregroundColor(palette.keyText)
+                     + Text("(Key press vibration)")
+                        .foregroundColor(palette.subtleText))
+                        .font(.footnote)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .tint(palette.primaryChipBackground)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(palette.keyFace)
+                )
+
+                HStack(spacing: 4) {
+                    Image(systemName: "checkmark.circle")
+                        .font(.caption2)
+                    Text("Saved locally on-device · Full Access OFF")
+                        .font(.caption2)
+                }
+                .foregroundStyle(palette.subtleText)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.top, 2)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)

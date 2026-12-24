@@ -9,7 +9,6 @@
 /* Begin PBXBuildFile section */
 		A10000010000000000000001 /* NepaliKeyboardApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000001 /* NepaliKeyboardApp.swift */; };
 		A10000010000000000000002 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000002 /* ContentView.swift */; };
-		A10000010000000000000003 /* KeyboardSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000004 /* KeyboardSettings.swift */; };
 		A10000010000000000000004 /* NepaliKeyboardExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = B20000010000000000000002 /* NepaliKeyboardExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		A20000010000000000000001 /* KeyboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000006 /* KeyboardViewController.swift */; };
 		A20000010000000000000002 /* KeyboardRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000007 /* KeyboardRootView.swift */; };
@@ -17,8 +16,8 @@
 		A20000010000000000000004 /* KeyboardLayoutModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000005 /* KeyboardLayoutModel.swift */; };
 		A20000010000000000000006 /* InputFieldProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000011 /* InputFieldProfile.swift */; };
 		A20000010000000000000005 /* NepaliKeyboardTLM in Frameworks */ = {isa = PBXBuildFile; productRef = P10000010000000000000002 /* NepaliKeyboardTLM */; };
-		A20000010000000000000010 /* s2s.tlmw in Resources */ = {isa = PBXBuildFile; fileRef = B30000010000000000000001 /* s2s.tlmw */; };
-		A20000010000000000000011 /* ctx.tlmw in Resources */ = {isa = PBXBuildFile; fileRef = B30000010000000000000002 /* ctx.tlmw */; };
+		A20000010000000000000010 /* s2s.q8_0.gguf in Resources */ = {isa = PBXBuildFile; fileRef = B30000010000000000000001 /* s2s.q8_0.gguf */; };
+		A20000010000000000000011 /* ctx.q8_0.gguf in Resources */ = {isa = PBXBuildFile; fileRef = B30000010000000000000002 /* ctx.q8_0.gguf */; };
 		A20000010000000000000012 /* lex_ne.tsv in Resources */ = {isa = PBXBuildFile; fileRef = B30000010000000000000003 /* lex_ne.tsv */; };
 		A20000010000000000000013 /* direct_ne.tsv in Resources */ = {isa = PBXBuildFile; fileRef = B30000010000000000000004 /* direct_ne.tsv */; };
 		A20000010000000000000014 /* prefixes.bin in Resources */ = {isa = PBXBuildFile; fileRef = B30000010000000000000005 /* prefixes.bin */; };
@@ -65,8 +64,8 @@
 		B10000010000000000000011 /* InputFieldProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputFieldProfile.swift; sourceTree = "<group>"; };
 		B20000010000000000000001 /* NepaliKeyboardApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = NepaliKeyboardApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B20000010000000000000002 /* NepaliKeyboardExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = NepaliKeyboardExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
-		B30000010000000000000001 /* s2s.tlmw */ = {isa = PBXFileReference; lastKnownFileType = file; name = s2s.tlmw; path = ../app/src/main/assets/tlm/s2s.tlmw; sourceTree = "<group>"; };
-		B30000010000000000000002 /* ctx.tlmw */ = {isa = PBXFileReference; lastKnownFileType = file; name = ctx.tlmw; path = ../app/src/main/assets/tlm/ctx.tlmw; sourceTree = "<group>"; };
+		B30000010000000000000001 /* s2s.q8_0.gguf */ = {isa = PBXFileReference; lastKnownFileType = file; name = s2s.q8_0.gguf; path = ../app/src/main/assets/tlm/s2s.q8_0.gguf; sourceTree = "<group>"; };
+		B30000010000000000000002 /* ctx.q8_0.gguf */ = {isa = PBXFileReference; lastKnownFileType = file; name = ctx.q8_0.gguf; path = ../app/src/main/assets/tlm/ctx.q8_0.gguf; sourceTree = "<group>"; };
 		B30000010000000000000003 /* lex_ne.tsv */ = {isa = PBXFileReference; lastKnownFileType = text; name = lex_ne.tsv; path = ../app/src/main/assets/tlm/lex_ne.tsv; sourceTree = "<group>"; };
 		B30000010000000000000004 /* direct_ne.tsv */ = {isa = PBXFileReference; lastKnownFileType = text; name = direct_ne.tsv; path = ../app/src/main/assets/tlm/direct_ne.tsv; sourceTree = "<group>"; };
 		B30000010000000000000005 /* prefixes.bin */ = {isa = PBXFileReference; lastKnownFileType = file; name = prefixes.bin; path = ../app/src/main/assets/tlm/prefixes.bin; sourceTree = "<group>"; };
@@ -140,8 +139,8 @@
 		G10000010000000000000004 /* TlmAssets */ = {
 			isa = PBXGroup;
 			children = (
-				B30000010000000000000001 /* s2s.tlmw */,
-				B30000010000000000000002 /* ctx.tlmw */,
+				B30000010000000000000001 /* s2s.q8_0.gguf */,
+				B30000010000000000000002 /* ctx.q8_0.gguf */,
 				B30000010000000000000003 /* lex_ne.tsv */,
 				B30000010000000000000004 /* direct_ne.tsv */,
 				B30000010000000000000005 /* prefixes.bin */,
@@ -248,8 +247,8 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				A20000010000000000000010 /* s2s.tlmw in Resources */,
-				A20000010000000000000011 /* ctx.tlmw in Resources */,
+				A20000010000000000000010 /* s2s.q8_0.gguf in Resources */,
+				A20000010000000000000011 /* ctx.q8_0.gguf in Resources */,
 				A20000010000000000000012 /* lex_ne.tsv in Resources */,
 				A20000010000000000000013 /* direct_ne.tsv in Resources */,
 				A20000010000000000000014 /* prefixes.bin in Resources */,
@@ -293,7 +292,6 @@
 			files = (
 				A10000010000000000000001 /* NepaliKeyboardApp.swift in Sources */,
 				A10000010000000000000002 /* ContentView.swift in Sources */,
-				A10000010000000000000003 /* KeyboardSettings.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
