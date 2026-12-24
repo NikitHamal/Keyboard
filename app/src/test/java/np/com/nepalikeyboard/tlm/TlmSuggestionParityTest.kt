@@ -35,7 +35,7 @@ class TlmSuggestionParityTest {
         val dec = m["dec"]!!.jsonPrimitive.int
         val lower = srcVocab.size < 50
         val neural = KtNeural(
-            (assetFile("s2s.q8_0.gguf").takeIf { it.exists() } ?: assetFile("s2s.tlmw")).readBytes(),
+            assetFile("s2s.q8_0.gguf").readBytes(),
             srcVocab,
             tgtVocab,
             maxSrc,
@@ -83,7 +83,7 @@ class TlmSuggestionParityTest {
                 val fp = TlmPrefixTable.Fingerprint()
                 fp.add(assetFile("config.json").readBytes())
                 fp.add(assetFile("vocab.json").readBytes())
-                fp.add((assetFile("s2s.q8_0.gguf").takeIf { it.exists() } ?: assetFile("s2s.tlmw")).readBytes())
+                fp.add(assetFile("s2s.q8_0.gguf").readBytes())
                 fp.add(assetFile("lex_ne.tsv").readBytes())
                 fp.add(assetFile("direct_ne.tsv").readBytes())
                 engine.prefixes = runCatching { TlmPrefixTable(prefFile.readBytes(), fp.value) }.getOrNull()
