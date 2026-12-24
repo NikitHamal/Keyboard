@@ -1,23 +1,8 @@
 import SwiftUI
+import NepaliKeyboardTLM
 
-public enum KeyboardTheme: String, CaseIterable, Identifiable, Sendable {
-    case system
-    case light
-    case dark
-    case parchment
-
-    public var id: String { rawValue }
-
-    public var displayName: String {
-        switch self {
-        case .system: return "System"
-        case .light: return "Light"
-        case .dark: return "Dark"
-        case .parchment: return "Parchment"
-        }
-    }
-
-    public struct Palette {
+public extension KeyboardTheme {
+    struct Palette {
         public let background: Color
         public let stripBackground: Color
         public let keyFace: Color
@@ -40,7 +25,7 @@ public enum KeyboardTheme: String, CaseIterable, Identifiable, Sendable {
         public let subtleText: Color
     }
 
-    public func palette(for colorScheme: ColorScheme) -> Palette {
+    func palette(for colorScheme: ColorScheme) -> Palette {
         let effective: KeyboardTheme = (self == .system) ? (colorScheme == .dark ? .dark : .light) : self
         switch effective {
         case .light, .system:
@@ -113,102 +98,5 @@ public enum KeyboardTheme: String, CaseIterable, Identifiable, Sendable {
                 subtleText: Color(red: 0.44, green: 0.39, blue: 0.34)
             )
         }
-    }
-}
-
-public final class KeyboardPreferences: ObservableObject {
-    public static let appGroupIdentifier = "group.np.com.nepalikeyboard.ios"
-    public static let themeKey = "nepali_keyboard_theme"
-    public static let padayogKey = "nepali_keyboard_join_padayog"
-    public static let chatKeepKey = "nepali_keyboard_chat_keep"
-    public static let devanagariNumeralsKey = "nepali_keyboard_devanagari_numerals"
-
-    public static func sharedDefaults() -> UserDefaults {
-        UserDefaults(suiteName: appGroupIdentifier) ?? .standard
-    }
-
-    private let defaults: UserDefaults
-    private var isReloading = false
-
-    @Published public var theme: KeyboardTheme {
-        didSet {
-            guard !isReloading else { return }
-            defaults.set(theme.rawValue, forKey: Self.themeKey)
-        }
-    }
-
-    @Published public var joinPadayog: Bool {
-        didSet {
-            guard !isReloading else { return }
-            defaults.set(joinPadayog, forKey: Self.padayogKey)
-        }
-    }
-
-    @Published public var chatKeepEnabled: Bool {
-        didSet {
-            guard !isReloading else { return }
-            defaults.set(chatKeepEnabled, forKey: Self.chatKeepKey)
-        }
-    }
-
-    @Published public var devanagariNumerals: Bool {
-        didSet {
-            guard !isReloading else { return }
-            defaults.set(devanagariNumerals, forKey: Self.devanagariNumeralsKey)
-        }
-    }
-
-    public init(defaults: UserDefaults = KeyboardPreferences.sharedDefaults()) {
-        self.defaults = defaults
-        self.theme = Self.readTheme(from: defaults)
-        self.joinPadayog = Self.readJoinPadayog(from: defaults)
-        self.chatKeepEnabled = Self.readChatKeepEnabled(from: defaults)
-        self.devanagariNumerals = Self.readDevanagariNumerals(from: defaults)
-    }
-
-    public func reload() {
-        let nextTheme = Self.readTheme(from: defaults)
-        let nextJoinPadayog = Self.readJoinPadayog(from: defaults)
-        let nextChatKeepEnabled = Self.readChatKeepEnabled(from: defaults)
-        let nextDevanagariNumerals = Self.readDevanagariNumerals(from: defaults)
-        isReloading = true
-        defer { isReloading = false }
-        if theme != nextTheme {
-            theme = nextTheme
-        }
-        if joinPadayog != nextJoinPadayog {
-            joinPadayog = nextJoinPadayog
-        }
-        if chatKeepEnabled != nextChatKeepEnabled {
-            chatKeepEnabled = nextChatKeepEnabled
-        }
-        if devanagariNumerals != nextDevanagariNumerals {
-            devanagariNumerals = nextDevanagariNumerals
-        }
-    }
-
-    private static func readTheme(from defaults: UserDefaults) -> KeyboardTheme {
-        defaults.string(forKey: themeKey).flatMap(KeyboardTheme.init(rawValue:)) ?? .system
-    }
-
-    private static func readJoinPadayog(from defaults: UserDefaults) -> Bool {
-        if defaults.object(forKey: padayogKey) != nil {
-            return defaults.bool(forKey: padayogKey)
-        }
-        return true
-    }
-
-    private static func readChatKeepEnabled(from defaults: UserDefaults) -> Bool {
-        if defaults.object(forKey: chatKeepKey) != nil {
-            return defaults.bool(forKey: chatKeepKey)
-        }
-        return true
-    }
-
-    private static func readDevanagariNumerals(from defaults: UserDefaults) -> Bool {
-        if defaults.object(forKey: devanagariNumeralsKey) != nil {
-            return defaults.bool(forKey: devanagariNumeralsKey)
-        }
-        return false
     }
 }
