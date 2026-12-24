@@ -293,4 +293,115 @@ final class InputTraitsAndErgonomicsTests: XCTestCase {
         XCTAssertFalse(nepaliController.handleEnglishSpace(in: sink, now: 1.20))
         XCTAssertEqual(sink.text, "namaste  ")
     }
+
+    func testInitialPageMappingsForAllKeyboardTypes() {
+        let expected: [(InputKeyboardType, KeyboardPage)] = [
+            (.default, .qwerty),
+            (.asciiCapable, .qwerty),
+            (.numbersAndPunctuation, .numbers),
+            (.URL, .qwerty),
+            (.numberPad, .numbers),
+            (.phonePad, .numbers),
+            (.namePhonePad, .qwerty),
+            (.emailAddress, .qwerty),
+            (.decimalPad, .numbers),
+            (.twitter, .qwerty),
+            (.webSearch, .qwerty),
+            (.asciiCapableNumberPad, .numbers),
+        ]
+
+        XCTAssertEqual(expected.count, InputKeyboardType.allCases.count)
+        let controller = InputErgonomicsController(preferredRomanizedNepali: true)
+        for (keyboardType, expectedPage) in expected {
+            XCTAssertEqual(keyboardType.initialPage, expectedPage, "Unexpected initialPage for \(keyboardType)")
+            let profile = InputFieldProfile(keyboardType: keyboardType)
+            XCTAssertEqual(profile.initialPage, expectedPage, "Unexpected profile.initialPage for \(keyboardType)")
+
+            XCTAssertTrue(controller.applyProfile(profile, isFocusTransition: true))
+            XCTAssertEqual(controller.initialPage, expectedPage, "Unexpected controller.initialPage for \(keyboardType)")
+            XCTAssertEqual(controller.activePage, expectedPage, "Unexpected controller.activePage for \(keyboardType)")
+        }
+    }
+
+    func testFocusAndProfileTransitionsResetPageWhileSameFieldPreservesManualSwitch() {
+        let controller = InputErgonomicsController(preferredRomanizedNepali: true)
+        let defaultProfile = InputFieldProfile(keyboardType: .default)
+        let otpProfile = InputFieldProfile(keyboardType: .numberPad)
+        let decimalProfile = InputFieldProfile(keyboardType: .decimalPad)
+
+        // Start in default text field on .qwerty
+        XCTAssertTrue(controller.applyProfile(defaultProfile, isFocusTransition: true))
+        XCTAssertEqual(controller.activePage, .qwerty)
+
+        // Manual switch to .numbers and .symbols is preserved across same-field textDidChange
+        controller.switchPage(.numbers)
+        XCTAssertEqual(controller.activePage, .numbers)
+        XCTAssertFalse(controller.applyProfile(defaultProfile, isFocusTransition: false))
+        XCTAssertEqual(controller.activePage, .numbers)
+
+        controller.switchPage(.symbols)
+        XCTAssertEqual(controller.activePage, .symbols)
+        XCTAssertFalse(controller.applyProfile(defaultProfile, isFocusTransition: false))
+        XCTAssertEqual(controller.activePage, .symbols)
+
+        // Focus transition on default field resets stale .symbols back to .qwerty
+        XCTAssertTrue(controller.applyProfile(defaultProfile, isFocusTransition: true))
+        XCTAssertEqual(controller.activePage, .qwerty)
+
+        // Switching to a numeric field opens .numbers automatically in temporary English
+        XCTAssertTrue(controller.applyProfile(otpProfile, isFocusTransition: false))
+        XCTAssertEqual(controller.activePage, .numbers)
+        XCTAssertTrue(controller.isTemporaryEnglish)
+        XCTAssertFalse(controller.isRomanizedNepali)
+
+        // Manual switch to .qwerty inside numeric field is preserved on same-field textDidChange
+        controller.switchPage(.qwerty)
+        XCTAssertFalse(controller.applyProfile(otpProfile, isFocusTransition: false))
+        XCTAssertEqual(controller.activePage, .qwerty)
+
+        // Moving to another numeric profile resets page back to .numbers
+        XCTAssertTrue(controller.applyProfile(decimalProfile, isFocusTransition: false))
+        XCTAssertEqual(controller.activePage, .numbers)
+
+        // Moving from .numbers or .symbols back to .default resets to .qwerty and restores Nepali
+        controller.switchPage(.symbols)
+        XCTAssertTrue(controller.applyProfile(defaultProfile, isFocusTransition: false))
+        XCTAssertEqual(controller.activePage, .qwerty)
+        XCTAssertTrue(controller.isRomanizedNepali)
+        XCTAssertFalse(controller.isTemporaryEnglish)
+    }
+
+    func testToggleLanguagePreservesActivePageForAllKeyboardTypes() {
+        for keyboardType in InputKeyboardType.allCases {
+            let controller = InputErgonomicsController(preferredRomanizedNepali: true)
+            let profile = InputFieldProfile(keyboardType: keyboardType)
+            controller.applyProfile(profile, isFocusTransition: true)
+
+            // Toggling language while on .numbers stays on .numbers
+            controller.switchPage(.numbers)
+            let beforeNepali = controller.isRomanizedNepali
+            controller.toggleLanguage()
+            XCTAssertEqual(controller.activePage, .numbers, "toggleLanguage should keep .numbers for \(keyboardType)")
+            XCTAssertEqual(controller.isRomanizedNepali, !beforeNepali, "toggleLanguage should flip language for \(keyboardType)")
+
+            // Toggling back stays on .numbers
+            controller.toggleLanguage()
+            XCTAssertEqual(controller.activePage, .numbers, "second toggleLanguage should keep .numbers for \(keyboardType)")
+            XCTAssertEqual(controller.isRomanizedNepali, beforeNepali)
+
+            // Toggling language while on .symbols stays on .symbols
+            controller.switchPage(.symbols)
+            controller.toggleLanguage()
+            XCTAssertEqual(controller.activePage, .symbols, "toggleLanguage should keep .symbols for \(keyboardType)")
+        }
+
+        // Secure field keeps .numbers/.symbols active even though language stays English
+        let secureController = InputErgonomicsController(preferredRomanizedNepali: true)
+        secureController.applyProfile(InputFieldProfile(keyboardType: .default, isSecureTextEntry: true), isFocusTransition: true)
+        secureController.switchPage(.numbers)
+        secureController.toggleLanguage()
+        XCTAssertEqual(secureController.activePage, .numbers)
+        XCTAssertFalse(secureController.isRomanizedNepali)
+        XCTAssertTrue(secureController.isTemporaryEnglish)
+    }
 }

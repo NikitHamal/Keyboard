@@ -216,6 +216,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
     @Published var isRomanizedNepali: Bool = true
     @Published var isTemporaryEnglish: Bool = false
     @Published var isSecureTextEntry: Bool = false
+    @Published var keyboardType: InputKeyboardType = .default
     @Published var returnKeyDescriptor: ReturnKeyDescriptor = .default
     @Published var chips: [CandidateChip] = []
     @Published var engineState: EngineLoadState = .loading
@@ -531,11 +532,11 @@ final class KeyboardExtensionViewModel: ObservableObject {
             ergonomics.resetSpaceTracking()
             handleBackspace()
         case .switchPage(let target):
-            ergonomics.resetSpaceTracking()
             if composer.isComposing {
                 commitCurrent(trailing: "")
             }
-            page = target
+            ergonomics.switchPage(target)
+            page = ergonomics.activePage
         case .toggleLanguage:
             ergonomics.resetSpaceTracking()
             if composer.isComposing {
@@ -545,7 +546,6 @@ final class KeyboardExtensionViewModel: ObservableObject {
             }
             ergonomics.toggleLanguage()
             syncFromErgonomics(preserveCapsLock: false)
-            page = .qwerty
         case .nextKeyboard:
             ergonomics.resetSpaceTracking()
             commitCompositionIfNeeded()
@@ -708,7 +708,9 @@ final class KeyboardExtensionViewModel: ObservableObject {
         isRomanizedNepali = ergonomics.isRomanizedNepali
         isTemporaryEnglish = ergonomics.isTemporaryEnglish
         isSecureTextEntry = ergonomics.fieldProfile.isSecureTextEntry
+        keyboardType = ergonomics.fieldProfile.keyboardType
         returnKeyDescriptor = ergonomics.returnKeyDescriptor
+        page = ergonomics.activePage
         composer.isRomanizedNepali = isRomanizedNepali
         if isSecureTextEntry || (!isRomanizedNepali && !ergonomics.fieldProfile.allowsEnglishPredictions) {
             cancelAndResetComposition()
