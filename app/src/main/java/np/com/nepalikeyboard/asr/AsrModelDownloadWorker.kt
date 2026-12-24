@@ -5,6 +5,7 @@ import androidx.compose.runtime.Immutable
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
+import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
@@ -17,6 +18,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import np.com.nepalikeyboard.ime.VoiceErrorCode
 import np.com.nepalikeyboard.util.KeyboardLog
 import java.io.IOException
 import java.util.concurrent.CancellationException
@@ -37,6 +39,7 @@ data class ModelDownloadProgress(
     val downloadedBytes: Long = 0L,
     val totalBytes: Long = AsrModelStore.MODEL_SIZE_BYTES,
     val errorMessage: String? = null,
+    val errorCode: VoiceErrorCode? = null,
 ) {
     val isActive: Boolean
         get() = phase == ModelDownloadPhase.ENQUEUED || phase == ModelDownloadPhase.RUNNING
@@ -112,19 +115,11 @@ class AsrModelDownloadWorker(
             if (!isStopped && runAttemptCount < MAX_RETRY_ATTEMPTS) {
                 Result.retry()
             } else {
-                Result.failure(
-                    workDataOf(
-                        KEY_ERROR to (error.message ?: DEFAULT_ERROR_MESSAGE),
-                    ),
-                )
+                Result.failure(failureOutputData(error))
             }
         } catch (error: Throwable) {
             KeyboardLog.e("Shrota Swara model download failed", error)
-            Result.failure(
-                workDataOf(
-                    KEY_ERROR to (error.message ?: DEFAULT_ERROR_MESSAGE),
-                ),
-            )
+            Result.failure(failureOutputData(error))
         }
     }
 
@@ -133,9 +128,21 @@ class AsrModelDownloadWorker(
         const val KEY_DOWNLOADED_BYTES = "downloaded_bytes"
         const val KEY_TOTAL_BYTES = "total_bytes"
         const val KEY_ERROR = "error_message"
+        const val KEY_ERROR_CODE = "error_code"
         private const val MAX_RETRY_ATTEMPTS = 3
         private const val DEFAULT_ERROR_MESSAGE =
             "Could not download voice model. Check your connection."
+
+        internal fun resolveFailureErrorCode(error: Throwable): VoiceErrorCode =
+            (error as? AsrDownloadException)?.errorCode ?: VoiceErrorCode.DOWNLOAD_NETWORK_ERROR
+
+        internal fun failureOutputData(error: Throwable): Data = workDataOf(
+            KEY_ERROR to (error.message ?: DEFAULT_ERROR_MESSAGE),
+            KEY_ERROR_CODE to resolveFailureErrorCode(error).name,
+        )
+
+        internal fun parseErrorCode(raw: String?): VoiceErrorCode? =
+            raw?.let { name -> VoiceErrorCode.entries.firstOrNull { it.name == name } }
 
         fun enqueue(context: Context, wifiOnly: Boolean) {
             val networkType = if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED
@@ -184,11 +191,23 @@ class AsrModelDownloadWorker(
             }
         }
 
-        internal fun mapWorkInfo(context: Context, info: WorkInfo?): ModelDownloadProgress {
-            val ready = AsrModelStore.isModelReady(context)
+        internal fun mapWorkInfo(context: Context, info: WorkInfo?): ModelDownloadProgress =
+            mapWorkInfo(
+                info = info,
+                ready = AsrModelStore.isModelReady(context),
+                downloadedModelSizeBytes = AsrModelStore.downloadedModelSizeBytes(context),
+                partialOnDisk = AsrModelStore.partialDownloadBytes(context),
+            )
+
+        internal fun mapWorkInfo(
+            info: WorkInfo?,
+            ready: Boolean,
+            downloadedModelSizeBytes: Long,
+            partialOnDisk: Long,
+        ): ModelDownloadProgress {
             if (info == null) {
                 return if (ready) {
-                    val size = AsrModelStore.downloadedModelSizeBytes(context)
+                    val size = downloadedModelSizeBytes
                         .takeIf { it > 0L } ?: AsrModelStore.MODEL_SIZE_BYTES
                     ModelDownloadProgress(
                         phase = ModelDownloadPhase.SUCCEEDED,
@@ -198,13 +217,12 @@ class AsrModelDownloadWorker(
                 } else {
                     ModelDownloadProgress(
                         phase = ModelDownloadPhase.IDLE,
-                        downloadedBytes = AsrModelStore.partialDownloadBytes(context),
+                        downloadedBytes = partialOnDisk,
                         totalBytes = AsrModelStore.MODEL_SIZE_BYTES,
                     )
                 }
             }
 
-            val partialOnDisk = AsrModelStore.partialDownloadBytes(context)
             val reportedBytes = info.progress.getLong(KEY_DOWNLOADED_BYTES, 0L)
             val totalBytes = info.progress.getLong(KEY_TOTAL_BYTES, AsrModelStore.MODEL_SIZE_BYTES)
                 .takeIf { it > 0L } ?: AsrModelStore.MODEL_SIZE_BYTES
@@ -224,7 +242,7 @@ class AsrModelDownloadWorker(
 
                 WorkInfo.State.SUCCEEDED -> {
                     if (ready) {
-                        val size = AsrModelStore.downloadedModelSizeBytes(context)
+                        val size = downloadedModelSizeBytes
                             .takeIf { it > 0L } ?: totalBytes
                         ModelDownloadProgress(
                             phase = ModelDownloadPhase.SUCCEEDED,
@@ -246,12 +264,13 @@ class AsrModelDownloadWorker(
                     downloadedBytes = partialOnDisk,
                     totalBytes = totalBytes,
                     errorMessage = info.outputData.getString(KEY_ERROR) ?: DEFAULT_ERROR_MESSAGE,
+                    errorCode = parseErrorCode(info.outputData.getString(KEY_ERROR_CODE)),
                 )
 
                 WorkInfo.State.CANCELLED -> ModelDownloadProgress(
                     phase = if (ready) ModelDownloadPhase.SUCCEEDED else ModelDownloadPhase.CANCELLED,
                     downloadedBytes = if (ready) {
-                        AsrModelStore.downloadedModelSizeBytes(context)
+                        downloadedModelSizeBytes
                     } else {
                         partialOnDisk
                     },
