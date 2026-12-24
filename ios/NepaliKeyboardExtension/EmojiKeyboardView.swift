@@ -271,7 +271,9 @@ private struct EmojiGridCell: View {
                 .accessibilityLabel(entry.accessibilityLabel)
                 .accessibilityHint("Double-tap to insert, press and hold for skin tones")
                 .accessibilityAddTraits(.isKeyboardKey)
-                .accessibilityAction(onTap)
+                .accessibilityAction {
+                    onTap()
+                }
                 .accessibilityAction(named: Text("Skin tone variants"), onLongPress)
         } else {
             cellContent
@@ -279,7 +281,9 @@ private struct EmojiGridCell: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(entry.accessibilityLabel)
                 .accessibilityAddTraits(.isKeyboardKey)
-                .accessibilityAction(onTap)
+                .accessibilityAction {
+                    onTap()
+                }
         }
     }
 }
