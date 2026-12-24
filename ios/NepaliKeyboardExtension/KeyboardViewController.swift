@@ -46,22 +46,35 @@ fileprivate final class TaskBox: @unchecked Sendable {
 @MainActor
 private final class KeyboardHaptics {
     private let impactGenerator: UIImpactFeedbackGenerator
+    var isEnabled: Bool {
+        didSet {
+            if isEnabled && !oldValue {
+                impactGenerator.prepare()
+            }
+        }
+    }
 
-    init() {
+    init(isEnabled: Bool = true) {
+        self.isEnabled = isEnabled
         self.impactGenerator = UIImpactFeedbackGenerator(style: .light)
-        self.impactGenerator.prepare()
+        if isEnabled {
+            self.impactGenerator.prepare()
+        }
     }
 
     func prepare() {
+        guard isEnabled else { return }
         impactGenerator.prepare()
     }
 
     func keyPressed() {
+        guard isEnabled else { return }
         impactGenerator.impactOccurred()
         impactGenerator.prepare()
     }
 
     func trackpadActivated() {
+        guard isEnabled else { return }
         impactGenerator.impactOccurred(intensity: 1.0)
         impactGenerator.prepare()
     }
@@ -156,6 +169,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
     @Published var theme: KeyboardTheme = .system
     @Published var joinPadayog: Bool = true
     @Published var chatKeepEnabled: Bool = true
+    @Published var hapticsEnabled: Bool = true
     @Published var isSettingsOpen: Bool = false
     @Published var isTrackpadMode: Bool = false
 
@@ -163,7 +177,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
     private let ergonomics = InputErgonomicsController()
     private let inference: TlmInferenceActor
     private let preferences: KeyboardPreferences
-    private let haptics = KeyboardHaptics()
+    private let haptics: KeyboardHaptics
     private var trackpadStepper = TrackpadCursorStepper(pointsPerCharacter: 10.0)
     private let activeTask: TaskBox
     private let loadTask: TaskBox
@@ -179,19 +193,22 @@ final class KeyboardExtensionViewModel: ObservableObject {
 
     fileprivate init(
         controller: KeyboardViewController,
-        preferences: KeyboardPreferences = KeyboardPreferences(),
+        preferences: KeyboardPreferences? = nil,
         activeTask: TaskBox = TaskBox(),
         loadTask: TaskBox = TaskBox()
     ) {
+        let resolvedPreferences = preferences ?? KeyboardPreferences(hasFullAccess: controller.hasFullAccess)
         self.controller = controller
-        self.preferences = preferences
+        self.preferences = resolvedPreferences
+        self.haptics = KeyboardHaptics(isEnabled: resolvedPreferences.hapticsEnabled)
         self.activeTask = activeTask
         self.loadTask = loadTask
-        self.inference = TlmInferenceActor(chatKeepEnabled: preferences.chatKeepEnabled)
-        self.theme = preferences.theme
-        self.joinPadayog = preferences.joinPadayog
-        self.chatKeepEnabled = preferences.chatKeepEnabled
-        self.composer.joinPadayog = preferences.joinPadayog
+        self.inference = TlmInferenceActor(chatKeepEnabled: resolvedPreferences.chatKeepEnabled)
+        self.theme = resolvedPreferences.theme
+        self.joinPadayog = resolvedPreferences.joinPadayog
+        self.chatKeepEnabled = resolvedPreferences.chatKeepEnabled
+        self.hapticsEnabled = resolvedPreferences.hapticsEnabled
+        self.composer.joinPadayog = resolvedPreferences.joinPadayog
         self.composer.isRomanizedNepali = true
         loadEngineInBackground()
     }
@@ -229,6 +246,13 @@ final class KeyboardExtensionViewModel: ObservableObject {
         }
     }
 
+    func setHapticsEnabled(_ enabled: Bool) {
+        guard hapticsEnabled != enabled else { return }
+        hapticsEnabled = enabled
+        haptics.isEnabled = enabled
+        preferences.hapticsEnabled = enabled
+    }
+
     func toggleSettings() {
         if !isSettingsOpen && composer.isComposing && controller != nil {
             commitCurrent(trailing: "")
@@ -240,8 +264,9 @@ final class KeyboardExtensionViewModel: ObservableObject {
         isSettingsOpen = false
     }
 
-    func reloadPreferences() {
-        preferences.reload()
+    func reloadPreferences(hasFullAccess: Bool? = nil) {
+        let effectiveFullAccess = hasFullAccess ?? controller?.hasFullAccess ?? false
+        preferences.reload(hasFullAccess: effectiveFullAccess)
         if theme != preferences.theme {
             theme = preferences.theme
         }
@@ -255,6 +280,10 @@ final class KeyboardExtensionViewModel: ObservableObject {
             Task { [inference] in
                 await inference.setChatKeepEnabled(enabled)
             }
+        }
+        if hapticsEnabled != preferences.hapticsEnabled {
+            hapticsEnabled = preferences.hapticsEnabled
+            haptics.isEnabled = preferences.hapticsEnabled
         }
     }
 
@@ -676,7 +705,7 @@ public final class KeyboardViewController: UIInputViewController {
     public override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         viewModel?.showGlobeKey = needsInputModeSwitchKey
-        viewModel?.reloadPreferences()
+        viewModel?.reloadPreferences(hasFullAccess: hasFullAccess)
         viewModel?.handleViewWillAppear(profile: InputFieldProfile(traits: textDocumentProxy))
         viewModel?.prepareHaptics()
     }
@@ -689,7 +718,7 @@ public final class KeyboardViewController: UIInputViewController {
     public override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
         viewModel?.showGlobeKey = needsInputModeSwitchKey
-        viewModel?.reloadPreferences()
+        viewModel?.reloadPreferences(hasFullAccess: hasFullAccess)
         viewModel?.handleExternalTextChange(profile: InputFieldProfile(traits: textDocumentProxy))
     }
 
