@@ -26,17 +26,25 @@ public enum TlmWeightsError: Error, CustomStringConvertible {
     case badMagic
     case truncated
     case missingTensor(String)
+    case unsupportedVersion(UInt32)
+    case unsupportedFormat(String)
+    case unsupportedTensorType(UInt32, String)
+    case invalidLayout(String)
 
     public var description: String {
         switch self {
-        case .badMagic: return "Bad tlmw magic header"
-        case .truncated: return "Truncated tlmw file"
+        case .badMagic: return "Bad weight file magic header"
+        case .truncated: return "Truncated weight file"
         case .missingTensor(let name): return "Missing tensor: \(name)"
+        case .unsupportedVersion(let version): return "Unsupported GGUF version: \(version)"
+        case .unsupportedFormat(let detail): return "Unsupported weight format: \(detail)"
+        case .unsupportedTensorType(let type, let name): return "Unsupported GGML tensor type \(type) for \(name)"
+        case .invalidLayout(let detail): return "Invalid weight layout: \(detail)"
         }
     }
 }
 
-/// Metadata for a tensor inside a memory-mapped `*.tlmw` file.
+/// Metadata for a tensor inside a memory-mapped `*.gguf` or `*.tlmw` file.
 /// `kind == 0`: raw float32 (`f` populated)
 /// `kind == 1`: single-scale int8 (`qOffset` points directly into mmap'd `Data`, zero heap copy)
 /// `kind == 2`: per-row-scale int8 (`qOffset` points directly into mmap'd `Data`, `rowScale` holds per-row scales)
@@ -60,7 +68,7 @@ final class TlmTensor {
     }
 }
 
-/// Memory-mapped reader for packed `*.tlmw` weight files (`TLW1` format).
+/// Memory-mapped reader for packed `*.gguf` (GGUF v2/v3) and legacy `*.tlmw` (`TLW1`) weight files.
 final class TlmWeights {
     let data: Data
     private var tensors: [String: TlmTensor] = [:]
@@ -72,7 +80,7 @@ final class TlmWeights {
                 throw TlmWeightsError.truncated
             }
             let total = raw.count
-            guard total >= 8 else { throw TlmWeightsError.truncated }
+            guard total >= 4 else { throw TlmWeightsError.truncated }
             if base[0] == 0x47, base[1] == 0x47, base[2] == 0x55, base[3] == 0x46 { // "GGUF"
                 try parseGguf(base: base, total: total)
             } else if base[0] == 0x54, base[1] == 0x4C, base[2] == 0x57, base[3] == 0x31 { // "TLW1"
@@ -84,6 +92,7 @@ final class TlmWeights {
     }
 
     private func parseTlmw(base: UnsafePointer<UInt8>, total: Int) throws {
+        guard total >= 8 else { throw TlmWeightsError.truncated }
         var pos = 4
 
         func readUInt16LE() throws -> UInt16 {
@@ -113,7 +122,7 @@ final class TlmWeights {
             guard pos + bytesNeeded <= total else { throw TlmWeightsError.truncated }
             var arr = [Float](repeating: 0, count: count)
             arr.withUnsafeMutableBytes { dst in
-                if let dstBase = dst.baseAddress {
+                if let dstBase = dst.baseAddress, bytesNeeded > 0 {
                     memcpy(dstBase, base.advanced(by: pos), bytesNeeded)
                 }
             }
@@ -122,6 +131,7 @@ final class TlmWeights {
         }
 
         let n = Int(try readInt32LE())
+        guard n >= 0 else { throw TlmWeightsError.truncated }
         tensors.reserveCapacity(n)
 
         for _ in 0..<n {
@@ -165,10 +175,11 @@ final class TlmWeights {
     }
 
     private func parseGguf(base: UnsafePointer<UInt8>, total: Int) throws {
-        var pos = 4
+        guard total >= 24 else { throw TlmWeightsError.truncated }
+        var pos = 4 // skip "GGUF"
 
         func readUInt32LE() throws -> UInt32 {
-            guard pos + 4 <= total else { throw TlmWeightsError.truncated }
+            guard pos <= total - 4 else { throw TlmWeightsError.truncated }
             let v = UInt32(base[pos])
                 | (UInt32(base[pos + 1]) << 8)
                 | (UInt32(base[pos + 2]) << 16)
@@ -177,140 +188,217 @@ final class TlmWeights {
             return v
         }
 
+        func readInt32LE() throws -> Int32 {
+            Int32(bitPattern: try readUInt32LE())
+        }
+
         func readUInt64LE() throws -> UInt64 {
-            guard pos + 8 <= total else { throw TlmWeightsError.truncated }
-            let lo = UInt64(try readUInt32LE())
-            let hi = UInt64(try readUInt32LE())
-            return lo | (hi << 32)
+            guard pos <= total - 8 else { throw TlmWeightsError.truncated }
+            var v: UInt64 = 0
+            for i in 0..<8 {
+                v |= UInt64(base[pos + i]) << UInt64(i * 8)
+            }
+            pos += 8
+            return v
+        }
+
+        func readIntExact(_ v: UInt64) throws -> Int {
+            guard let i = Int(exactly: v), i >= 0 else { throw TlmWeightsError.truncated }
+            return i
+        }
+
+        func skipBytes(_ count: Int) throws {
+            guard count >= 0, count <= total - pos else { throw TlmWeightsError.truncated }
+            pos += count
         }
 
         func readString() throws -> String {
-            let len = Int(try readUInt64LE())
-            guard len >= 0, pos + len <= total else { throw TlmWeightsError.truncated }
-            let buf = UnsafeBufferPointer(start: base.advanced(by: pos), count: len)
-            let s = String(decoding: buf, as: UTF8.self)
+            let len = try readIntExact(try readUInt64LE())
+            guard len <= total - pos else { throw TlmWeightsError.truncated }
+            let bytes = UnsafeBufferPointer(start: base.advanced(by: pos), count: len)
             pos += len
-            return s
+            return String(decoding: bytes, as: UTF8.self)
         }
 
-        func skipValue(_ vtype: UInt32) throws {
+        func skipValue(_ vtype: UInt32, depth: Int = 0) throws {
+            guard depth <= 16 else {
+                throw TlmWeightsError.unsupportedFormat("Nested GGUF array depth exceeded")
+            }
             switch vtype {
-            case 0, 1, 7:
-                guard pos + 1 <= total else { throw TlmWeightsError.truncated }
-                pos += 1
-            case 2, 3:
-                guard pos + 2 <= total else { throw TlmWeightsError.truncated }
-                pos += 2
-            case 4, 5, 6:
-                guard pos + 4 <= total else { throw TlmWeightsError.truncated }
-                pos += 4
-            case 8:
-                let len = Int(try readUInt64LE())
-                guard len >= 0, pos + len <= total else { throw TlmWeightsError.truncated }
-                pos += len
-            case 9:
+            case 0, 1, 7: // UINT8, INT8, BOOL
+                try skipBytes(1)
+            case 2, 3: // UINT16, INT16
+                try skipBytes(2)
+            case 4, 5, 6: // UINT32, INT32, FLOAT32
+                try skipBytes(4)
+            case 8: // STRING
+                let len = try readIntExact(try readUInt64LE())
+                try skipBytes(len)
+            case 9: // ARRAY
                 let elemType = try readUInt32LE()
-                let count = Int(try readUInt64LE())
+                let count = try readIntExact(try readUInt64LE())
                 for _ in 0..<count {
-                    try skipValue(elemType)
+                    try skipValue(elemType, depth: depth + 1)
                 }
-            case 10, 11, 12:
-                guard pos + 8 <= total else { throw TlmWeightsError.truncated }
-                pos += 8
+            case 10, 11, 12: // UINT64, INT64, FLOAT64
+                try skipBytes(8)
             default:
-                throw TlmWeightsError.badMagic
+                throw TlmWeightsError.unsupportedFormat("Unsupported GGUF KV type \(vtype)")
             }
         }
 
         let version = try readUInt32LE()
-        guard version == 2 || version == 3 else { throw TlmWeightsError.badMagic }
-        let tensorCount = Int(try readUInt64LE())
-        let kvCount = Int(try readUInt64LE())
-        var alignment = 32
+        guard version == 2 || version == 3 else {
+            throw TlmWeightsError.unsupportedVersion(version)
+        }
+        let tensorCount = try readIntExact(try readUInt64LE())
+        let kvCount = try readIntExact(try readUInt64LE())
+        guard tensorCount <= 100_000, kvCount <= 100_000 else {
+            throw TlmWeightsError.truncated
+        }
 
+        var alignment = 32
         for _ in 0..<kvCount {
             let key = try readString()
             let vtype = try readUInt32LE()
-            if key == "general.alignment" && (vtype == 4 || vtype == 5) {
-                alignment = max(1, Int(try readUInt32LE()))
+            if key == "general.alignment" && vtype == 4 {
+                let rawAlign = try readUInt32LE()
+                alignment = max(1, Int(rawAlign))
+            } else if key == "general.alignment" && vtype == 5 {
+                let rawAlign = try readInt32LE()
+                alignment = max(1, Int(rawAlign))
             } else {
                 try skipValue(vtype)
             }
         }
 
-        struct Entry {
+        struct GgufEntry {
             let name: String
             let dims: [Int]
             let ggmlType: UInt32
             let offset: Int
+            let count: Int
         }
 
-        var entries: [Entry] = []
+        var entries: [GgufEntry] = []
         entries.reserveCapacity(tensorCount)
         for _ in 0..<tensorCount {
             let name = try readString()
-            let nd = Int(try readUInt32LE())
-            var ne: [Int] = []
-            ne.reserveCapacity(nd)
-            for _ in 0..<nd {
-                ne.append(Int(try readUInt64LE()))
+            let nd = try readUInt32LE()
+            guard nd <= 4 else {
+                throw TlmWeightsError.invalidLayout("Unsupported tensor rank \(nd) for \(name)")
             }
+            var ne: [Int] = []
+            ne.reserveCapacity(Int(nd))
+            var count = 1
+            for _ in 0..<nd {
+                let dim = try readIntExact(try readUInt64LE())
+                let (nextCount, overflow) = count.multipliedReportingOverflow(by: dim)
+                guard !overflow else { throw TlmWeightsError.truncated }
+                count = nextCount
+                ne.append(dim)
+            }
+            // GGUF stores dims innermost-first [ne0, ne1]; reverse 2D tensors to row-major [rows, cols].
             let dims = (nd == 2) ? [ne[1], ne[0]] : ne
             let ggmlType = try readUInt32LE()
-            let off = Int(try readUInt64LE())
-            entries.append(Entry(name: name, dims: dims, ggmlType: ggmlType, offset: off))
+            let offset = try readIntExact(try readUInt64LE())
+            entries.append(GgufEntry(name: name, dims: dims, ggmlType: ggmlType, offset: offset, count: count))
         }
 
-        let dataStart = ((pos + alignment - 1) / alignment) * alignment
-        var scales: [String: [Float]] = [:]
-        var rawI8: [(Entry, Int, Int)] = []
-        tensors.reserveCapacity(tensorCount)
+        let (alignSum, alignOverflow) = pos.addingReportingOverflow(alignment - 1)
+        guard !alignOverflow else { throw TlmWeightsError.truncated }
+        let dataStart = (alignSum / alignment) * alignment
+        guard dataStart <= total else { throw TlmWeightsError.truncated }
 
-        for e in entries {
-            let cnt = e.dims.reduce(1, *)
-            let tPos = dataStart + e.offset
-            switch e.ggmlType {
-            case 0: // F32
-                let bytesNeeded = cnt * 4
-                guard tPos >= 0, tPos + bytesNeeded <= total else { throw TlmWeightsError.truncated }
-                var floats = [Float](repeating: 0, count: cnt)
+        tensors.reserveCapacity(tensorCount)
+        var scales: [String: [Float]] = [:]
+        var rawI8: [(GgufEntry, Int)] = []
+
+        for entry in entries {
+            guard entry.offset % alignment == 0 else {
+                throw TlmWeightsError.invalidLayout("Unaligned tensor offset \(entry.offset) for \(entry.name)")
+            }
+            let (tensorPos, posOverflow) = dataStart.addingReportingOverflow(entry.offset)
+            guard !posOverflow, tensorPos <= total else { throw TlmWeightsError.truncated }
+
+            switch entry.ggmlType {
+            case 0: // GGML_TYPE_F32
+                let (bytesNeeded, byteOverflow) = entry.count.multipliedReportingOverflow(by: 4)
+                guard !byteOverflow, bytesNeeded <= total - tensorPos else {
+                    throw TlmWeightsError.truncated
+                }
+                var floats = [Float](repeating: 0, count: entry.count)
                 floats.withUnsafeMutableBytes { dst in
-                    if let dstBase = dst.baseAddress {
-                        memcpy(dstBase, base.advanced(by: tPos), bytesNeeded)
+                    if let dstBase = dst.baseAddress, bytesNeeded > 0 {
+                        memcpy(dstBase, base.advanced(by: tensorPos), bytesNeeded)
                     }
                 }
-                if e.name.hasSuffix(".scale") {
-                    let baseName = String(e.name.dropLast(".scale".count))
+                if entry.name.hasSuffix(".scale") {
+                    let baseName = String(entry.name.dropLast(".scale".count))
                     scales[baseName] = floats
                 } else {
-                    tensors[e.name] = TlmTensor(dims: e.dims, kind: 0, f: floats, scale: 1, rowScale: nil, qOffset: 0, count: cnt)
+                    tensors[entry.name] = TlmTensor(
+                        dims: entry.dims,
+                        kind: 0,
+                        f: floats,
+                        scale: 1,
+                        rowScale: nil,
+                        qOffset: 0,
+                        count: entry.count
+                    )
                 }
-            case 24: // I8
-                guard tPos >= 0, tPos + cnt <= total else { throw TlmWeightsError.truncated }
-                rawI8.append((e, tPos, cnt))
+            case 24: // GGML_TYPE_I8
+                guard entry.count <= total - tensorPos else {
+                    throw TlmWeightsError.truncated
+                }
+                rawI8.append((entry, tensorPos))
             default:
-                throw TlmWeightsError.badMagic
+                throw TlmWeightsError.unsupportedTensorType(entry.ggmlType, entry.name)
             }
         }
 
-        for (e, qOff, cnt) in rawI8 {
-            let baseName = e.name.hasSuffix(".weight") ? String(e.name.dropLast(".weight".count)) : e.name
+        for (entry, tensorPos) in rawI8 {
+            let baseName: String
+            if entry.name.hasSuffix(".weight") {
+                baseName = String(entry.name.dropLast(".weight".count))
+            } else {
+                baseName = entry.name
+            }
             guard let sc = scales[baseName], !sc.isEmpty else {
                 throw TlmWeightsError.missingTensor("\(baseName).scale")
             }
             if sc.count == 1 {
-                tensors[e.name] = TlmTensor(dims: e.dims, kind: 1, f: nil, scale: sc[0], rowScale: nil, qOffset: qOff, count: cnt)
+                tensors[entry.name] = TlmTensor(
+                    dims: entry.dims,
+                    kind: 1,
+                    f: nil,
+                    scale: sc[0],
+                    rowScale: nil,
+                    qOffset: tensorPos,
+                    count: entry.count
+                )
             } else {
-                let tensor = TlmTensor(dims: e.dims, kind: 2, f: nil, scale: 1, rowScale: sc, qOffset: qOff, count: cnt)
-                tensors[e.name] = tensor
-                if e.name == "emb.weight" {
-                    tensors["emb"] = tensor
+                guard let rows = entry.dims.first, sc.count == rows else {
+                    throw TlmWeightsError.invalidLayout("Row scale count \(sc.count) does not match rows for \(entry.name)")
                 }
+                tensors[entry.name] = TlmTensor(
+                    dims: entry.dims,
+                    kind: 2,
+                    f: nil,
+                    scale: 1,
+                    rowScale: sc,
+                    qOffset: tensorPos,
+                    count: entry.count
+                )
             }
         }
 
-        if let posWeight = tensors["pos.weight"], tensors["pos"] == nil {
-            tensors["pos"] = posWeight
+        // Alias GGUF tensor names expected by SwiftCtx.
+        if let embTensor = tensors["emb.weight"], tensors["emb"] == nil {
+            tensors["emb"] = embTensor
+        }
+        if let posTensor = tensors["pos.weight"], tensors["pos"] == nil {
+            tensors["pos"] = posTensor
         }
     }
 

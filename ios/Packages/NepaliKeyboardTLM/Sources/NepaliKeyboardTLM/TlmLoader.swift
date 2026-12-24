@@ -134,6 +134,21 @@ public enum TlmLoader {
         return LexiconLoadOutcome(tsvData: lexData, lexicon: lex, notes: notes)
     }
 
+    private static func readFirstAvailable(
+        _ names: [String],
+        readData: @Sendable (String) throws -> Data
+    ) throws -> Data {
+        var lastError: Error?
+        for name in names {
+            do {
+                return try readData(name)
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError ?? TlmLoaderError.missingAsset(names.first ?? "")
+    }
+
     private static func loadNeural(
         readData: @Sendable (String) throws -> Data,
         srcVocab: [String],
@@ -144,12 +159,7 @@ public enum TlmLoader {
         nEnc: Int,
         nDec: Int
     ) throws -> NeuralLoadOutcome {
-        let s2sData: Data
-        if let gguf = try? readData("s2s.q8_0.gguf") {
-            s2sData = gguf
-        } else {
-            s2sData = try readData("s2s.tlmw")
-        }
+        let s2sData = try readFirstAvailable(["s2s.q8_0.gguf", "s2s.tlmw"], readData: readData)
         let neural = try SwiftNeural(
             data: s2sData,
             vocabSrc: srcVocab,
@@ -179,12 +189,7 @@ public enum TlmLoader {
         while words.last?.isEmpty == true {
             words.removeLast()
         }
-        let ctxData: Data
-        if let gguf = try? readData("ctx.q8_0.gguf") {
-            ctxData = gguf
-        } else {
-            ctxData = try readData("ctx.tlmw")
-        }
+        let ctxData = try readFirstAvailable(["ctx.q8_0.gguf", "ctx.tlmw"], readData: readData)
         return try SwiftCtx(data: ctxData, words: words, heads: ctxHeads)
     }
 
