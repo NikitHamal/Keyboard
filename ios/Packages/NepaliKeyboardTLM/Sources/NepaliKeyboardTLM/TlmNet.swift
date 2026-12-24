@@ -677,53 +677,70 @@ enum TlmNn {
         sc: inout [Float],
         skip: [Bool]? = nil
     ) {
+        guard n > 0, heads > 0, d > 0, qo >= 0, oo >= 0 else { return }
         let dk = d / heads
+        guard dk > 0 else { return }
+        guard q.count >= qo + d,
+              k.count >= n * d,
+              v.count >= n * d,
+              out.count >= oo + d,
+              sc.count >= n else { return }
         let scale = 1.0 / sqrtf(Float(dk))
-        for h in 0..<heads {
-            let ho = h * dk
-            var mx: Float = -3.4e38
-            for j in 0..<n {
-                if let skip = skip, skip[j] {
-                    sc[j] = -3.4e38
-                    continue
-                }
-                let s = dot(q, qo + ho, k, j * d + ho, dk) * scale
-                sc[j] = s
-                if s > mx { mx = s }
-            }
-            var z: Float = 0
-            for j in 0..<n {
-                if let skip = skip, skip[j] {
-                    sc[j] = 0
-                    continue
-                }
-                let e = expf(sc[j] - mx)
-                sc[j] = e
-                z += e
-            }
-            let inv = 1.0 / z
-            let outBase = oo + ho
-            for i in 0..<dk { out[outBase + i] = 0 }
-            for j in 0..<n {
-                let p = sc[j]
-                if p == 0 { continue }
-                let vo = j * d + ho
-                #if canImport(Accelerate)
-                var pv = p
+        q.withUnsafeBufferPointer { qBuf in
+            k.withUnsafeBufferPointer { kBuf in
                 v.withUnsafeBufferPointer { vBuf in
                     out.withUnsafeMutableBufferPointer { oBuf in
-                        guard let vp = vBuf.baseAddress?.advanced(by: vo),
-                              let op = oBuf.baseAddress?.advanced(by: outBase) else { return }
-                        vDSP_vsma(vp, 1, &pv, op, 1, op, 1, vDSP_Length(dk))
+                        sc.withUnsafeMutableBufferPointer { scBuf in
+                            guard let qBase = qBuf.baseAddress,
+                                  let kBase = kBuf.baseAddress,
+                                  let vBase = vBuf.baseAddress,
+                                  let oBase = oBuf.baseAddress,
+                                  let scBase = scBuf.baseAddress else { return }
+                            for h in 0..<heads {
+                                let ho = h * dk
+                                let qHead = qBase.advanced(by: qo + ho)
+                                var mx: Float = -3.4e38
+                                for j in 0..<n {
+                                    if let skip = skip, skip[j] {
+                                        scBase[j] = -3.4e38
+                                        continue
+                                    }
+                                    let s = dotPtr(qHead, kBase.advanced(by: j * d + ho), dk) * scale
+                                    scBase[j] = s
+                                    if s > mx { mx = s }
+                                }
+                                var z: Float = 0
+                                for j in 0..<n {
+                                    if let skip = skip, skip[j] {
+                                        scBase[j] = 0
+                                        continue
+                                    }
+                                    let e = expf(scBase[j] - mx)
+                                    scBase[j] = e
+                                    z += e
+                                }
+                                let inv = 1.0 / z
+                                let outHead = oBase.advanced(by: oo + ho)
+                                for i in 0..<dk { outHead[i] = 0 }
+                                for j in 0..<n {
+                                    let p = scBase[j]
+                                    if p == 0 { continue }
+                                    let vHead = vBase.advanced(by: j * d + ho)
+                                    #if canImport(Accelerate)
+                                    var pv = p
+                                    vDSP_vsma(vHead, 1, &pv, outHead, 1, outHead, 1, vDSP_Length(dk))
+                                    #else
+                                    for i in 0..<dk {
+                                        outHead[i] += p * vHead[i]
+                                    }
+                                    #endif
+                                }
+                                for i in 0..<dk { outHead[i] *= inv }
+                            }
+                        }
                     }
                 }
-                #else
-                for i in 0..<dk {
-                    out[outBase + i] += p * v[vo + i]
-                }
-                #endif
             }
-            for i in 0..<dk { out[outBase + i] *= inv }
         }
     }
 }
