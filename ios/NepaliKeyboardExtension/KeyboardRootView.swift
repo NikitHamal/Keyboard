@@ -307,8 +307,10 @@ struct KeyboardRootView: View {
             page: viewModel.page,
             shift: viewModel.shift,
             isRomanizedNepali: viewModel.isRomanizedNepali,
+            isTemporaryEnglish: viewModel.isTemporaryEnglish,
             showGlobeKey: viewModel.showGlobeKey,
-            returnKey: viewModel.returnKeyDescriptor
+            returnKey: viewModel.returnKeyDescriptor,
+            keyboardType: viewModel.keyboardType
         )
         let totalGridHeight = CGFloat(rows.count) * keyHeight
             + CGFloat(max(0, rows.count - 1)) * rowSpacing

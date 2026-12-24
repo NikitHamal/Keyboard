@@ -21,6 +21,9 @@ public final class InputErgonomicsController {
     /// The active host input field profile.
     public private(set) var fieldProfile: InputFieldProfile = .default
 
+    /// The currently active keyboard page for the focused field.
+    public private(set) var activePage: KeyboardPage = .qwerty
+
     /// Optional per-field manual language override while focused on a non-secure forced-ASCII field.
     private var manualOverrideInForcedField: Bool? = nil
 
@@ -55,6 +58,11 @@ public final class InputErgonomicsController {
         fieldProfile.returnKeyDescriptor
     }
 
+    /// Default keyboard page for the active field.
+    public var initialPage: KeyboardPage {
+        fieldProfile.initialPage
+    }
+
     /// Applies an updated `InputFieldProfile`.
     ///
     /// - Parameters:
@@ -68,9 +76,16 @@ public final class InputErgonomicsController {
             fieldProfile = profile
             manualOverrideInForcedField = nil
             lastSingleSpaceTimestamp = nil
+            activePage = profile.initialPage
             return true
         }
         return false
+    }
+
+    /// Updates the active page in response to a manual page-switch key tap.
+    public func switchPage(_ page: KeyboardPage) {
+        lastSingleSpaceTimestamp = nil
+        activePage = page
     }
 
     /// Toggles the active language mode in response to the user tapping the language key.

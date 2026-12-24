@@ -1,5 +1,12 @@
 import Foundation
 
+/// Active keyboard layout page shared between `NepaliKeyboardTLM` and the iOS keyboard extension UI.
+public enum KeyboardPage: String, Equatable, Hashable, Sendable, CaseIterable {
+    case qwerty
+    case numbers
+    case symbols
+}
+
 /// Pure-Swift mirror of `UIKeyboardType` so field-trait logic stays unit-testable off-device without UIKit.
 public enum InputKeyboardType: String, Equatable, Hashable, Sendable, CaseIterable {
     case `default`
@@ -45,6 +52,16 @@ public enum InputKeyboardType: String, Equatable, Hashable, Sendable, CaseIterab
             return true
         case .default, .asciiCapable, .numbersAndPunctuation, .namePhonePad, .twitter, .webSearch:
             return false
+        }
+    }
+
+    /// Default keyboard page to display when a field with this keyboard type gains focus.
+    public var initialPage: KeyboardPage {
+        switch self {
+        case .numberPad, .phonePad, .decimalPad, .asciiCapableNumberPad, .numbersAndPunctuation:
+            return .numbers
+        case .default, .asciiCapable, .URL, .namePhonePad, .emailAddress, .twitter, .webSearch:
+            return .qwerty
         }
     }
 }
@@ -172,5 +189,10 @@ public struct InputFieldProfile: Equatable, Hashable, Sendable {
     /// Contextual Return key descriptor derived from `returnKeyType`.
     public var returnKeyDescriptor: ReturnKeyDescriptor {
         returnKeyType.descriptor
+    }
+
+    /// Default keyboard page derived from `keyboardType`.
+    public var initialPage: KeyboardPage {
+        keyboardType.initialPage
     }
 }
