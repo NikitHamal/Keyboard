@@ -27,13 +27,13 @@ class KtCtxNativeTest {
             File("src/main/assets/tlm"),
             File("app/src/main/assets/tlm"),
         )
-        return candidates.firstOrNull { File(it, "ctx.q8_0.gguf").isFile || File(it, "ctx.tlmw").isFile }
+        return candidates.firstOrNull { File(it, "ctx.q8_0.gguf").isFile }
             ?: error("Could not locate assets/tlm directory from ${File(".").absolutePath}")
     }
 
     private fun loadCtxAssets(): Pair<ByteArray, List<String>> {
         val dir = tlmAssetDir()
-        val ctxFile = File(dir, "ctx.q8_0.gguf").takeIf { it.isFile } ?: File(dir, "ctx.tlmw")
+        val ctxFile = File(dir, "ctx.q8_0.gguf")
         val bytes = ctxFile.readBytes()
         val words = File(dir, "ctx_vocab.txt").readText(Charsets.UTF_8)
             .lines()

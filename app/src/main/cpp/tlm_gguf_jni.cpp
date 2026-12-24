@@ -354,4 +354,31 @@ Java_np_com_nepalikeyboard_tlm_TlmNative_nativeGgufCtxScore(
     return kStatusOk;
 }
 
+JNIEXPORT jlong JNICALL
+Java_np_com_nepalikeyboard_tlm_TlmNative_allocCancelFlag(JNIEnv*, jclass) {
+    auto* flag = new (std::nothrow) std::atomic<int64_t>(0);
+    return ptrToJlong(flag);
+}
+
+JNIEXPORT void JNICALL
+Java_np_com_nepalikeyboard_tlm_TlmNative_setCancelFlag(JNIEnv*, jclass, jlong flagPtr, jlong generation) {
+    auto* flag = jlongToPtr<std::atomic<int64_t>>(flagPtr);
+    if (flag != nullptr) {
+        flag->store(static_cast<int64_t>(generation), std::memory_order_release);
+    }
+}
+
+JNIEXPORT jlong JNICALL
+Java_np_com_nepalikeyboard_tlm_TlmNative_getCancelFlag(JNIEnv*, jclass, jlong flagPtr) {
+    auto* flag = jlongToPtr<std::atomic<int64_t>>(flagPtr);
+    if (flag == nullptr) return 0;
+    return static_cast<jlong>(flag->load(std::memory_order_acquire));
+}
+
+JNIEXPORT void JNICALL
+Java_np_com_nepalikeyboard_tlm_TlmNative_freeCancelFlag(JNIEnv*, jclass, jlong flagPtr) {
+    auto* flag = jlongToPtr<std::atomic<int64_t>>(flagPtr);
+    delete flag;
+}
+
 }  // extern "C"

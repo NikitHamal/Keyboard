@@ -73,7 +73,7 @@ class TlmLexiconCacheTest {
         val fp = TlmPrefixTable.Fingerprint()
         fp.add(assetFile("config.json").readBytes())
         fp.add(assetFile("vocab.json").readBytes())
-        fp.add((assetFile("s2s.q8_0.gguf").takeIf { it.exists() } ?: assetFile("s2s.tlmw")).readBytes())
+        fp.add(assetFile("s2s.q8_0.gguf").readBytes())
         fp.add(lexTsvBytes)
         fp.add(assetFile("direct_ne.tsv").readBytes())
         return fp.value
