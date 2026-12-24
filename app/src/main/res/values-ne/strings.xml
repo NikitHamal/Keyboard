@@ -27,6 +27,22 @@
     <string name="key_write_tools">लेखन उपकरण</string>
     <string name="key_handwriting">हस्तलेखन</string>
     <string name="key_voice">भ्वाइस टाइपिङ</string>
+    <string name="key_text_editing">पाठ सम्पादन</string>
+
+    <string name="text_edit_title">पाठ सम्पादन</string>
+    <string name="text_edit_select">छान्नुहोस्</string>
+    <string name="text_edit_select_all">सबै छान्नुहोस्</string>
+    <string name="text_edit_home">सुरु</string>
+    <string name="text_edit_end">अन्त्य</string>
+    <string name="text_edit_cut">काट्नुहोस्</string>
+    <string name="text_edit_copy">कपी</string>
+    <string name="text_edit_paste">पेस्ट</string>
+    <string name="text_edit_move_up">कर्सर माथि सार्नुहोस्</string>
+    <string name="text_edit_move_down">कर्सर तल सार्नुहोस्</string>
+    <string name="text_edit_move_left">कर्सर बायाँ सार्नुहोस्</string>
+    <string name="text_edit_move_right">कर्सर दायाँ सार्नुहोस्</string>
+    <string name="text_edit_home_desc">कर्सर हरफको सुरुमा सार्नुहोस्</string>
+    <string name="text_edit_end_desc">कर्सर हरफको अन्त्यमा सार्नुहोस्</string>
 
     <string name="handwriting_title">हस्तलेखन</string>
     <string name="handwriting_status_ready">देवनागरीमा लेख्नुहोस्</string>

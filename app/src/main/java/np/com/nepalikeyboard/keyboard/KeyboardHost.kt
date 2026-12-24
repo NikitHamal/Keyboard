@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Tune
@@ -248,6 +249,13 @@ fun KeyboardHost(
                     modifier = Modifier.fillMaxSize(),
                 )
 
+                ImePanel.TEXT_EDITING -> TextEditingPanel(
+                    state = state,
+                    sink = sink,
+                    feedback = feedback,
+                    modifier = Modifier.fillMaxSize(),
+                )
+
                 ImePanel.NONE -> OneHandedFrame(
                     side = state.oneHanded,
                     widthFraction = state.oneHandedWidthFraction,
@@ -314,6 +322,7 @@ fun KeyboardHost(
                     onAction = { action ->
                         moreExpanded = false
                         when (action) {
+                            MoreMenuAction.TEXT_EDITING -> sink.onPanelRequested(ImePanel.TEXT_EDITING)
                             MoreMenuAction.ENABLE_ONE_HANDED -> sink.onOneHandedChanged(OneHandedSide.LEFT)
                             MoreMenuAction.EXPAND_KEYBOARD -> sink.onOneHandedChanged(OneHandedSide.OFF)
                             MoreMenuAction.SWITCH_ONE_HANDED_SIDE -> sink.onOneHandedChanged(
@@ -580,6 +589,7 @@ private fun KeyboardToolbar(
 }
 
 internal enum class MoreMenuAction {
+    TEXT_EDITING,
     ENABLE_ONE_HANDED,
     EXPAND_KEYBOARD,
     SWITCH_ONE_HANDED_SIDE,
@@ -588,6 +598,7 @@ internal enum class MoreMenuAction {
 }
 
 internal fun moreMenuActions(oneHanded: OneHandedSide): List<MoreMenuAction> = buildList {
+    add(MoreMenuAction.TEXT_EDITING)
     if (oneHanded == OneHandedSide.OFF) {
         add(MoreMenuAction.ENABLE_ONE_HANDED)
     } else {
@@ -678,6 +689,7 @@ private fun MoreActionsOverlay(
             }
             actions.forEach { action ->
                 val (icon, labelRes) = when (action) {
+                    MoreMenuAction.TEXT_EDITING -> Icons.Filled.OpenWith to R.string.key_text_editing
                     MoreMenuAction.ENABLE_ONE_HANDED -> Icons.Filled.ViewWeek to R.string.key_one_handed
                     MoreMenuAction.EXPAND_KEYBOARD -> Icons.Filled.Fullscreen to R.string.key_expand
                     MoreMenuAction.SWITCH_ONE_HANDED_SIDE -> Icons.Filled.SwapHoriz to R.string.key_switch_side
