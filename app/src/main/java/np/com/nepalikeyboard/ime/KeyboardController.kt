@@ -20,6 +20,7 @@ import np.com.nepalikeyboard.data.SettingsSnapshot
 import np.com.nepalikeyboard.engine.Candidate
 import np.com.nepalikeyboard.engine.CandidateEngine
 import np.com.nepalikeyboard.engine.CandidateKind
+import np.com.nepalikeyboard.engine.EnglishLexicon
 import np.com.nepalikeyboard.engine.unicode.Devanagari
 import np.com.nepalikeyboard.keyboard.FeedbackConfig
 import np.com.nepalikeyboard.keyboard.KeyDef
@@ -80,6 +81,7 @@ internal class KeyboardController(
         learning = runtime.learning,
         lexiconProvider = { runtime.lexicon },
         tlmProvider = { runtime.tlm },
+        englishLexiconProvider = { runtime.englishLexicon },
         callback = this,
     )
 
@@ -187,6 +189,7 @@ internal class KeyboardController(
 
     init {
         runtime.ensureLexicon()
+        runtime.ensureEnglishLexicon()
         runtime.ensureTlm()
         scope.launch {
             runtime.tlmReady.collect { available ->
@@ -214,6 +217,11 @@ internal class KeyboardController(
         scope.launch {
             runtime.lexiconReady.collect { available ->
                 if (available) refreshCandidates()
+            }
+        }
+        scope.launch {
+            runtime.englishLexiconReady.collect { available ->
+                if (available && mode == KeyboardMode.ENGLISH) refreshCandidates()
             }
         }
         scope.launch {
@@ -475,6 +483,9 @@ internal class KeyboardController(
         } else if (undoCleared) {
             publish()
         }
+        if (externalMove && mode == KeyboardMode.ENGLISH && !composer.hasRomanInput && !host.editorDescriptor.sensitive) {
+            refreshCandidates()
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -685,7 +696,7 @@ internal class KeyboardController(
             return
         }
 
-        if (!usesComposition(editor) || !isRomanKey(text)) {
+        if (!usesComposition(editor) || !isComposingKey(text)) {
             if (composer.hasRomanInput) {
                 val shouldConvert = usesComposition(editor) && isTransliterationPunctuation(text)
                 commitRoman(ic, correctedWord = null, transliterate = shouldConvert)
@@ -710,7 +721,7 @@ internal class KeyboardController(
         val devanagariDigits = usesDevanagariNumerals(editor)
         composer.typeRoman(ic, text)
         val roman = composer.romanText()
-        composingPreview = if (snapshot.autoTransliterate) {
+        composingPreview = if (mode == KeyboardMode.ROMAN && snapshot.autoTransliterate) {
             composer.previewTransliteration(devanagariDigits)
         } else {
             roman
@@ -775,21 +786,16 @@ internal class KeyboardController(
             completeSpace(ic, waitMs = SPACE_WAIT_MS)
             return
         }
-        // Double space after a Devanagari word turns into danda + space (Gboard's "double-space period").
-        if (mode != KeyboardMode.ENGLISH) {
-            val before = composer.readTextBefore(ic, 2)
-            if (before != null && before.length == 2 && before[1] == ' ' &&
-                before[0] in '\u0900'..'\u097F' &&
-                before[0] != '\u0964' && before[0] != '\u0965' &&
-                !composer.hasSelection(ic)
-            ) {
-                composer.deleteBefore(ic, 1)
-                composer.commitText(ic, "\u0964 ", addSpaceAfter = false, devanagariDigits = false)
-                lastCommittedWord = null
-                updateShiftAfterEdit()
-                refreshCandidates()
-                return
-            }
+        // Double-space punctuation: ". " after an English ASCII letter/digit, or danda + space after Devanagari.
+        val before = composer.readTextBefore(ic, 2)
+        val doubleSpace = doubleSpacePunctuation(mode, host.editorDescriptor, before)
+        if (doubleSpace != null && !composer.hasSelection(ic)) {
+            composer.deleteBefore(ic, 1)
+            composer.commitText(ic, doubleSpace, addSpaceAfter = false, devanagariDigits = false)
+            lastCommittedWord = null
+            updateShiftAfterEdit()
+            refreshCandidates()
+            return
         }
         composer.commitText(ic, " ", addSpaceAfter = false, devanagariDigits = false)
         lastCommittedWord = null
@@ -837,7 +843,7 @@ internal class KeyboardController(
             composer.backspaceRoman(ic)
             if (composer.hasRomanInput) {
                 val roman = composer.romanText()
-                composingPreview = if (snapshot.autoTransliterate) {
+                composingPreview = if (mode == KeyboardMode.ROMAN && snapshot.autoTransliterate) {
                     composer.previewTransliteration(usesDevanagariNumerals())
                 } else {
                     roman
@@ -852,12 +858,12 @@ internal class KeyboardController(
             return
         }
         // 2. Committed text: delete one grapheme cluster. If Backspace just deleted a trailing space
-        //    right after a recently committed word, re-open its Roman composition so the strip immediately
-        //    shows the original English word + all alternatives (Gboard / Hamro standard).
+        //    right after a recently committed word, re-open its composition so the strip immediately
+        //    shows the word + alternatives (Gboard / Hamro standard).
         composingPreview = ""
         val deleted = composer.deleteClusterAndReturn(ic)
-        if (mode == KeyboardMode.ROMAN && !host.editorDescriptor.sensitive) {
-            if (deleted == " ") {
+        if (usesComposition(host.editorDescriptor)) {
+            if (mode == KeyboardMode.ROMAN && deleted == " ") {
                 val trailing = composer.readTextBefore(ic, CONTEXT_LOOKBACK)?.let { composer.trailingWord(it) }
                 if (trailing != null) {
                     val roman = composer.popRecentCommitIfMatches(trailing)
@@ -876,7 +882,7 @@ internal class KeyboardController(
                     !composer.hasWordCharAfterCaret(ic) &&
                     composer.reopenComposition(ic, trailingAscii, trailingAscii)
                 ) {
-                    composingPreview = if (snapshot.autoTransliterate) {
+                    composingPreview = if (mode == KeyboardMode.ROMAN && snapshot.autoTransliterate) {
                         composer.previewTransliteration(usesDevanagariNumerals())
                     } else {
                         trailingAscii
@@ -914,6 +920,25 @@ internal class KeyboardController(
     ): String {
         if (!composer.hasRomanInput) return ""
         val roman = composer.romanText()
+        val editor = host.editorDescriptor
+        if (mode == KeyboardMode.ENGLISH) {
+            val payload = resolveEnglishCommitPayload(
+                buffer = roman,
+                correctedWord = correctedWord,
+                allowAutoCorrect = transliterate && snapshot.autoCorrect && editor.autoCorrectAllowed,
+                lexicon = runtime.englishLexicon,
+                isPersonalWord = ::isPersonalEnglishWord,
+            )
+            composer.commitComposition(ic, payload, addSpaceAfter = addSpaceAfter)
+            val previous = lastCommittedWord
+            learnWord(payload, roman = "")
+            if (canLearnInEditor(editor) && previous != null && previous != payload) {
+                runtime.learning.recordBigram(previous, payload)
+            }
+            lastCommittedWord = payload
+            composingPreview = ""
+            return payload
+        }
         val shouldTransliterate = correctedWord == null && transliterate && snapshot.autoTransliterate && !keepsLatin(roman)
         spaceWaitMs = waitMs
         val best = if (shouldTransliterate) tlmBest(roman) else null
@@ -942,12 +967,19 @@ internal class KeyboardController(
         }
         val previous = lastCommittedWord
         learnWord(payload, roman)
-        if (host.editorDescriptor.learningAllowed && previous != null && previous != payload) {
+        if (canLearnInEditor(editor) && previous != null && previous != payload) {
             runtime.learning.recordBigram(previous, payload)
         }
         lastCommittedWord = payload
         composingPreview = ""
         return payload
+    }
+
+    private fun isPersonalEnglishWord(word: String): Boolean {
+        if (runtime.learning.isPersonal(word)) return true
+        val lower = EnglishLexicon.asciiLowercase(word)
+        if (runtime.learning.isPersonal(lower)) return true
+        return runtime.learning.personalState.value.any { it.word.equals(word, ignoreCase = true) }
     }
 
     /**
@@ -1024,6 +1056,7 @@ internal class KeyboardController(
 
     /** True when the worker has not yet produced its final answer for the word on screen. */
     private fun shouldDeferSpace(): Boolean {
+        if (mode == KeyboardMode.ENGLISH) return false
         if (!snapshot.autoTransliterate) return false
         if (runtime.tlm == null || host.editorDescriptor.sensitive) return false
         val roman = composer.romanText()
@@ -1112,15 +1145,19 @@ internal class KeyboardController(
             }
             val previous = lastCommittedWord
             val editor = host.editorDescriptor
-            learnWord(candidate.text, roman)
-            recordExplicitRomanSelection(
-                learning = runtime.learning,
-                roman = roman,
-                candidate = candidate,
-                sensitive = editor.sensitive,
-                noPersonalizedLearning = editor.noPersonalizedLearning,
-            )
-            if (editor.learningAllowed && previous != null && previous != candidate.text) {
+            if (mode == KeyboardMode.ENGLISH) {
+                learnWord(candidate.text, roman = "")
+            } else {
+                learnWord(candidate.text, roman)
+                recordExplicitRomanSelection(
+                    learning = runtime.learning,
+                    roman = roman,
+                    candidate = candidate,
+                    sensitive = editor.sensitive,
+                    noPersonalizedLearning = editor.noPersonalizedLearning,
+                )
+            }
+            if (canLearnInEditor(editor) && previous != null && previous != candidate.text) {
                 runtime.learning.recordBigram(previous, candidate.text)
             }
             lastCommittedWord = candidate.text
@@ -1143,7 +1180,11 @@ internal class KeyboardController(
                     devanagariDigits = false,
                 )
             }
+            val previous = lastCommittedWord
             learnWord(candidate.text, roman = "")
+            if (canLearnInEditor(host.editorDescriptor) && previous != null && previous != candidate.text) {
+                runtime.learning.recordBigram(previous, candidate.text)
+            }
             lastCommittedWord = candidate.text
         }
         composingPreview = ""
@@ -1294,20 +1335,22 @@ internal class KeyboardController(
      * superseded by a newer keystroke is dropped instead of displayed, which is
      * what stops the strip from flickering back to an older word.
      */
-    /** Synchronously pins the typed English buffer in column 1 and immediate Devanagari preview in column 2. */
+    /** Synchronously pins the typed buffer in column 1 and immediate Devanagari preview in column 2 (Roman mode). */
     private fun seedRomanCandidates(roman: String, preview: String) {
         if (roman.isEmpty() || !snapshot.showSuggestions || host.editorDescriptor.sensitive) return
-        val shown = if (snapshot.autoTransliterate) preview else roman
         val list = ArrayList<Candidate>(2)
         list += Candidate(text = roman, kind = CandidateKind.LITERAL, score = Int.MAX_VALUE)
-        val keepLat = keepsLatin(roman)
-        if (!keepLat && shown.isNotEmpty() && shown != roman) {
-            list += Candidate(
-                text = shown,
-                hint = roman,
-                kind = CandidateKind.TRANSLITERATION,
-                score = Int.MAX_VALUE - 1,
-            )
+        if (mode == KeyboardMode.ROMAN) {
+            val shown = if (snapshot.autoTransliterate) preview else roman
+            val keepLat = keepsLatin(roman)
+            if (!keepLat && shown.isNotEmpty() && shown != roman) {
+                list += Candidate(
+                    text = shown,
+                    hint = roman,
+                    kind = CandidateKind.TRANSLITERATION,
+                    score = Int.MAX_VALUE - 1,
+                )
+            }
         }
         candidates = list
     }
@@ -1315,8 +1358,8 @@ internal class KeyboardController(
     private fun refreshCandidates() {
         val editor = host.editorDescriptor
         val romanComposing = composer.hasRomanInput && !editor.sensitive
-        // Hidden suggestion strip still runs the model for the word being typed so Space commits the TinyLM spelling.
-        if (editor.sensitive || (!snapshot.showSuggestions && !romanComposing)) {
+        // Hidden suggestion strip still runs the model for the word being typed in Roman mode so Space commits TinyLM spelling.
+        if (editor.sensitive || (!snapshot.showSuggestions && !(romanComposing && mode == KeyboardMode.ROMAN))) {
             generation++
             candidates = emptyList()
             candidatesLoading = false
@@ -1335,14 +1378,24 @@ internal class KeyboardController(
             }
             submittedRoman = roman
             submittedGeneration = request
-            engine.submitRoman(
-                generation = request,
-                buffer = roman,
-                previousWord = contextWordBeforeCaret(),
-                devanagariDigits = usesDevanagariNumerals(editor),
-                leftContext = leftContext(),
-                smartUtilitiesEnabled = utilitiesEnabled,
-            )
+            if (mode == KeyboardMode.ENGLISH) {
+                engine.submitEnglish(
+                    generation = request,
+                    buffer = roman,
+                    previousWord = contextWordBeforeCaret(),
+                    leftContext = leftContext(),
+                    smartUtilitiesEnabled = utilitiesEnabled,
+                )
+            } else {
+                engine.submitRoman(
+                    generation = request,
+                    buffer = roman,
+                    previousWord = contextWordBeforeCaret(),
+                    devanagariDigits = usesDevanagariNumerals(editor),
+                    leftContext = leftContext(),
+                    smartUtilitiesEnabled = utilitiesEnabled,
+                )
+            }
             publish()
             return
         }
@@ -1370,6 +1423,7 @@ internal class KeyboardController(
             devanagariDigits = usesDevanagariNumerals(editor),
             leftContext = leftContext(),
             smartUtilitiesEnabled = utilitiesEnabled,
+            englishMode = mode == KeyboardMode.ENGLISH,
         )
         publish()
     }
@@ -1383,7 +1437,7 @@ internal class KeyboardController(
         }
         this.candidates = resolved
         this.candidatesLoading = false
-        if (!predictionOnly && composer.hasRomanInput && snapshot.autoTransliterate) {
+        if (!predictionOnly && composer.hasRomanInput && mode == KeyboardMode.ROMAN && snapshot.autoTransliterate) {
             val roman = composer.romanText()
             val top = if (!keepsLatin(roman)) {
                 resolved.firstOrNull { it.kind != CandidateKind.LITERAL && it.kind != CandidateKind.UTILITY }
@@ -1421,11 +1475,7 @@ internal class KeyboardController(
     private fun wordPrefixBeforeCaret(): String? {
         val ic = host.inputConnection ?: return null
         val before = composer.readTextBefore(ic, PREFIX_LOOKBACK) ?: return null
-        if (before.isEmpty()) return null
-        var start = before.length
-        while (start > 0 && Devanagari.isWordChar(before[start - 1])) start--
-        if (start == before.length) return null
-        return before.substring(start)
+        return extractWordPrefix(before, mode)
     }
 
     // -----------------------------------------------------------------------
@@ -2336,10 +2386,13 @@ internal class KeyboardController(
      */
     private fun learnWord(word: String, roman: String) {
         if (word.length < 2) return
-        if (!host.editorDescriptor.learningAllowed) return
+        if (!canLearnInEditor(host.editorDescriptor)) return
         if (!hasLetter(word)) return
         runtime.learning.recordWord(word, roman)
     }
+
+    private fun canLearnInEditor(editor: EditorDescriptor): Boolean =
+        editor.learningAllowed && editor.kind != EditorKind.EMAIL && editor.kind != EditorKind.URI
 
     private fun hasLetter(text: String): Boolean {
         for (index in text.indices) {
@@ -2383,12 +2436,13 @@ internal class KeyboardController(
     // -----------------------------------------------------------------------
 
     private fun usesComposition(editor: EditorDescriptor): Boolean =
-        mode == KeyboardMode.ROMAN && !editor.sensitive && !editor.kind.isNumericPad()
+        usesCompositionFor(mode, editor)
 
-    private fun isRomanKey(text: String): Boolean {
+    private fun isComposingKey(text: String): Boolean {
         if (text.length != 1) return false
         val c = text[0]
-        return c in 'a'..'z' || c in 'A'..'Z'
+        if (c in 'a'..'z' || c in 'A'..'Z') return true
+        return mode == KeyboardMode.ENGLISH && c == '\'' && composer.hasRomanInput
     }
 
     private fun afterLiteralCommit(text: String) {
@@ -2671,6 +2725,76 @@ internal class KeyboardController(
             } else {
                 composingFieldText
             }
+        }
+
+        internal fun usesCompositionFor(mode: KeyboardMode, editor: EditorDescriptor): Boolean {
+            if (editor.sensitive || editor.kind.isNumericPadKind()) return false
+            return when (mode) {
+                KeyboardMode.ROMAN -> true
+                KeyboardMode.ENGLISH -> editor.kind != EditorKind.EMAIL && editor.kind != EditorKind.URI
+                KeyboardMode.NATIVE -> false
+            }
+        }
+
+        internal fun extractWordPrefix(before: String, mode: KeyboardMode): String? {
+            if (before.isEmpty()) return null
+            if (mode == KeyboardMode.ENGLISH) {
+                var start = before.length
+                while (start > 0) {
+                    val c = before[start - 1]
+                    if (c in 'a'..'z' || c in 'A'..'Z' || c == '\'') {
+                        start--
+                    } else {
+                        break
+                    }
+                }
+                while (start < before.length && before[start] == '\'') start++
+                if (start >= before.length) return null
+                return before.substring(start)
+            }
+            var start = before.length
+            while (start > 0 && Devanagari.isWordChar(before[start - 1])) start--
+            if (start == before.length) return null
+            return before.substring(start)
+        }
+
+        internal fun doubleSpacePunctuation(
+            mode: KeyboardMode,
+            editor: EditorDescriptor,
+            before: String?,
+        ): String? {
+            if (editor.sensitive ||
+                editor.kind == EditorKind.EMAIL ||
+                editor.kind == EditorKind.URI ||
+                editor.kind.isNumericPadKind()
+            ) {
+                return null
+            }
+            if (before == null || before.length < 2 || before[before.length - 1] != ' ') return null
+            val prev = before[before.length - 2]
+            return if (mode == KeyboardMode.ENGLISH) {
+                if (prev in 'a'..'z' || prev in 'A'..'Z' || prev in '0'..'9') ". " else null
+            } else {
+                if (prev in '\u0900'..'\u097F' && prev != '\u0964' && prev != '\u0965') "\u0964 " else null
+            }
+        }
+
+        internal fun resolveEnglishCommitPayload(
+            buffer: String,
+            correctedWord: String?,
+            allowAutoCorrect: Boolean,
+            lexicon: EnglishLexicon?,
+            isPersonalWord: (String) -> Boolean = { false },
+        ): String {
+            if (correctedWord != null) return correctedWord
+            if (!allowAutoCorrect || lexicon == null || buffer.length < 2) return buffer
+            if (lexicon.isKnownWord(buffer) || isPersonalWord(buffer)) return buffer
+            return lexicon.bestAutoCorrection(buffer) ?: buffer
+        }
+
+        private fun EditorKind.isNumericPadKind(): Boolean = when (this) {
+            EditorKind.NUMBER, EditorKind.DECIMAL, EditorKind.PHONE, EditorKind.DATE, EditorKind.TIME -> true
+            else -> false
         }
 
         internal const val PENDING_VOICE_PERMISSION_WINDOW_MS = 60_000L
