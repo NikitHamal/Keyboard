@@ -17,6 +17,8 @@ public enum KeyAction: Equatable, Sendable {
     case shift
     case backspace
     case switchPage(KeyboardPage)
+    case toggleEmoji
+    case insertEmoji(String)
     case toggleLanguage
     case nextKeyboard
     case space
@@ -162,6 +164,8 @@ public enum KeyboardLayoutCatalog {
                 showGlobeKey: showGlobeKey,
                 returnKey: returnKey
             )
+        case .emoji:
+            return []
         }
     }
 

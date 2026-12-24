@@ -26,6 +26,8 @@ public final class KeyboardPreferences: ObservableObject {
     public static let chatKeepKey = "nepali_keyboard_chat_keep"
     public static let hapticsKey = "nepali_keyboard_haptics"
     public static let devanagariNumeralsKey = "nepali_keyboard_devanagari_numerals"
+    public static let recentEmojisKey = "nepali_keyboard_recent_emojis"
+    public static let maxRecentEmojis = 32
 
     /// Resolves the `UserDefaults` backing store for the current Full Access state.
     /// When `hasFullAccess` is `false`, always returns `UserDefaults.standard` (the extension's
@@ -80,6 +82,13 @@ public final class KeyboardPreferences: ObservableObject {
         }
     }
 
+    @Published public var recentEmojis: [String] {
+        didSet {
+            guard !isReloading else { return }
+            defaults.set(recentEmojis, forKey: Self.recentEmojisKey)
+        }
+    }
+
     private init(defaults: UserDefaults, usesExplicitDefaults: Bool) {
         self.defaults = defaults
         self.usesExplicitDefaults = usesExplicitDefaults
@@ -88,6 +97,7 @@ public final class KeyboardPreferences: ObservableObject {
         self.chatKeepEnabled = Self.readChatKeepEnabled(from: defaults)
         self.hapticsEnabled = Self.readHapticsEnabled(from: defaults)
         self.devanagariNumerals = Self.readDevanagariNumerals(from: defaults)
+        self.recentEmojis = Self.readRecentEmojis(from: defaults)
     }
 
     public convenience init(defaults: UserDefaults) {
@@ -101,6 +111,18 @@ public final class KeyboardPreferences: ObservableObject {
         )
     }
 
+    public func recordRecentEmoji(_ emoji: String) {
+        guard !emoji.isEmpty else { return }
+        var updated = recentEmojis.filter { $0 != emoji && !$0.isEmpty }
+        updated.insert(emoji, at: 0)
+        if updated.count > Self.maxRecentEmojis {
+            updated.removeLast(updated.count - Self.maxRecentEmojis)
+        }
+        if recentEmojis != updated {
+            recentEmojis = updated
+        }
+    }
+
     public func reload(hasFullAccess: Bool? = nil) {
         if !usesExplicitDefaults, let hasFullAccess {
             defaults = Self.resolvedDefaults(hasFullAccess: hasFullAccess)
@@ -110,6 +132,7 @@ public final class KeyboardPreferences: ObservableObject {
         let nextChatKeepEnabled = Self.readChatKeepEnabled(from: defaults)
         let nextHapticsEnabled = Self.readHapticsEnabled(from: defaults)
         let nextDevanagariNumerals = Self.readDevanagariNumerals(from: defaults)
+        let nextRecentEmojis = Self.readRecentEmojis(from: defaults)
         isReloading = true
         defer { isReloading = false }
         if theme != nextTheme {
@@ -126,6 +149,9 @@ public final class KeyboardPreferences: ObservableObject {
         }
         if devanagariNumerals != nextDevanagariNumerals {
             devanagariNumerals = nextDevanagariNumerals
+        }
+        if recentEmojis != nextRecentEmojis {
+            recentEmojis = nextRecentEmojis
         }
     }
 
@@ -159,5 +185,20 @@ public final class KeyboardPreferences: ObservableObject {
             return defaults.bool(forKey: devanagariNumeralsKey)
         }
         return false
+    }
+
+    private static func readRecentEmojis(from defaults: UserDefaults) -> [String] {
+        guard let stored = defaults.stringArray(forKey: recentEmojisKey) else {
+            return []
+        }
+        var seen: Set<String> = []
+        var result: [String] = []
+        for emoji in stored where !emoji.isEmpty && seen.insert(emoji).inserted {
+            result.append(emoji)
+            if result.count >= maxRecentEmojis {
+                break
+            }
+        }
+        return result
     }
 }
