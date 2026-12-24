@@ -37,6 +37,16 @@ public enum InputKeyboardType: String, Equatable, Hashable, Sendable, CaseIterab
             return false
         }
     }
+
+    /// Whether offline English word predictions should be suppressed for this keyboard type.
+    public var suppressesEnglishPredictions: Bool {
+        switch self {
+        case .URL, .emailAddress, .numberPad, .phonePad, .decimalPad, .asciiCapableNumberPad:
+            return true
+        case .default, .asciiCapable, .numbersAndPunctuation, .namePhonePad, .twitter, .webSearch:
+            return false
+        }
+    }
 }
 
 /// Pure-Swift mirror of `UIReturnKeyType`.
@@ -89,6 +99,13 @@ public enum InputAutocapitalizationType: String, Equatable, Hashable, Sendable, 
     case allCharacters
 }
 
+/// Pure-Swift mirror of `UITextAutocorrectionType`.
+public enum InputAutocorrectionType: String, Equatable, Hashable, Sendable, CaseIterable {
+    case `default`
+    case no
+    case yes
+}
+
 /// Describes how the bottom-right Return key should be rendered.
 public struct ReturnKeyDescriptor: Equatable, Hashable, Sendable {
     public let label: String
@@ -107,12 +124,14 @@ public struct InputFieldProfile: Equatable, Hashable, Sendable {
     public let keyboardType: InputKeyboardType
     public let returnKeyType: InputReturnKeyType
     public let autocapitalizationType: InputAutocapitalizationType
+    public let autocorrectionType: InputAutocorrectionType
     public let isSecureTextEntry: Bool
 
     public static let `default` = InputFieldProfile(
         keyboardType: .default,
         returnKeyType: .default,
         autocapitalizationType: .sentences,
+        autocorrectionType: .default,
         isSecureTextEntry: false
     )
 
@@ -120,11 +139,13 @@ public struct InputFieldProfile: Equatable, Hashable, Sendable {
         keyboardType: InputKeyboardType = .default,
         returnKeyType: InputReturnKeyType = .default,
         autocapitalizationType: InputAutocapitalizationType = .sentences,
+        autocorrectionType: InputAutocorrectionType = .default,
         isSecureTextEntry: Bool = false
     ) {
         self.keyboardType = keyboardType
         self.returnKeyType = returnKeyType
         self.autocapitalizationType = autocapitalizationType
+        self.autocorrectionType = autocorrectionType
         self.isSecureTextEntry = isSecureTextEntry
     }
 
@@ -141,6 +162,11 @@ public struct InputFieldProfile: Equatable, Hashable, Sendable {
     /// True when English double-space period insertion is permitted in this field.
     public var allowsDoubleSpacePeriod: Bool {
         !isSecureTextEntry && !keyboardType.suppressesEnglishErgonomics
+    }
+
+    /// True when offline English predictions are permitted in this field.
+    public var allowsEnglishPredictions: Bool {
+        !isSecureTextEntry && !keyboardType.suppressesEnglishPredictions && autocorrectionType != .no
     }
 
     /// Contextual Return key descriptor derived from `returnKeyType`.
