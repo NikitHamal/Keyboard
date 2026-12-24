@@ -15,6 +15,8 @@ private final class ErgonomicsMockSink: TextDocumentSink {
         guard !text.isEmpty else { return }
         text.removeLast()
     }
+
+    func adjustTextPosition(byCharacterOffset offset: Int) {}
 }
 
 final class InputTraitsAndErgonomicsTests: XCTestCase {
