@@ -11,6 +11,9 @@
 		A10000010000000000000002 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000002 /* ContentView.swift */; };
 		A10000010000000000000003 /* KeyboardSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000004 /* KeyboardSettings.swift */; };
 		A10000010000000000000004 /* NepaliKeyboardExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = B20000010000000000000002 /* NepaliKeyboardExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		A10000010000000000000005 /* DictationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000012 /* DictationView.swift */; };
+		A10000010000000000000006 /* NepaliKeyboardTLM in Frameworks */ = {isa = PBXBuildFile; productRef = P10000010000000000000003 /* NepaliKeyboardTLM */; };
+		A10000010000000000000007 /* config.json in Resources */ = {isa = PBXBuildFile; fileRef = B30000010000000000000006 /* config.json */; };
 		A20000010000000000000001 /* KeyboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000006 /* KeyboardViewController.swift */; };
 		A20000010000000000000002 /* KeyboardRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000007 /* KeyboardRootView.swift */; };
 		A20000010000000000000003 /* KeyboardSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000004 /* KeyboardSettings.swift */; };
@@ -63,6 +66,7 @@
 		B10000010000000000000009 /* NepaliKeyboardApp.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = NepaliKeyboardApp.entitlements; sourceTree = "<group>"; };
 		B10000010000000000000010 /* NepaliKeyboardExtension.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = NepaliKeyboardExtension.entitlements; sourceTree = "<group>"; };
 		B10000010000000000000011 /* InputFieldProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputFieldProfile.swift; sourceTree = "<group>"; };
+		B10000010000000000000012 /* DictationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DictationView.swift; sourceTree = "<group>"; };
 		B20000010000000000000001 /* NepaliKeyboardApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = NepaliKeyboardApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B20000010000000000000002 /* NepaliKeyboardExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = NepaliKeyboardExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		B30000010000000000000001 /* s2s.tlmw */ = {isa = PBXFileReference; lastKnownFileType = file; name = s2s.tlmw; path = ../app/src/main/assets/tlm/s2s.tlmw; sourceTree = "<group>"; };
@@ -80,6 +84,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A10000010000000000000006 /* NepaliKeyboardTLM in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -110,6 +115,7 @@
 			children = (
 				B10000010000000000000001 /* NepaliKeyboardApp.swift */,
 				B10000010000000000000002 /* ContentView.swift */,
+				B10000010000000000000012 /* DictationView.swift */,
 				B10000010000000000000003 /* Info.plist */,
 				B10000010000000000000009 /* NepaliKeyboardApp.entitlements */,
 			);
@@ -179,6 +185,9 @@
 				D10000010000000000000001 /* PBXTargetDependency */,
 			);
 			name = NepaliKeyboardApp;
+			packageProductDependencies = (
+				P10000010000000000000003 /* NepaliKeyboardTLM */,
+			);
 			productName = NepaliKeyboardApp;
 			productReference = B20000010000000000000001 /* NepaliKeyboardApp.app */;
 			productType = "com.apple.product-type.application";
@@ -241,6 +250,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A10000010000000000000007 /* config.json in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -294,6 +304,7 @@
 				A10000010000000000000001 /* NepaliKeyboardApp.swift in Sources */,
 				A10000010000000000000002 /* ContentView.swift in Sources */,
 				A10000010000000000000003 /* KeyboardSettings.swift in Sources */,
+				A10000010000000000000005 /* DictationView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -456,6 +467,11 @@
 
 /* Begin XCSwiftPackageProductDependency section */
 		P10000010000000000000002 /* NepaliKeyboardTLM */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = P10000010000000000000001 /* XCLocalSwiftPackageReference "Packages/NepaliKeyboardTLM" */;
+			productName = NepaliKeyboardTLM;
+		};
+		P10000010000000000000003 /* NepaliKeyboardTLM */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = P10000010000000000000001 /* XCLocalSwiftPackageReference "Packages/NepaliKeyboardTLM" */;
 			productName = NepaliKeyboardTLM;

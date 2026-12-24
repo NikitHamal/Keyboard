@@ -4,10 +4,16 @@ import android.content.Context
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import np.com.nepalikeyboard.asr.AsrEnglishKeepPostprocessor
+import np.com.nepalikeyboard.asr.TlmKeepWordsConfig
 import np.com.nepalikeyboard.data.ClipboardRepository
 import np.com.nepalikeyboard.data.EmojiHistoryRepository
 import np.com.nepalikeyboard.data.LearningRepository
@@ -46,6 +52,15 @@ class ImeRuntime private constructor(
     val emoji: EmojiHistoryRepository = EmojiHistoryRepository.get(context)
     val learning: LearningRepository = LearningRepository.get(context)
 
+    private val asrEnglishKeep = DynamicAsrEnglishKeepProvider(
+        scope = scope,
+        loadConfig = ::loadTlmKeepWordsConfigOffMainThread,
+        chatKeepFlow = settings.snapshotState.map { it.nepanglishChatKeep }.distinctUntilChanged(),
+        learnedLatinWordsFlow = learning.keptLatinWordsState,
+        currentChatKeep = { settings.current.nepanglishChatKeep },
+        currentLearnedLatinWords = { learning.keptLatinWordsSnapshot() },
+    )
+
     init {
         scope.launch {
             settings.snapshotState.collect { snapshot ->
@@ -53,6 +68,22 @@ class ImeRuntime private constructor(
             }
         }
     }
+
+    /**
+     * Returns the current cached [AsrEnglishKeepPostprocessor] backed by `assets/tlm/config.json`
+     * (`keep` + optional `keep_tiers.chat`) and [LearningRepository.keptLatinWordsSnapshot].
+     * Non-blocking volatile read; safe to call from any thread.
+     */
+    fun asrEnglishKeepPostprocessor(): AsrEnglishKeepPostprocessor = asrEnglishKeep.current()
+
+    private fun loadTlmKeepWordsConfigOffMainThread(): TlmKeepWordsConfig =
+        try {
+            val raw = context.assets.open("tlm/config.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+            AsrEnglishKeepPostprocessor.parseTlmKeepWordsConfig(raw)
+        } catch (error: Throwable) {
+            KeyboardLog.w("Failed to parse tlm/config.json for ASR keep words: ${error.message}")
+            TlmKeepWordsConfig()
+        }
 
     @Volatile
     var lexicon: Lexicon? = null
@@ -272,6 +303,7 @@ class ImeRuntime private constructor(
         return synchronized(asrLock) {
             asrEngine ?: try {
                 val started = android.os.SystemClock.elapsedRealtime()
+                asrEnglishKeep.ensureInitializedOffMainThread()
                 val vocabBooster = np.com.nepalikeyboard.asr.LocalVocabularyBooster(
                     isPersonalWord = { word -> learning.isPersonal(word) },
                     isKeptLatinWord = { word -> learning.keepsLatin(word) },
@@ -280,6 +312,7 @@ class ImeRuntime private constructor(
                 np.com.nepalikeyboard.asr.ShrotaAsrEngine.loadFromAssets(
                     context = context,
                     userVocabularyBoost = vocabBooster::score,
+                    englishKeepPostprocessorProvider = ::asrEnglishKeepPostprocessor,
                 ).also { loaded ->
                     asrEngine = loaded
                     KeyboardLog.d(
@@ -371,6 +404,78 @@ class ImeRuntime private constructor(
             return synchronized(this) {
                 instance ?: ImeRuntime(context.applicationContext).also { instance = it }
             }
+        }
+    }
+}
+
+/**
+ * Maintains a cached [AsrEnglishKeepPostprocessor] off the main thread, rebuilding whenever
+ * `nepanglishChatKeep` or `LearningRepository.keptLatinWordsState` changes.
+ */
+internal class DynamicAsrEnglishKeepProvider(
+    scope: CoroutineScope,
+    private val loadConfig: () -> TlmKeepWordsConfig,
+    chatKeepFlow: Flow<Boolean>,
+    learnedLatinWordsFlow: Flow<Set<String>>,
+    private val currentChatKeep: () -> Boolean,
+    private val currentLearnedLatinWords: () -> Set<String>,
+) {
+    private val buildLock = Any()
+
+    @Volatile
+    private var cachedConfig: TlmKeepWordsConfig? = null
+
+    @Volatile
+    private var cachedPostprocessor: AsrEnglishKeepPostprocessor = AsrEnglishKeepPostprocessor.DEFAULT
+
+    @Volatile
+    private var lastBuiltChatKeep: Boolean? = null
+
+    @Volatile
+    private var lastBuiltLearned: Set<String>? = null
+
+    init {
+        scope.launch {
+            combine(
+                chatKeepFlow.distinctUntilChanged(),
+                learnedLatinWordsFlow.distinctUntilChanged(),
+            ) { includeChatKeep, learnedLatinWords ->
+                includeChatKeep to learnedLatinWords
+            }.collect { (includeChatKeep, learnedLatinWords) ->
+                rebuildIfNeededOffMainThread(includeChatKeep, learnedLatinWords)
+            }
+        }
+    }
+
+    fun current(): AsrEnglishKeepPostprocessor = cachedPostprocessor
+
+    fun ensureInitializedOffMainThread(): AsrEnglishKeepPostprocessor =
+        rebuildIfNeededOffMainThread(
+            includeChatKeep = currentChatKeep(),
+            learnedLatinWords = currentLearnedLatinWords(),
+        )
+
+    private fun rebuildIfNeededOffMainThread(
+        includeChatKeep: Boolean,
+        learnedLatinWords: Set<String>,
+    ): AsrEnglishKeepPostprocessor {
+        if (lastBuiltChatKeep == includeChatKeep && lastBuiltLearned == learnedLatinWords && cachedConfig != null) {
+            return cachedPostprocessor
+        }
+        return synchronized(buildLock) {
+            if (lastBuiltChatKeep == includeChatKeep && lastBuiltLearned == learnedLatinWords && cachedConfig != null) {
+                return@synchronized cachedPostprocessor
+            }
+            val config = cachedConfig ?: loadConfig().also { cachedConfig = it }
+            val rebuilt = AsrEnglishKeepPostprocessor.fromConfigAndLearned(
+                config = config,
+                includeChatKeep = includeChatKeep,
+                learnedLatinWords = learnedLatinWords,
+            )
+            cachedPostprocessor = rebuilt
+            lastBuiltChatKeep = includeChatKeep
+            lastBuiltLearned = learnedLatinWords
+            rebuilt
         }
     }
 }

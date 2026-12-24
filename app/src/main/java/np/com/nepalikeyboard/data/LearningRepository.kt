@@ -145,6 +145,9 @@ class LearningRepository internal constructor(
     private val _learnedCountState = MutableStateFlow(0)
     val learnedCountState: StateFlow<Int> = _learnedCountState.asStateFlow()
 
+    private val _keptLatinWordsState = MutableStateFlow<Set<String>>(emptySet())
+    val keptLatinWordsState: StateFlow<Set<String>> = _keptLatinWordsState.asStateFlow()
+
     private val commands = Channel<Command>(Channel.UNLIMITED)
     private val flushRequests = Channel<Unit>(Channel.CONFLATED)
     private val flushMutex = Mutex()
@@ -272,6 +275,9 @@ class LearningRepository internal constructor(
             }
             if ((dirtyMask and DIRTY_WORDS) != 0) {
                 _learnedCountState.value = nextWords.size
+            }
+            if ((dirtyMask and DIRTY_LATIN) != 0) {
+                _keptLatinWordsState.value = nextLatin
             }
         }
 
@@ -610,6 +616,12 @@ class LearningRepository internal constructor(
     fun hitCount(word: String): Int = snapshotRef.get().wordCounts[word] ?: 0
 
     fun isPersonal(word: String): Boolean = snapshotRef.get().personalWords.containsKey(word)
+
+    /**
+     * Returns a read-only point-in-time snapshot of all promoted user-learned Latin words.
+     * Wait-free and main-thread safe.
+     */
+    fun keptLatinWordsSnapshot(): Set<String> = snapshotRef.get().keptLatinWords
 
     /**
      * Returns true when [roman] has been promoted as a user-learned literal Latin word.

@@ -2,16 +2,27 @@ import SwiftUI
 import UIKit
 
 struct ContentView: View {
+    @Binding var isDictationPresented: Bool
+    @Binding var autoStartDictation: Bool
     @Environment(\.scenePhase) private var scenePhase
     @FocusState private var isSandboxFocused: Bool
     @State private var sandboxText: String = ""
     @State private var isKeyboardEnabled: Bool = false
+
+    init(
+        isDictationPresented: Binding<Bool> = .constant(false),
+        autoStartDictation: Binding<Bool> = .constant(false)
+    ) {
+        self._isDictationPresented = isDictationPresented
+        self._autoStartDictation = autoStartDictation
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     privacyBanner
+                    voiceDictationCard
                     setupGuideCard
                     typingSandboxCard
                 }
@@ -19,6 +30,9 @@ struct ContentView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Nepali Keyboard")
+            .sheet(isPresented: $isDictationPresented) {
+                DictationView(autoStart: autoStartDictation)
+            }
             .toolbar {
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
@@ -71,6 +85,36 @@ struct ContentView: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var voiceDictationCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: "mic.circle.fill")
+                    .font(.title2)
+                    .foregroundStyle(.teal)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Nepali Voice Dictation")
+                        .font(.headline)
+                    Text("Dictate in Nepali or Nepanglish and send the transcript directly to the keyboard.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Button {
+                autoStartDictation = true
+                isDictationPresented = true
+            } label: {
+                Label("Start Voice Dictation", systemImage: "mic.fill")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.teal)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
     }
 
     private var setupGuideCard: some View {

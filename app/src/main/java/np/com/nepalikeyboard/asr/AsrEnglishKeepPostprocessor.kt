@@ -1,7 +1,21 @@
 package np.com.nepalikeyboard.asr
 
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 import np.com.nepalikeyboard.tlm.Keys
 import kotlin.math.min
+
+/**
+ * Parsed English-keep lists from `assets/tlm/config.json`.
+ */
+data class TlmKeepWordsConfig(
+    val keep: List<String> = emptyList(),
+    val chatKeep: List<String> = emptyList(),
+) {
+    fun words(includeChatKeep: Boolean): List<String> =
+        if (includeChatKeep && chatKeep.isNotEmpty()) keep + chatKeep else keep
+}
 
 /**
  * Single Devanagari-to-Latin restoration performed by [AsrEnglishKeepPostprocessor].
@@ -74,6 +88,19 @@ class AsrEnglishKeepPostprocessor(
             val rk = Keys.rkey(word)
             if (rk.length >= MIN_DYNAMIC_RKEY_LEN && rk !in NEPALI_PROTECTED_DKEYS) {
                 fuzzy.putIfAbsent(rk, word)
+            }
+            val dynamicSeeds = DYNAMIC_DEVANAGARI_SEEDS[word.lowercase()]
+            if (dynamicSeeds != null) {
+                for (seed in dynamicSeeds) {
+                    val hd = Keys.hdkey(seed)
+                    if (hd.isNotEmpty() && hd !in NEPALI_PROTECTED_HDKEYS) {
+                        exact.putIfAbsent(hd, word)
+                    }
+                    val dk = Keys.dkey(seed)
+                    if (dk.length >= MIN_FUZZY_DKEY_LEN && dk !in NEPALI_PROTECTED_DKEYS) {
+                        fuzzy.putIfAbsent(dk, word)
+                    }
+                }
             }
         }
 
@@ -263,6 +290,17 @@ class AsrEnglishKeepPostprocessor(
         val devaSeeds: List<String>,
     )
 
+    @Serializable
+    private data class TlmConfigKeepTiersJson(
+        val chat: List<String> = emptyList(),
+    )
+
+    @Serializable
+    private data class TlmConfigKeepJson(
+        val keep: List<String> = emptyList(),
+        @SerialName("keep_tiers") val keepTiers: TlmConfigKeepTiersJson = TlmConfigKeepTiersJson(),
+    )
+
     companion object {
         const val PER_WORD_RESCORE_BOOST = 0.45f
         const val MAX_RESCORE_BOOST = 1.80f
@@ -271,8 +309,46 @@ class AsrEnglishKeepPostprocessor(
         private const val MIN_DYNAMIC_LATIN_LEN = 5
         private const val MIN_DYNAMIC_RKEY_LEN = 5
 
+        private val configJson = Json { ignoreUnknownKeys = true }
+
         /** Default singleton backed by the curated Nepal tech / English-keep phonetic table. */
         val DEFAULT: AsrEnglishKeepPostprocessor by lazy { AsrEnglishKeepPostprocessor() }
+
+        /**
+         * Parses `keep` and `keep_tiers.chat` lists from `assets/tlm/config.json`.
+         * Call off the main thread.
+         */
+        fun parseTlmKeepWordsConfig(jsonText: String): TlmKeepWordsConfig {
+            if (jsonText.isBlank()) return TlmKeepWordsConfig()
+            val decoded = configJson.decodeFromString(TlmConfigKeepJson.serializer(), jsonText)
+            return TlmKeepWordsConfig(
+                keep = decoded.keep,
+                chatKeep = decoded.keepTiers.chat,
+            )
+        }
+
+        /**
+         * Builds a dynamic [AsrEnglishKeepPostprocessor] combining the curated table with
+         * `config.json` keep words, optional `keep_tiers.chat` words gated by [includeChatKeep],
+         * and user-learned Latin words from [np.com.nepalikeyboard.data.LearningRepository].
+         */
+        fun fromConfigAndLearned(
+            config: TlmKeepWordsConfig,
+            includeChatKeep: Boolean,
+            learnedLatinWords: Collection<String> = emptyList(),
+        ): AsrEnglishKeepPostprocessor {
+            val extra = ArrayList<String>(
+                config.keep.size +
+                    (if (includeChatKeep) config.chatKeep.size else 0) +
+                    learnedLatinWords.size,
+            )
+            extra.addAll(config.keep)
+            if (includeChatKeep) {
+                extra.addAll(config.chatKeep)
+            }
+            extra.addAll(learnedLatinWords)
+            return AsrEnglishKeepPostprocessor(extraKeepWords = extra)
+        }
 
         /**
          * Longest-first Nepali postpositions and plural markers that [BoundaryPostprocessor]
@@ -313,6 +389,20 @@ class AsrEnglishKeepPostprocessor(
 
         private val NEPALI_PROTECTED_DKEYS: Set<String> =
             NEPALI_PROTECTED_WORDS.map { Keys.dkey(it) }.filter { it.isNotEmpty() }.toHashSet()
+
+        /**
+         * Devanagari phonetic seeds activated ONLY when the corresponding Latin term is
+         * supplied in `extraKeepWords` (e.g. from `tlm/config.json` `keep` or `keep_tiers.chat`),
+         * bridging English orthography where `Keys.rkey` diverges from Devanagari pronunciation.
+         */
+        private val DYNAMIC_DEVANAGARI_SEEDS: Map<String, List<String>> = mapOf(
+            "answer" to listOf("आन्सर", "एन्सर"),
+            "cringe" to listOf("क्रिन्ज", "क्रिञ्ज"),
+            "electron" to listOf("इलेक्ट्रोन", "इलेक्ट्रन"),
+            "lowkey" to listOf("लोकी", "लोकि"),
+            "maths" to listOf("म्याथ्स", "मैथ्स"),
+            "paper" to listOf("पेपर"),
+        )
 
         private fun e(latin: String, vararg deva: String) = SeedEntry(latin, deva.toList())
 
