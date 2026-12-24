@@ -90,10 +90,12 @@ private actor EnglishTextCheckerEngine {
 @MainActor
 private final class KeyboardHaptics {
     private let impactGenerator: UIImpactFeedbackGenerator
+    private let selectionGenerator: UISelectionFeedbackGenerator
     var isEnabled: Bool {
         didSet {
             if isEnabled && !oldValue {
                 impactGenerator.prepare()
+                selectionGenerator.prepare()
             }
         }
     }
@@ -101,14 +103,17 @@ private final class KeyboardHaptics {
     init(isEnabled: Bool = true) {
         self.isEnabled = isEnabled
         self.impactGenerator = UIImpactFeedbackGenerator(style: .light)
+        self.selectionGenerator = UISelectionFeedbackGenerator()
         if isEnabled {
             self.impactGenerator.prepare()
+            self.selectionGenerator.prepare()
         }
     }
 
     func prepare() {
         guard isEnabled else { return }
         impactGenerator.prepare()
+        selectionGenerator.prepare()
     }
 
     func keyPressed() {
@@ -121,6 +126,19 @@ private final class KeyboardHaptics {
         guard isEnabled else { return }
         impactGenerator.impactOccurred(intensity: 1.0)
         impactGenerator.prepare()
+    }
+
+    func alternateTrayActivated() {
+        guard isEnabled else { return }
+        impactGenerator.impactOccurred(intensity: 0.9)
+        impactGenerator.prepare()
+        selectionGenerator.prepare()
+    }
+
+    func alternateSelectionChanged() {
+        guard isEnabled else { return }
+        selectionGenerator.selectionChanged()
+        selectionGenerator.prepare()
     }
 }
 
@@ -225,8 +243,10 @@ final class KeyboardExtensionViewModel: ObservableObject {
     @Published var joinPadayog: Bool = true
     @Published var chatKeepEnabled: Bool = true
     @Published var hapticsEnabled: Bool = true
+    @Published var devanagariNumerals: Bool = false
     @Published var isSettingsOpen: Bool = false
     @Published var isTrackpadMode: Bool = false
+    @Published var transientCancelToken: UInt64 = 0
 
     private let composer = RomanComposer()
     private let ergonomics = InputErgonomicsController()
@@ -266,6 +286,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         self.joinPadayog = resolvedPreferences.joinPadayog
         self.chatKeepEnabled = resolvedPreferences.chatKeepEnabled
         self.hapticsEnabled = resolvedPreferences.hapticsEnabled
+        self.devanagariNumerals = resolvedPreferences.devanagariNumerals
         self.composer.joinPadayog = resolvedPreferences.joinPadayog
         self.composer.isRomanizedNepali = true
         loadEngineInBackground()
@@ -311,6 +332,12 @@ final class KeyboardExtensionViewModel: ObservableObject {
         preferences.hapticsEnabled = enabled
     }
 
+    func setDevanagariNumerals(_ enabled: Bool) {
+        guard devanagariNumerals != enabled else { return }
+        devanagariNumerals = enabled
+        preferences.devanagariNumerals = enabled
+    }
+
     func toggleSettings() {
         if !isSettingsOpen && composer.isComposing && controller != nil {
             commitCurrent(trailing: "")
@@ -342,6 +369,9 @@ final class KeyboardExtensionViewModel: ObservableObject {
         if hapticsEnabled != preferences.hapticsEnabled {
             hapticsEnabled = preferences.hapticsEnabled
             haptics.isEnabled = preferences.hapticsEnabled
+        }
+        if devanagariNumerals != preferences.devanagariNumerals {
+            devanagariNumerals = preferences.devanagariNumerals
         }
     }
 
@@ -408,6 +438,14 @@ final class KeyboardExtensionViewModel: ObservableObject {
 
     func triggerKeyPressHaptic() {
         haptics.keyPressed()
+    }
+
+    func triggerAlternateTrayHaptic() {
+        haptics.alternateTrayActivated()
+    }
+
+    func triggerAlternateSelectionHaptic() {
+        haptics.alternateSelectionChanged()
     }
 
     func handleInputModeList(from view: UIView, with event: UIEvent) {
@@ -480,6 +518,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         stopBackspaceRepeat(refreshSuggestion: false)
         didBackspaceRepeat = false
         endTrackpadMode()
+        transientCancelToken &+= 1
     }
 
     func handleViewWillAppear(profile: InputFieldProfile) {

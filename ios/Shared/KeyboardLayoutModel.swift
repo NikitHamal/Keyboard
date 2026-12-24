@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import NepaliKeyboardTLM
 
@@ -33,6 +34,7 @@ public struct KeyboardKeyDef: Identifiable, Equatable, Sendable {
     public let isProminentAction: Bool
     public let accessibilityLabel: String
     public let accessibilityValue: String?
+    public let alternates: [String]
 
     public var showsCallout: Bool {
         if case .character = action {
@@ -51,7 +53,8 @@ public struct KeyboardKeyDef: Identifiable, Equatable, Sendable {
         isActive: Bool = false,
         isProminentAction: Bool = false,
         accessibilityLabel: String? = nil,
-        accessibilityValue: String? = nil
+        accessibilityValue: String? = nil,
+        alternates: [String] = []
     ) {
         self.id = id ?? "\(label)-\(isFunction)"
         self.label = label
@@ -63,6 +66,7 @@ public struct KeyboardKeyDef: Identifiable, Equatable, Sendable {
         self.isProminentAction = isProminentAction
         self.accessibilityLabel = accessibilityLabel ?? label
         self.accessibilityValue = accessibilityValue
+        self.alternates = alternates
     }
 }
 
@@ -78,7 +82,52 @@ public struct KeyboardRowDef: Identifiable, Equatable, Sendable {
     }
 }
 
+public struct AlternateTrayGeometry: Equatable, Sendable {
+    public let cellCount: Int
+    public let cellWidth: CGFloat
+    public let horizontalPadding: CGFloat
+    public let trayWidth: CGFloat
+    public let trayMinX: CGFloat
+    public let localOffsetX: CGFloat
+
+    public init(
+        keyMinX: CGFloat,
+        keyWidth: CGFloat,
+        containerWidth: CGFloat,
+        cellCount: Int,
+        idealCellWidth: CGFloat,
+        horizontalPadding: CGFloat = 4
+    ) {
+        let safeCount = max(1, cellCount)
+        let safeContainerWidth = max(keyWidth, containerWidth)
+        let maxCellsWidth = max(1, safeContainerWidth - horizontalPadding * 2)
+        let resolvedCellWidth = min(idealCellWidth, maxCellsWidth / CGFloat(safeCount))
+        let resolvedTrayWidth = resolvedCellWidth * CGFloat(safeCount) + horizontalPadding * 2
+        let keyCenterX = keyMinX + keyWidth / 2
+        let idealMinX = keyCenterX - resolvedTrayWidth / 2
+        let maxMinX = max(0, safeContainerWidth - resolvedTrayWidth)
+        let clampedMinX = min(max(0, idealMinX), maxMinX)
+
+        self.cellCount = safeCount
+        self.cellWidth = resolvedCellWidth
+        self.horizontalPadding = horizontalPadding
+        self.trayWidth = resolvedTrayWidth
+        self.trayMinX = clampedMinX
+        self.localOffsetX = clampedMinX - keyMinX
+    }
+
+    public func selectedIndex(forLocalX localX: CGFloat) -> Int {
+        guard cellCount > 1, cellWidth > 0 else { return 0 }
+        let relativeX = localX - (localOffsetX + horizontalPadding)
+        let rawIndex = Int(floor(relativeX / cellWidth))
+        return min(max(0, rawIndex), cellCount - 1)
+    }
+}
+
 public enum KeyboardLayoutCatalog {
+    private static let asciiDigits = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
+    private static let devanagariDigits = ["१", "२", "३", "४", "५", "६", "७", "८", "९", "०"]
+
     public static func rows(
         page: KeyboardPage,
         shift: ShiftState,
@@ -86,9 +135,10 @@ public enum KeyboardLayoutCatalog {
         isTemporaryEnglish: Bool = false,
         showGlobeKey: Bool,
         returnKey: ReturnKeyDescriptor = .default,
-        keyboardType: InputKeyboardType = .default
+        keyboardType: InputKeyboardType = .default,
+        devanagariNumerals: Bool = false
     ) -> [KeyboardRowDef] {
-        let useNepaliNumerals = isRomanizedNepali && !isTemporaryEnglish && !keyboardType.requiresTemporaryASCII
+        let useNepaliNumerals = isRomanizedNepali && devanagariNumerals && !isTemporaryEnglish && !keyboardType.requiresTemporaryASCII
         switch page {
         case .qwerty:
             return qwertyRows(
@@ -96,7 +146,8 @@ public enum KeyboardLayoutCatalog {
                 isRomanizedNepali: isRomanizedNepali,
                 showGlobeKey: showGlobeKey,
                 returnKey: returnKey,
-                keyboardType: keyboardType
+                keyboardType: keyboardType,
+                devanagariNumerals: devanagariNumerals
             )
         case .numbers:
             return numbersRows(
@@ -108,28 +159,19 @@ public enum KeyboardLayoutCatalog {
         case .symbols:
             return symbolsRows(
                 isRomanizedNepali: isRomanizedNepali,
-                useNepaliNumerals: useNepaliNumerals,
                 showGlobeKey: showGlobeKey,
                 returnKey: returnKey
             )
         }
     }
 
-    private static func spokenLabel(for char: String) -> String {
+    public static func spokenLabel(for char: String) -> String {
         switch char {
         case ",": return "Comma"
         case ".": return "Period"
         case "।": return "Devanagari danda"
-        case "०": return "Devanagari zero"
-        case "१": return "Devanagari one"
-        case "२": return "Devanagari two"
-        case "३": return "Devanagari three"
-        case "४": return "Devanagari four"
-        case "५": return "Devanagari five"
-        case "६": return "Devanagari six"
-        case "७": return "Devanagari seven"
-        case "८": return "Devanagari eight"
-        case "९": return "Devanagari nine"
+        case "॥": return "Devanagari double danda"
+        case "…": return "Ellipsis"
         case "रु": return "Nepali rupee"
         case "-": return "Hyphen"
         case "_": return "Underscore"
@@ -145,10 +187,14 @@ public enum KeyboardLayoutCatalog {
         case "@": return "At sign"
         case "#": return "Number sign"
         case "$": return "Dollar sign"
+        case "रू": return "Nepali rupee sign"
+        case "₹": return "Indian rupee sign"
         case "&": return "Ampersand"
         case "+": return "Plus"
         case "(": return "Left parenthesis"
         case ")": return "Right parenthesis"
+        case "<": return "Less-than sign"
+        case ">": return "Greater-than sign"
         case "~": return "Tilde"
         case "`": return "Grave accent"
         case "|": return "Vertical bar"
@@ -174,17 +220,31 @@ public enum KeyboardLayoutCatalog {
         case "✓": return "Checkmark"
         case "[": return "Left bracket"
         case "]": return "Right bracket"
+        case "०": return "Devanagari zero"
+        case "१": return "Devanagari one"
+        case "२": return "Devanagari two"
+        case "३": return "Devanagari three"
+        case "४": return "Devanagari four"
+        case "५": return "Devanagari five"
+        case "६": return "Devanagari six"
+        case "७": return "Devanagari seven"
+        case "८": return "Devanagari eight"
+        case "९": return "Devanagari nine"
         default: return char
         }
     }
 
-    private static func charKeys(_ chars: [String]) -> [KeyboardKeyDef] {
+    private static func charKeys(
+        _ chars: [String],
+        alternatesByChar: [String: [String]] = [:]
+    ) -> [KeyboardKeyDef] {
         chars.map { ch in
             KeyboardKeyDef(
                 id: "c-\(ch)",
                 label: ch,
                 action: .character(ch),
-                accessibilityLabel: spokenLabel(for: ch)
+                accessibilityLabel: spokenLabel(for: ch),
+                alternates: alternatesByChar[ch] ?? []
             )
         }
     }
@@ -206,12 +266,31 @@ public enum KeyboardLayoutCatalog {
         isRomanizedNepali: Bool,
         showGlobeKey: Bool,
         returnKey: ReturnKeyDescriptor,
-        keyboardType: InputKeyboardType
+        keyboardType: InputKeyboardType,
+        devanagariNumerals: Bool
     ) -> [KeyboardRowDef] {
         let up = shift.isUpper
         let r1 = ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"].map { up ? $0.uppercased() : $0 }
         let r2 = ["a", "s", "d", "f", "g", "h", "j", "k", "l"].map { up ? $0.uppercased() : $0 }
         let r3 = ["z", "x", "c", "v", "b", "n", "m"].map { up ? $0.uppercased() : $0 }
+
+        let row1Keys: [KeyboardKeyDef] = r1.enumerated().map { index, ch in
+            let asciiDigit = asciiDigits[index]
+            let devDigit = devanagariDigits[index]
+            let alternates: [String]
+            if isRomanizedNepali {
+                alternates = devanagariNumerals ? [devDigit, asciiDigit] : [asciiDigit, devDigit]
+            } else {
+                alternates = [asciiDigit]
+            }
+            return KeyboardKeyDef(
+                id: "c-\(ch)",
+                label: ch,
+                action: .character(ch),
+                accessibilityLabel: spokenLabel(for: ch),
+                alternates: alternates
+            )
+        }
 
         let shiftSymbol: String
         let shiftAccessibilityValue: String
@@ -268,7 +347,7 @@ public enum KeyboardLayoutCatalog {
             returnKey: returnKey
         )
         return [
-            KeyboardRowDef(id: "qwerty-r1", keys: charKeys(r1)),
+            KeyboardRowDef(id: "qwerty-r1", keys: row1Keys),
             KeyboardRowDef(id: "qwerty-r2", keys: charKeys(r2), hasHalfKeyInset: true),
             KeyboardRowDef(id: "qwerty-r3", keys: row3),
             KeyboardRowDef(id: "qwerty-r4", keys: row4),
@@ -281,11 +360,21 @@ public enum KeyboardLayoutCatalog {
         showGlobeKey: Bool,
         returnKey: ReturnKeyDescriptor
     ) -> [KeyboardRowDef] {
-        let r1 = useNepaliNumerals
-            ? ["१", "२", "३", "४", "५", "६", "७", "८", "९", "०"]
-            : ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
-        let currencyKey = useNepaliNumerals ? "रु" : "$"
-        let r2 = ["@", "#", currencyKey, "_", "&", "-", "+", "(", ")", "/"]
+        let row1Keys: [KeyboardKeyDef] = (0..<asciiDigits.count).map { index in
+            let primary = useNepaliNumerals ? devanagariDigits[index] : asciiDigits[index]
+            let alternate = useNepaliNumerals ? asciiDigits[index] : devanagariDigits[index]
+            return KeyboardKeyDef(
+                id: "c-\(primary)",
+                label: primary,
+                action: .character(primary),
+                accessibilityLabel: spokenLabel(for: primary),
+                alternates: [alternate]
+            )
+        }
+        let r2 = ["@", "#", "$", "_", "&", "-", "+", "(", ")", "/"]
+        let r2Alternates: [String: [String]] = [
+            "$": ["रू", "₹", "€", "£", "¥", "¢"],
+        ]
         let r3 = ["*", "\"", "'", ":", ";", "!", "?"]
 
         let row3: [KeyboardKeyDef] =
@@ -315,8 +404,8 @@ public enum KeyboardLayoutCatalog {
             returnKey: returnKey
         )
         return [
-            KeyboardRowDef(id: "num-r1", keys: charKeys(r1)),
-            KeyboardRowDef(id: "num-r2", keys: charKeys(r2)),
+            KeyboardRowDef(id: "num-r1", keys: row1Keys),
+            KeyboardRowDef(id: "num-r2", keys: charKeys(r2, alternatesByChar: r2Alternates)),
             KeyboardRowDef(id: "num-r3", keys: row3),
             KeyboardRowDef(id: "num-r4", keys: row4),
         ]
@@ -324,14 +413,19 @@ public enum KeyboardLayoutCatalog {
 
     private static func symbolsRows(
         isRomanizedNepali: Bool,
-        useNepaliNumerals: Bool,
         showGlobeKey: Bool,
         returnKey: ReturnKeyDescriptor
     ) -> [KeyboardRowDef] {
-        let alternateCurrency = useNepaliNumerals ? "$" : "रु"
-        let r1 = ["~", "`", "|", "•", "√", "π", "÷", "×", "¶", "।"]
-        let r2 = [alternateCurrency, "£", "€", "¥", "^", "°", "=", "{", "}", "\\"]
-        let r3 = ["%", "©", "®", "™", "✓", "[", "]"]
+        let r1 = ["~", "`", "|", "•", "√", "π", "÷", "×", "<", ">"]
+        let r2 = ["रू", "₹", "€", "¥", "^", "°", "=", "{", "}", "\\"]
+        let r2Alternates: [String: [String]] = [
+            "रू": ["₹", "$", "€", "£", "¥", "¢"],
+            "€": ["£", "¢"],
+        ]
+        let r3 = ["%", "©", "®", "™", "॥", "[", "]"]
+        let r3Alternates: [String: [String]] = [
+            "॥": ["।", "…"],
+        ]
 
         let row3: [KeyboardKeyDef] =
             [KeyboardKeyDef(
@@ -342,7 +436,7 @@ public enum KeyboardLayoutCatalog {
                 isFunction: true,
                 accessibilityLabel: "Numbers and symbols"
             )]
-            + charKeys(r3)
+            + charKeys(r3, alternatesByChar: r3Alternates)
             + [backspaceKey()]
 
         let row4 = bottomRow(
@@ -361,7 +455,7 @@ public enum KeyboardLayoutCatalog {
         )
         return [
             KeyboardRowDef(id: "sym-r1", keys: charKeys(r1)),
-            KeyboardRowDef(id: "sym-r2", keys: charKeys(r2)),
+            KeyboardRowDef(id: "sym-r2", keys: charKeys(r2, alternatesByChar: r2Alternates)),
             KeyboardRowDef(id: "sym-r3", keys: row3),
             KeyboardRowDef(id: "sym-r4", keys: row4),
         ]
@@ -377,6 +471,17 @@ public enum KeyboardLayoutCatalog {
     ) -> [KeyboardKeyDef] {
         let punctuationWeight: CGFloat = showGlobeKey ? 0.85 : 0.9
         let spaceWeight: CGFloat = showGlobeKey ? 3.35 : 4.25
+        let commaAlternates = commaChar == ","
+            ? (isRomanizedNepali ? [";", ":", "।", "…"] : [";", ":", "…"])
+            : [",", ";", ":"]
+        let periodAlternates: [String]
+        if periodChar == "।" {
+            periodAlternates = [".", "॥", "?", "!", "…"]
+        } else if isRomanizedNepali {
+            periodAlternates = ["।", "॥", "?", "!", "…"]
+        } else {
+            periodAlternates = ["?", "!", "…", "।"]
+        }
 
         var row: [KeyboardKeyDef] = [modeKey]
         if showGlobeKey {
@@ -405,7 +510,8 @@ public enum KeyboardLayoutCatalog {
             action: .character(commaChar),
             weight: punctuationWeight,
             isFunction: false,
-            accessibilityLabel: spokenLabel(for: commaChar)
+            accessibilityLabel: spokenLabel(for: commaChar),
+            alternates: commaAlternates
         ))
         row.append(KeyboardKeyDef(
             id: "space",
@@ -422,7 +528,8 @@ public enum KeyboardLayoutCatalog {
             action: .character(periodChar),
             weight: punctuationWeight,
             isFunction: false,
-            accessibilityLabel: spokenLabel(for: periodChar)
+            accessibilityLabel: spokenLabel(for: periodChar),
+            alternates: periodAlternates
         ))
         row.append(KeyboardKeyDef(
             id: "return",
