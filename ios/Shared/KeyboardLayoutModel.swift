@@ -1,12 +1,6 @@
 import Foundation
 import NepaliKeyboardTLM
 
-public enum KeyboardPage: Equatable, Sendable {
-    case qwerty
-    case numbers
-    case symbols
-}
-
 public enum ShiftState: Equatable, Sendable {
     case lower
     case shifted
@@ -89,26 +83,32 @@ public enum KeyboardLayoutCatalog {
         page: KeyboardPage,
         shift: ShiftState,
         isRomanizedNepali: Bool,
+        isTemporaryEnglish: Bool = false,
         showGlobeKey: Bool,
-        returnKey: ReturnKeyDescriptor = .default
+        returnKey: ReturnKeyDescriptor = .default,
+        keyboardType: InputKeyboardType = .default
     ) -> [KeyboardRowDef] {
+        let useNepaliNumerals = isRomanizedNepali && !isTemporaryEnglish && !keyboardType.requiresTemporaryASCII
         switch page {
         case .qwerty:
             return qwertyRows(
                 shift: shift,
                 isRomanizedNepali: isRomanizedNepali,
                 showGlobeKey: showGlobeKey,
-                returnKey: returnKey
+                returnKey: returnKey,
+                keyboardType: keyboardType
             )
         case .numbers:
             return numbersRows(
                 isRomanizedNepali: isRomanizedNepali,
+                useNepaliNumerals: useNepaliNumerals,
                 showGlobeKey: showGlobeKey,
                 returnKey: returnKey
             )
         case .symbols:
             return symbolsRows(
                 isRomanizedNepali: isRomanizedNepali,
+                useNepaliNumerals: useNepaliNumerals,
                 showGlobeKey: showGlobeKey,
                 returnKey: returnKey
             )
@@ -120,6 +120,17 @@ public enum KeyboardLayoutCatalog {
         case ",": return "Comma"
         case ".": return "Period"
         case "।": return "Devanagari danda"
+        case "०": return "Devanagari zero"
+        case "१": return "Devanagari one"
+        case "२": return "Devanagari two"
+        case "३": return "Devanagari three"
+        case "४": return "Devanagari four"
+        case "५": return "Devanagari five"
+        case "६": return "Devanagari six"
+        case "७": return "Devanagari seven"
+        case "८": return "Devanagari eight"
+        case "९": return "Devanagari nine"
+        case "रु": return "Nepali rupee"
         case "-": return "Hyphen"
         case "_": return "Underscore"
         case "/": return "Slash"
@@ -194,7 +205,8 @@ public enum KeyboardLayoutCatalog {
         shift: ShiftState,
         isRomanizedNepali: Bool,
         showGlobeKey: Bool,
-        returnKey: ReturnKeyDescriptor
+        returnKey: ReturnKeyDescriptor,
+        keyboardType: InputKeyboardType
     ) -> [KeyboardRowDef] {
         let up = shift.isUpper
         let r1 = ["q", "w", "e", "r", "t", "y", "u", "i", "o", "p"].map { up ? $0.uppercased() : $0 }
@@ -230,6 +242,16 @@ public enum KeyboardLayoutCatalog {
             + charKeys(r3)
             + [backspaceKey()]
 
+        let commaChar: String
+        switch keyboardType {
+        case .emailAddress:
+            commaChar = "@"
+        case .URL:
+            commaChar = "/"
+        default:
+            commaChar = ","
+        }
+
         let row4 = bottomRow(
             modeKey: KeyboardKeyDef(
                 id: "to-num",
@@ -241,6 +263,7 @@ public enum KeyboardLayoutCatalog {
             ),
             isRomanizedNepali: isRomanizedNepali,
             showGlobeKey: showGlobeKey,
+            commaChar: commaChar,
             periodChar: isRomanizedNepali ? "।" : ".",
             returnKey: returnKey
         )
@@ -254,11 +277,15 @@ public enum KeyboardLayoutCatalog {
 
     private static func numbersRows(
         isRomanizedNepali: Bool,
+        useNepaliNumerals: Bool,
         showGlobeKey: Bool,
         returnKey: ReturnKeyDescriptor
     ) -> [KeyboardRowDef] {
-        let r1 = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
-        let r2 = ["@", "#", "$", "_", "&", "-", "+", "(", ")", "/"]
+        let r1 = useNepaliNumerals
+            ? ["१", "२", "३", "४", "५", "६", "७", "८", "९", "०"]
+            : ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"]
+        let currencyKey = useNepaliNumerals ? "रु" : "$"
+        let r2 = ["@", "#", currencyKey, "_", "&", "-", "+", "(", ")", "/"]
         let r3 = ["*", "\"", "'", ":", ";", "!", "?"]
 
         let row3: [KeyboardKeyDef] =
@@ -297,11 +324,13 @@ public enum KeyboardLayoutCatalog {
 
     private static func symbolsRows(
         isRomanizedNepali: Bool,
+        useNepaliNumerals: Bool,
         showGlobeKey: Bool,
         returnKey: ReturnKeyDescriptor
     ) -> [KeyboardRowDef] {
+        let alternateCurrency = useNepaliNumerals ? "$" : "रु"
         let r1 = ["~", "`", "|", "•", "√", "π", "÷", "×", "¶", "।"]
-        let r2 = ["£", "¢", "€", "¥", "^", "°", "=", "{", "}", "\\"]
+        let r2 = [alternateCurrency, "£", "€", "¥", "^", "°", "=", "{", "}", "\\"]
         let r3 = ["%", "©", "®", "™", "✓", "[", "]"]
 
         let row3: [KeyboardKeyDef] =
@@ -342,6 +371,7 @@ public enum KeyboardLayoutCatalog {
         modeKey: KeyboardKeyDef,
         isRomanizedNepali: Bool,
         showGlobeKey: Bool,
+        commaChar: String = ",",
         periodChar: String,
         returnKey: ReturnKeyDescriptor
     ) -> [KeyboardKeyDef] {
@@ -371,11 +401,11 @@ public enum KeyboardLayoutCatalog {
         ))
         row.append(KeyboardKeyDef(
             id: "comma",
-            label: ",",
-            action: .character(","),
+            label: commaChar,
+            action: .character(commaChar),
             weight: punctuationWeight,
             isFunction: false,
-            accessibilityLabel: "Comma"
+            accessibilityLabel: spokenLabel(for: commaChar)
         ))
         row.append(KeyboardKeyDef(
             id: "space",
