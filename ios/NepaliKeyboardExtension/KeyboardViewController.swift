@@ -43,6 +43,50 @@ fileprivate final class TaskBox: @unchecked Sendable {
     }
 }
 
+private actor EnglishTextCheckerEngine {
+    private let checker = UITextChecker()
+    private let language: String
+
+    init() {
+        self.language = EnglishWordPredictor.resolveEnglishLanguage(
+            preferredLanguages: Locale.preferredLanguages,
+            availableLanguages: UITextChecker.availableLanguages
+        )
+    }
+
+    func predict(for word: String) -> (completions: [String], guesses: [String]) {
+        let lookupWord = word.lowercased(with: Locale(identifier: "en_US_POSIX"))
+        let nsRange = NSRange(location: 0, length: (lookupWord as NSString).length)
+        guard nsRange.length > 0 else { return ([], []) }
+
+        let completions = checker.completions(
+            forPartialWordRange: nsRange,
+            in: lookupWord,
+            language: language
+        ) ?? []
+
+        let misspelledRange = checker.rangeOfMisspelledWord(
+            in: lookupWord,
+            range: nsRange,
+            startingAt: 0,
+            wrap: false,
+            language: language
+        )
+        let guesses: [String]
+        if misspelledRange.location != NSNotFound {
+            guesses = checker.guesses(
+                forWordRange: misspelledRange,
+                in: lookupWord,
+                language: language
+            ) ?? []
+        } else {
+            guesses = []
+        }
+
+        return (completions, guesses)
+    }
+}
+
 @MainActor
 private final class KeyboardHaptics {
     private let impactGenerator: UIImpactFeedbackGenerator
@@ -128,10 +172,20 @@ private extension InputFieldProfile {
             }
         }()
 
+        let autoCorr: InputAutocorrectionType = {
+            switch traits.autocorrectionType ?? .default {
+            case .default: return .default
+            case .no: return .no
+            case .yes: return .yes
+            @unknown default: return .default
+            }
+        }()
+
         self.init(
             keyboardType: kbType,
             returnKeyType: retType,
             autocapitalizationType: autoCap,
+            autocorrectionType: autoCorr,
             isSecureTextEntry: traits.isSecureTextEntry ?? false
         )
     }
@@ -176,6 +230,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
     private let composer = RomanComposer()
     private let ergonomics = InputErgonomicsController()
     private let inference: TlmInferenceActor
+    private let englishChecker = EnglishTextCheckerEngine()
     private let preferences: KeyboardPreferences
     private let haptics: KeyboardHaptics
     private var trackpadStepper = TrackpadCursorStepper(pointsPerCharacter: 10.0)
@@ -183,6 +238,8 @@ final class KeyboardExtensionViewModel: ObservableObject {
     private let loadTask: TaskBox
     private let backspaceRepeatTask = TaskBox()
     private var loadGeneration: UInt64 = 0
+    private var englishGeneration: UInt64 = 0
+    private var activeEnglishWord: String? = nil
     private var didBackspaceRepeat = false
     private var ignoreNextTextChange = false
 
@@ -394,7 +451,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         if composer.isComposing {
             commitCurrent(trailing: "")
         } else {
-            activeTask.cancel()
+            clearEnglishPredictions()
             _ = inference.beginKeystrokeGeneration()
         }
         trackpadStepper.reset()
@@ -453,6 +510,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         }
         if !isRomanizedNepali {
             refreshEnglishAutoCapShift(preserveCapsLock: true)
+            refreshEnglishPredictionsForExternalChange(contextBeforeInput: proxy.documentContextBeforeInput)
         }
     }
 
@@ -482,6 +540,8 @@ final class KeyboardExtensionViewModel: ObservableObject {
             ergonomics.resetSpaceTracking()
             if composer.isComposing {
                 commitCurrent(trailing: "")
+            } else {
+                clearEnglishPredictions()
             }
             ergonomics.toggleLanguage()
             syncFromErgonomics(preserveCapsLock: false)
@@ -503,6 +563,28 @@ final class KeyboardExtensionViewModel: ObservableObject {
 
     func selectChip(_ chip: CandidateChip) {
         guard !isSecureTextEntry else { return }
+        if !isRomanizedNepali {
+            guard ergonomics.fieldProfile.allowsEnglishPredictions else {
+                clearEnglishPredictions()
+                return
+            }
+            ergonomics.resetSpaceTracking()
+            let expectedWord = activeEnglishWord
+            clearEnglishPredictions()
+            ignoreNextTextChange = true
+            _ = EnglishWordPredictor.replaceActiveWord(
+                with: chip.text,
+                expectedWord: expectedWord,
+                appendSpace: true,
+                in: proxySink
+            )
+            if proxySink.documentContextBeforeInput != nil {
+                refreshEnglishAutoCapShift(preserveCapsLock: true)
+            } else if shift == .shifted {
+                shift = .lower
+            }
+            return
+        }
         ergonomics.resetSpaceTracking()
         activeTask.cancel()
         ignoreNextTextChange = true
@@ -519,6 +601,8 @@ final class KeyboardExtensionViewModel: ObservableObject {
         }
         if composer.isComposing {
             commitCurrent(trailing: "")
+        } else {
+            clearEnglishPredictions()
         }
         ignoreNextTextChange = true
         _ = ergonomics.handleEnglishSpace(in: proxySink)
@@ -548,11 +632,26 @@ final class KeyboardExtensionViewModel: ObservableObject {
                 if shift == .shifted { shift = .lower }
             } else {
                 refreshEnglishAutoCapShift(preserveCapsLock: true)
+                if ergonomics.fieldProfile.allowsEnglishPredictions && EnglishWordPredictor.isWordCharacter(ch) {
+                    scheduleEnglishPrediction()
+                } else {
+                    clearEnglishPredictions()
+                }
             }
         }
     }
 
     private func handleBackspace() {
+        if !isRomanizedNepali {
+            ignoreNextTextChange = true
+            proxySink.deleteBackward()
+            if ergonomics.fieldProfile.allowsEnglishPredictions {
+                scheduleEnglishPrediction()
+            } else {
+                clearEnglishPredictions()
+            }
+            return
+        }
         ignoreNextTextChange = true
         let needsRefresh = composer.handleBackspace(in: proxySink)
         chips = isSecureTextEntry ? [] : composer.chips
@@ -566,6 +665,8 @@ final class KeyboardExtensionViewModel: ObservableObject {
 
     private func performBackspaceRepeatTick() {
         activeTask.cancel()
+        englishGeneration &+= 1
+        activeEnglishWord = nil
         _ = inference.beginKeystrokeGeneration()
         ignoreNextTextChange = true
         _ = composer.handleBackspace(in: proxySink)
@@ -574,8 +675,12 @@ final class KeyboardExtensionViewModel: ObservableObject {
 
     private func stopBackspaceRepeat(refreshSuggestion: Bool) {
         backspaceRepeatTask.cancel()
-        if refreshSuggestion && composer.isComposing && !isSecureTextEntry {
-            scheduleSuggestion()
+        if refreshSuggestion {
+            if isRomanizedNepali && composer.isComposing && !isSecureTextEntry {
+                scheduleSuggestion()
+            } else if !isRomanizedNepali && ergonomics.fieldProfile.allowsEnglishPredictions {
+                scheduleEnglishPrediction()
+            }
         }
         if !isRomanizedNepali {
             refreshEnglishAutoCapShift(preserveCapsLock: true)
@@ -584,6 +689,8 @@ final class KeyboardExtensionViewModel: ObservableObject {
 
     private func commitCurrent(trailing: String) {
         activeTask.cancel()
+        englishGeneration &+= 1
+        activeEnglishWord = nil
         ignoreNextTextChange = true
         composer.commitPrimary(trailing: trailing, in: proxySink)
         chips = []
@@ -591,6 +698,8 @@ final class KeyboardExtensionViewModel: ObservableObject {
 
     private func cancelAndResetComposition() {
         activeTask.cancel()
+        englishGeneration &+= 1
+        activeEnglishWord = nil
         composer.resetState()
         chips = []
     }
@@ -601,7 +710,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         isSecureTextEntry = ergonomics.fieldProfile.isSecureTextEntry
         returnKeyDescriptor = ergonomics.returnKeyDescriptor
         composer.isRomanizedNepali = isRomanizedNepali
-        if isSecureTextEntry {
+        if isSecureTextEntry || (!isRomanizedNepali && !ergonomics.fieldProfile.allowsEnglishPredictions) {
             cancelAndResetComposition()
         }
         if isRomanizedNepali {
@@ -621,6 +730,68 @@ final class KeyboardExtensionViewModel: ObservableObject {
             preserveCapsLock: preserveCapsLock
         )
         shift = ShiftState(recommended)
+    }
+
+    private func clearEnglishPredictions() {
+        activeTask.cancel()
+        englishGeneration &+= 1
+        activeEnglishWord = nil
+        if !isRomanizedNepali {
+            chips = []
+        }
+    }
+
+    private func refreshEnglishPredictionsForExternalChange(contextBeforeInput context: String?) {
+        guard ergonomics.fieldProfile.allowsEnglishPredictions else {
+            clearEnglishPredictions()
+            return
+        }
+        let word = EnglishWordPredictor.activeWord(beforeInput: context)
+        if word != activeEnglishWord {
+            clearEnglishPredictions()
+        }
+        if word != nil {
+            scheduleEnglishPrediction()
+        }
+    }
+
+    private func scheduleEnglishPrediction() {
+        guard controller != nil else { return }
+        guard !isRomanizedNepali, ergonomics.fieldProfile.allowsEnglishPredictions else {
+            clearEnglishPredictions()
+            return
+        }
+        guard let word = EnglishWordPredictor.activeWord(beforeInput: proxySink.documentContextBeforeInput) else {
+            clearEnglishPredictions()
+            return
+        }
+        activeEnglishWord = word
+        englishGeneration &+= 1
+        let generation = englishGeneration
+        let task = Task(priority: .userInitiated) { [weak self, englishChecker] in
+            let result = await englishChecker.predict(for: word)
+            guard !Task.isCancelled else { return }
+            let newChips = EnglishWordPredictor.buildChips(
+                for: word,
+                completions: result.completions,
+                guesses: result.guesses,
+                maxChips: EnglishWordPredictor.defaultMaxChips
+            )
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self = self,
+                      self.controller != nil,
+                      !self.isRomanizedNepali,
+                      self.ergonomics.fieldProfile.allowsEnglishPredictions,
+                      self.englishGeneration == generation,
+                      !Task.isCancelled else { return }
+                let currentWord = EnglishWordPredictor.activeWord(beforeInput: self.proxySink.documentContextBeforeInput)
+                guard currentWord == word else { return }
+                self.activeEnglishWord = word
+                self.chips = newChips
+            }
+        }
+        activeTask.replace(with: task)
     }
 
     private func scheduleSuggestion() {
