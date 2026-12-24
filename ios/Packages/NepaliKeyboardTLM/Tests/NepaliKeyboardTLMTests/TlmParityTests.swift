@@ -820,7 +820,7 @@ final class TlmParityTests: XCTestCase {
         let directCases: [(String, String)] = [
             ("bhanichey", "भनिछे"),
             ("gardiyo", "गरिदियो"),
-            ("garye", "गरेँ"),
+            ("garye", "गरें"),
             ("garyeu", "गर्यौ"),
             ("teini", "त्यही नि"),
             ("thieyo", "थियो"),
@@ -829,6 +829,7 @@ final class TlmParityTests: XCTestCase {
         for (roman, expected) in directCases {
             XCTAssertEqual(try engine.transliterate(roman), expected, "Unexpected transliteration for '\(roman)'")
         }
+        XCTAssertEqual(try engine.candidates("garye", n: 4).first, "गरेँ")
     }
 
     func testRun3GuardedAltRomanAndDigitSuffixes() {

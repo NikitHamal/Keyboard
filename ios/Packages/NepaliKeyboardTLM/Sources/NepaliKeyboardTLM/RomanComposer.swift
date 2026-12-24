@@ -139,10 +139,10 @@ public final class RomanComposer {
             return false
         }
         romanBuffer.removeLast()
+        currentSuggestion = TlmSuggestion(words: [], joins: [])
+        keepsLatinCurrent = false
         if romanBuffer.isEmpty {
             replaceDisplayed(with: "", in: proxy)
-            currentSuggestion = TlmSuggestion(words: [], joins: [])
-            keepsLatinCurrent = false
             return false
         }
         // Temporarily show the shortened Roman buffer until the updated suggestion arrives.
