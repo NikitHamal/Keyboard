@@ -97,6 +97,7 @@
     <string name="clipboard_remove_item">हटाउनुहोस्</string>
     <string name="clipboard_pin_item">पिन गर्नुहोस्</string>
     <string name="clipboard_header">क्लिपबोर्ड इतिहास</string>
+    <string name="clipboard_paste_chip_desc">%1$s टाँस्नुहोस्</string>
 
     <string name="emoji_search_hint">इमोजी खोज्नुहोस्</string>
     <string name="emoji_empty">खोजीसँग मिल्ने इमोजी भेटिएन।</string>

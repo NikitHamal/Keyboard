@@ -356,10 +356,11 @@ private fun TopBar(
 ) {
     val tokens = LocalKeyboardTokens.current
     val hasUndo = state.undo != null && !state.isSecure
+    val hasRecentClipboard = state.recentClipboardChip != null && !state.isSecure
     val hasSuggestions = (state.suggestionsVisible || state.panel == ImePanel.HANDWRITING) &&
         (state.candidates.isNotEmpty() || state.romanBuffer.isNotEmpty())
-    val showStrip = hasSuggestions || hasUndo || state.isSecure
-    var expanded by remember(state.panel, state.undo) { mutableStateOf(false) }
+    val showStrip = hasSuggestions || hasUndo || hasRecentClipboard || state.isSecure
+    var expanded by remember(state.panel, state.undo, state.recentClipboardChip) { mutableStateOf(false) }
     val toolsShown = state.toolbarVisible && (expanded || !showStrip)
     val oneHandedActive = state.oneHanded != OneHandedSide.OFF &&
         (state.panel == ImePanel.NONE || (state.panel == ImePanel.EMOJI && state.emojiSearchActive))

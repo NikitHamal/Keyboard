@@ -254,6 +254,7 @@ data class ImeUiState(
 
     val clipboardEntries: List<ClipboardEntry> = emptyList(),
     val clipboardEnabled: Boolean = true,
+    val recentClipboardChip: ClipboardEntry? = null,
     val emojiRecents: List<String> = emptyList(),
     val emojiQuery: String = "",
     val emojiSearchActive: Boolean = false,

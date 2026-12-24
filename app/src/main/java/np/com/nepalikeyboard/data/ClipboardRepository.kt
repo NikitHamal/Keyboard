@@ -68,6 +68,7 @@ class ClipboardRepository(
     private val flushRequests = Channel<Unit>(Channel.CONFLATED)
     private var observing = false
     private var lastCaptured: String? = null
+    private var lastCapturedTimestamp: Long = 0L
 
     init {
         scope.launch { restore() }
@@ -112,14 +113,22 @@ class ClipboardRepository(
 
     private fun onPrimaryClipChanged() {
         val manager = clipboardManager ?: return
-        val text = try {
+        val captured = try {
             if (isSensitiveDescription(manager.primaryClipDescription)) return
             val clip: ClipData? = manager.primaryClip
             if (clip == null || clip.itemCount == 0 || isSensitiveDescription(clip.description)) {
                 null
             } else {
                 val item = clip.getItemAt(0)
-                item.coerceToText(context)?.toString()
+                val text = item.coerceToText(context)?.toString()
+                if (text != null) {
+                    val timestampMillis = resolveClipTimestampMillis(
+                        clipTimestamp = clip.description.timestamp,
+                    )
+                    text to timestampMillis
+                } else {
+                    null
+                }
             }
         } catch (_: SecurityException) {
             // Android 10+ restricts clipboard reads to focused apps. The IME
@@ -127,10 +136,13 @@ class ClipboardRepository(
             null
         } ?: return
 
-        val trimmed = text.trim()
-        if (trimmed.isEmpty() || trimmed == lastCaptured) return
+        val trimmed = captured.first.trim()
+        val timestampMillis = captured.second
+        if (trimmed.isEmpty()) return
+        if (trimmed == lastCaptured && timestampMillis == lastCapturedTimestamp) return
         lastCaptured = trimmed
-        capture(trimmed, System.currentTimeMillis())
+        lastCapturedTimestamp = timestampMillis
+        capture(trimmed, timestampMillis)
     }
 
     // -----------------------------------------------------------------------
@@ -165,6 +177,7 @@ class ClipboardRepository(
     fun clearAll() {
         _entries.value = emptyList()
         lastCaptured = null
+        lastCapturedTimestamp = 0L
         requestFlush()
     }
 
@@ -231,6 +244,11 @@ class ClipboardRepository(
             val extras = description?.extras ?: return false
             return extras.getBoolean(sensitiveExtraKey(), false)
         }
+
+        internal fun resolveClipTimestampMillis(
+            clipTimestamp: Long,
+            fallbackNowMillis: Long = System.currentTimeMillis(),
+        ): Long = if (clipTimestamp > 0L) clipTimestamp else fallbackNowMillis
 
         @Volatile
         private var instance: ClipboardRepository? = null
