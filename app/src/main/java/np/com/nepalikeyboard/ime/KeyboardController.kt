@@ -151,14 +151,9 @@ internal class KeyboardController(
     )
 
     private var handwriting = HandwritingState()
-    private var handwritingDownloadProgress = np.com.nepalikeyboard.asr.ModelDownloadProgress(
-        totalBytes = np.com.nepalikeyboard.handwriting.HandwritingModelStore.MODEL_SIZE_BYTES,
-    )
-    private var handwritingDownloadObserverJob: Job? = null
     private val handwritingManager = np.com.nepalikeyboard.handwriting.HandwritingManager(
         scope = scope,
-        isModelReady = { runtime.isHandwritingModelReady() },
-        loadOnnxRecognizer = { runtime.getOrLoadHandwritingRecognizer() },
+        recognizerProvider = { runtime.getOrLoadHandwritingRecognizer() },
         onStateChanged = { next ->
             handwriting = next
             publish()
@@ -414,8 +409,6 @@ internal class KeyboardController(
     fun onDestroy() {
         cancelPendingSpace()
         voiceManager.destroy()
-        handwritingDownloadObserverJob?.cancel()
-        handwritingDownloadObserverJob = null
         deactivateHandwritingAndRelease()
         inputViewVisible = false
         clipboardObserving = false
@@ -1458,13 +1451,7 @@ internal class KeyboardController(
             panel = ImePanel.HANDWRITING
             emojiSearchActive = false
             clearWrite()
-            ensureHandwritingDownloadObserver()
-            handwritingManager.activate(
-                downloadActive = handwritingDownloadProgress.isActive,
-                downloadProgress = handwritingDownloadProgress.fraction,
-                downloadedMb = handwritingDownloadProgress.downloadedMb,
-                totalMb = handwritingDownloadProgress.totalMb,
-            )
+            handwritingManager.activate()
             publish()
             return
         }
@@ -2131,63 +2118,8 @@ internal class KeyboardController(
     }
 
     // -----------------------------------------------------------------------
-    // Handwriting pad (on-demand offline Devanagari ink recognition)
+    // Handwriting pad (instant offline Devanagari ink recognition)
     // -----------------------------------------------------------------------
-
-    private fun ensureHandwritingDownloadObserver() {
-        if (handwritingDownloadObserverJob != null) return
-        handwritingDownloadObserverJob = scope.launch {
-            runtime.observeHandwritingDownload().collect { progress ->
-                applyHandwritingDownloadProgress(progress)
-            }
-        }
-    }
-
-    private fun applyHandwritingDownloadProgress(progress: np.com.nepalikeyboard.asr.ModelDownloadProgress) {
-        val previous = handwritingDownloadProgress
-        handwritingDownloadProgress = progress
-        if (panel != ImePanel.HANDWRITING) return
-        when (progress.phase) {
-            np.com.nepalikeyboard.asr.ModelDownloadPhase.ENQUEUED,
-            np.com.nepalikeyboard.asr.ModelDownloadPhase.RUNNING,
-            -> {
-                handwritingManager.showDownloading(
-                    progress = progress.fraction,
-                    downloadedMb = progress.downloadedMb,
-                    totalMb = progress.totalMb,
-                )
-            }
-
-            np.com.nepalikeyboard.asr.ModelDownloadPhase.SUCCEEDED -> {
-                if (handwriting.status == HandwritingStatus.DOWNLOADING_MODEL ||
-                    handwriting.status == HandwritingStatus.MODEL_NOT_DOWNLOADED
-                ) {
-                    handwritingManager.loadOnnxModel()
-                }
-            }
-
-            np.com.nepalikeyboard.asr.ModelDownloadPhase.FAILED -> {
-                if (previous.isActive || handwriting.status == HandwritingStatus.DOWNLOADING_MODEL) {
-                    handwritingManager.showError(HandwritingErrorCode.DOWNLOAD_NETWORK_ERROR)
-                }
-            }
-
-            np.com.nepalikeyboard.asr.ModelDownloadPhase.CANCELLED,
-            np.com.nepalikeyboard.asr.ModelDownloadPhase.IDLE,
-            -> {
-                if (handwriting.status == HandwritingStatus.DOWNLOADING_MODEL) {
-                    if (runtime.isHandwritingModelReady()) {
-                        handwritingManager.loadOnnxModel()
-                    } else {
-                        handwritingManager.showModelNotDownloaded(
-                            downloadedMb = progress.downloadedMb,
-                            totalMb = progress.totalMb,
-                        )
-                    }
-                }
-            }
-        }
-    }
 
     private fun applyHandwritingCandidates(recognized: List<String>) {
         if (panel != ImePanel.HANDWRITING || host.editorDescriptor.sensitive) return
@@ -2249,44 +2181,6 @@ internal class KeyboardController(
     override fun onHandwritingBackspaceRequested() {
         if (panel != ImePanel.HANDWRITING) return
         handleBackspace()
-    }
-
-    override fun onHandwritingDownloadRequested() {
-        if (host.editorDescriptor.sensitive) return
-        ensureHandwritingDownloadObserver()
-        if (runtime.isHandwritingModelReady()) {
-            handwritingManager.loadOnnxModel()
-            return
-        }
-        panel = ImePanel.HANDWRITING
-        val initialBytes = maxOf(
-            handwritingDownloadProgress.downloadedBytes,
-            runtime.partialHandwritingDownloadBytes(),
-        )
-        val initialProgress = np.com.nepalikeyboard.asr.ModelDownloadProgress(
-            phase = np.com.nepalikeyboard.asr.ModelDownloadPhase.ENQUEUED,
-            downloadedBytes = initialBytes,
-            totalBytes = np.com.nepalikeyboard.handwriting.HandwritingModelStore.MODEL_SIZE_BYTES,
-        )
-        handwritingManager.showDownloading(
-            progress = initialProgress.fraction,
-            downloadedMb = initialProgress.downloadedMb,
-            totalMb = initialProgress.totalMb,
-        )
-        runtime.startHandwritingModelDownload(wifiOnly = snapshot.voiceDownloadWifiOnly)
-    }
-
-    override fun onHandwritingCancelDownloadRequested() {
-        if (handwriting.status == HandwritingStatus.DOWNLOADING_MODEL || handwritingDownloadProgress.isActive) {
-            runtime.cancelHandwritingModelDownload()
-        }
-        handwritingManager.showModelNotDownloaded()
-    }
-
-    override fun onHandwritingUseBasicModeRequested() {
-        if (host.editorDescriptor.sensitive) return
-        panel = ImePanel.HANDWRITING
-        handwritingManager.activateBasicMode()
     }
 
     override fun onHandwritingCloseRequested() {

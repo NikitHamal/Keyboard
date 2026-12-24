@@ -123,8 +123,7 @@ class SandboxController(
     private var handwriting = HandwritingState()
     private val handwritingManager = np.com.nepalikeyboard.handwriting.HandwritingManager(
         scope = scope,
-        isModelReady = { runtime.isHandwritingModelReady() },
-        loadOnnxRecognizer = { runtime.getOrLoadHandwritingRecognizer() },
+        recognizerProvider = { runtime.getOrLoadHandwritingRecognizer() },
         onStateChanged = { next ->
             handwriting = next
             publish()
@@ -551,7 +550,7 @@ class SandboxController(
         if (panel == ImePanel.HANDWRITING) {
             if (roman.isNotEmpty()) commitRoman(corrected = null)
             candidates = emptyList()
-            handwritingManager.activateBasicMode()
+            handwritingManager.activate()
         }
         publish()
     }
@@ -784,11 +783,6 @@ class SandboxController(
     override fun onHandwritingBackspaceRequested() {
         if (panel != ImePanel.HANDWRITING) return
         handleBackspace()
-    }
-
-    override fun onHandwritingUseBasicModeRequested() {
-        panel = ImePanel.HANDWRITING
-        handwritingManager.activateBasicMode()
     }
 
     override fun onHandwritingCloseRequested() {

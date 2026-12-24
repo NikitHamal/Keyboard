@@ -24,8 +24,8 @@ data class InkStroke(
  * Bounding-box normalizer and uniform arc-length resampler for digital ink strokes.
  *
  * Converts raw pixel strokes into a scale- and translation-invariant representation
- * suitable for both the on-demand ONNX stroke recognizer (`[1, T, 4]` float tensor of
- * `(x, y, dx, dy)` / pen-up flags) and the built-in pure-Kotlin geometric matcher.
+ * suitable for both the built-in pure-Kotlin geometric matcher and future sequence
+ * recognizers (`[1, T, 4]` float tensor of `(dx, dy, penDown, penUp)`).
  */
 object StrokeNormalizer {
 

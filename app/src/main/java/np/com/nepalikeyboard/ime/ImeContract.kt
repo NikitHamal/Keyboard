@@ -47,28 +47,21 @@ enum class ImePanel {
     /** On-device Shrota Swara Nepali voice typing panel. */
     VOICE,
 
-    /** On-demand offline Devanagari handwriting pad panel. */
+    /** Instant offline Devanagari handwriting pad panel. */
     HANDWRITING,
 }
 
 /** Lifecycle status of the Devanagari handwriting pad session. */
 enum class HandwritingStatus {
     IDLE,
-    MODEL_NOT_DOWNLOADED,
-    DOWNLOADING_MODEL,
-    LOADING_MODEL,
     READY,
     RECOGNIZING,
     ERROR,
 }
 
-/** Typed error codes for handwriting recognition and model download. */
+/** Typed error codes for handwriting recognition. */
 enum class HandwritingErrorCode {
-    MODEL_LOAD_FAILED,
     RECOGNITION_FAILED,
-    DOWNLOAD_NETWORK_ERROR,
-    DOWNLOAD_HTTP_ERROR,
-    DOWNLOAD_INTEGRITY_FAILED,
 }
 
 /** UI state rendered by the in-window HandwritingPanel. */
@@ -76,11 +69,7 @@ enum class HandwritingErrorCode {
 data class HandwritingState(
     val status: HandwritingStatus = HandwritingStatus.IDLE,
     val strokeCount: Int = 0,
-    val usingBasicMode: Boolean = false,
     val errorCode: HandwritingErrorCode? = null,
-    val downloadProgress: Float = 0f,
-    val downloadedMb: Int = 0,
-    val totalMb: Int = 4,
     /** Monotonic counter incremented when the controller requests clearing the canvas. */
     val clearToken: Int = 0,
     /** Monotonic counter incremented when the controller requests popping the last stroke. */
@@ -441,15 +430,6 @@ interface KeyboardActionSink : ImeKeySink {
 
     /** Deletes one grapheme cluster from the editor while in handwriting mode. */
     fun onHandwritingBackspaceRequested() = Unit
-
-    /** Downloads the compact Devanagari handwriting ONNX model on demand via WorkManager. */
-    fun onHandwritingDownloadRequested() = Unit
-
-    /** Cancels an active handwriting model download. */
-    fun onHandwritingCancelDownloadRequested() = Unit
-
-    /** Switches the handwriting panel to the built-in offline basic stroke matcher. */
-    fun onHandwritingUseBasicModeRequested() = Unit
 
     /** Closes the handwriting panel and returns to the key grid. */
     fun onHandwritingCloseRequested() = Unit
