@@ -166,6 +166,22 @@ internal class KeyboardController(
 
     private var undo: UndoSnapshot? = null
     private var swipeDeleteGestureActive = false
+    private val textEditing = TextEditingSession(
+        composer = composer,
+        inputConnection = { host.inputConnection },
+        isSensitive = { host.editorDescriptor.sensitive },
+        flushComposition = { flushCompositionForTextEditing() },
+        clearUndo = { clearUndo() },
+        performBackspace = { handleBackspace() },
+        onStateChanged = { publish() },
+        onEditorMutated = {
+            composingPreview = ""
+            candidates = emptyList()
+            lastCommittedWord = null
+            updateShiftAfterEdit()
+            refreshCandidates()
+        },
+    )
 
     private var learningFlushJob: Job? = null
     private var heightPersistJob: Job? = null
@@ -288,6 +304,7 @@ internal class KeyboardController(
         handwritingManager.deactivate()
         inputViewVisible = true
         panel = ImePanel.NONE
+        textEditing.resetSelectionMode()
         clearWrite()
         clearUndo()
         showingSymbols = false
@@ -336,6 +353,7 @@ internal class KeyboardController(
         inputViewVisible = false
         composer.reset(host.inputConnection)
         panel = ImePanel.NONE
+        textEditing.resetSelectionMode()
         emojiQuery = ""
         emojiSearchActive = false
         clearWrite()
@@ -366,6 +384,10 @@ internal class KeyboardController(
             deactivateHandwritingAndRelease()
             panel = ImePanel.NONE
         }
+        if (panel == ImePanel.TEXT_EDITING) {
+            panel = ImePanel.NONE
+        }
+        textEditing.resetSelectionMode()
         composer.reset(host.inputConnection)
         clearUndo()
         candidates = emptyList()
@@ -394,6 +416,10 @@ internal class KeyboardController(
             deactivateHandwritingAndRelease()
             panel = ImePanel.NONE
         }
+        if (panel == ImePanel.TEXT_EDITING) {
+            panel = ImePanel.NONE
+        }
+        textEditing.resetSelectionMode()
         emojiQuery = ""
         emojiSearchActive = false
         inputViewVisible = false
@@ -1185,6 +1211,7 @@ internal class KeyboardController(
         if (next == mode) {
             if (panel == ImePanel.HANDWRITING) deactivateHandwritingAndRelease()
             panel = ImePanel.NONE
+            textEditing.resetSelectionMode()
             emojiSearchActive = false
             clearWrite()
             publish()
@@ -1202,6 +1229,7 @@ internal class KeyboardController(
         candidates = emptyList()
         if (panel == ImePanel.HANDWRITING) deactivateHandwritingAndRelease()
         panel = ImePanel.NONE
+        textEditing.resetSelectionMode()
         emojiSearchActive = false
         clearWrite()
         publish(layout = layoutForCurrentState())
@@ -1454,6 +1482,17 @@ internal class KeyboardController(
             deactivateHandwritingAndRelease()
             candidates = emptyList()
         }
+        if (panel == ImePanel.TEXT_EDITING && next != ImePanel.TEXT_EDITING) {
+            textEditing.resetSelectionMode()
+        }
+        if (next == ImePanel.TEXT_EDITING) {
+            textEditing.onPanelOpened()
+            panel = ImePanel.TEXT_EDITING
+            emojiSearchActive = false
+            clearWrite()
+            publish()
+            return
+        }
         if (next == ImePanel.HANDWRITING) {
             host.inputConnection?.let { ic ->
                 if (composer.hasRomanInput) {
@@ -1473,6 +1512,56 @@ internal class KeyboardController(
         if (panel != ImePanel.WRITE) clearWrite()
         if (panel == ImePanel.EMOJI || next == ImePanel.NONE) emojiQuery = ""
         publish()
+    }
+
+    // -----------------------------------------------------------------------
+    // Text editing panel
+    // -----------------------------------------------------------------------
+
+    private fun flushCompositionForTextEditing() {
+        flushPendingSpace()
+        if (!composer.hasRomanInput && !composer.hasComposition) return
+        val ic = host.inputConnection
+        if (ic != null && composer.hasRomanInput) {
+            commitRoman(ic, correctedWord = null, transliterate = false)
+        } else {
+            composer.reset(ic)
+        }
+        composingPreview = ""
+        candidates = emptyList()
+        justInsertedDanda = false
+    }
+
+    override fun onTextEditToggleSelect() {
+        textEditing.toggleSelect()
+    }
+
+    override fun onTextEditMove(direction: CursorDirection) {
+        textEditing.move(direction)
+    }
+
+    override fun onTextEditLineBoundary(toStart: Boolean) {
+        textEditing.moveToLineBoundary(toStart)
+    }
+
+    override fun onTextEditSelectAll() {
+        textEditing.selectAll()
+    }
+
+    override fun onTextEditCut() {
+        textEditing.cut()
+    }
+
+    override fun onTextEditCopy() {
+        textEditing.copy()
+    }
+
+    override fun onTextEditPaste() {
+        textEditing.paste()
+    }
+
+    override fun onTextEditBackspace() {
+        textEditing.backspace()
     }
 
     // -----------------------------------------------------------------------
@@ -2412,6 +2501,7 @@ internal class KeyboardController(
             write = write,
             voice = voice,
             handwriting = handwriting,
+            textEditingSelecting = panel == ImePanel.TEXT_EDITING && textEditing.selecting,
             undo = if (host.editorDescriptor.sensitive) null else undo,
             theme = snapshot,
         )

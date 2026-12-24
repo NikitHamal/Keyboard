@@ -1,6 +1,7 @@
 package np.com.nepalikeyboard.ime
 
 import android.os.SystemClock
+import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
@@ -69,7 +70,16 @@ interface ImeHost {
 internal class CompositionController(
     private val host: ImeHost,
     private val uptimeMillis: () -> Long = SystemClock::uptimeMillis,
+    private val keyEventDispatcher: (InputConnection, KeyEventSpec) -> Boolean = ::dispatchKeyEventToConnection,
 ) {
+
+    /** Lightweight key-event payload so JVM tests can assert action, keyCode, and metaState. */
+    internal data class KeyEventSpec(
+        val action: Int,
+        val keyCode: Int,
+        val metaState: Int = 0,
+        val eventTime: Long = 0L,
+    )
 
     private val buffer = StringBuilder(INITIAL_BUFFER)
     private val previewBuilder = StringBuilder(INITIAL_BUFFER * 2)
@@ -775,6 +785,136 @@ internal class CompositionController(
     }
 
     // -----------------------------------------------------------------------
+    // Text editing panel (DPAD navigation, line jumps, context menu actions)
+    // -----------------------------------------------------------------------
+
+    /**
+     * Dispatches a directional DPAD key event (DOWN + UP) to move the caret across
+     * characters or lines. When [extendSelection] is true, [KeyEvent.META_SHIFT_ON]
+     * is attached so the editor extends the active selection.
+     */
+    fun moveCursorDirection(
+        ic: InputConnection,
+        direction: CursorDirection,
+        extendSelection: Boolean = false,
+    ): Boolean {
+        val keyCode = when (direction) {
+            CursorDirection.UP -> KeyEvent.KEYCODE_DPAD_UP
+            CursorDirection.DOWN -> KeyEvent.KEYCODE_DPAD_DOWN
+            CursorDirection.LEFT -> KeyEvent.KEYCODE_DPAD_LEFT
+            CursorDirection.RIGHT -> KeyEvent.KEYCODE_DPAD_RIGHT
+        }
+        return sendNavigationKey(ic, keyCode, extendSelection)
+    }
+
+    /**
+     * Dispatches `KEYCODE_MOVE_HOME` ([toStart] = true) or `KEYCODE_MOVE_END`
+     * ([toStart] = false), optionally with [KeyEvent.META_SHIFT_ON] when
+     * [extendSelection] is true.
+     */
+    fun moveCursorToLineBoundary(
+        ic: InputConnection,
+        toStart: Boolean,
+        extendSelection: Boolean = false,
+    ): Boolean {
+        val keyCode = if (toStart) KeyEvent.KEYCODE_MOVE_HOME else KeyEvent.KEYCODE_MOVE_END
+        return sendNavigationKey(ic, keyCode, extendSelection)
+    }
+
+    private fun sendNavigationKey(
+        ic: InputConnection,
+        keyCode: Int,
+        extendSelection: Boolean,
+    ): Boolean {
+        invalidateMirror()
+        val metaState = if (extendSelection) KeyEvent.META_SHIFT_ON else 0
+        val now = uptimeMillis()
+        val down = sendKeySpec(
+            ic,
+            KeyEventSpec(
+                action = KeyEvent.ACTION_DOWN,
+                keyCode = keyCode,
+                metaState = metaState,
+                eventTime = now,
+            ),
+        )
+        val up = sendKeySpec(
+            ic,
+            KeyEventSpec(
+                action = KeyEvent.ACTION_UP,
+                keyCode = keyCode,
+                metaState = metaState,
+                eventTime = now,
+            ),
+        )
+        if (down || up) {
+            touched()
+            return true
+        }
+        return false
+    }
+
+    private fun sendKeySpec(ic: InputConnection, spec: KeyEventSpec): Boolean = try {
+        keyEventDispatcher(ic, spec)
+    } catch (_: RuntimeException) {
+        false
+    }
+
+    /** Selects all text via `performContextMenuAction(android.R.id.selectAll)`, falling back to [selectAll]. */
+    fun performSelectAll(ic: InputConnection): Boolean {
+        invalidateMirror()
+        val handled = try {
+            ic.performContextMenuAction(android.R.id.selectAll)
+        } catch (_: RuntimeException) {
+            false
+        }
+        if (handled) {
+            touched()
+            return true
+        }
+        val fallback = selectAll(ic)
+        if (fallback) touched()
+        return fallback
+    }
+
+    /** Cuts the current selection via `performContextMenuAction(android.R.id.cut)`. */
+    fun performCut(ic: InputConnection): Boolean {
+        invalidateMirror()
+        val handled = try {
+            ic.performContextMenuAction(android.R.id.cut)
+        } catch (_: RuntimeException) {
+            false
+        }
+        if (handled) {
+            hasActiveSelection = false
+            touched()
+        }
+        return handled
+    }
+
+    /** Copies the current selection via `performContextMenuAction(android.R.id.copy)`. */
+    fun performCopy(ic: InputConnection): Boolean = try {
+        ic.performContextMenuAction(android.R.id.copy)
+    } catch (_: RuntimeException) {
+        false
+    }
+
+    /** Pastes from the system clipboard via `performContextMenuAction(android.R.id.paste)`. */
+    fun performPaste(ic: InputConnection): Boolean {
+        invalidateMirror()
+        val handled = try {
+            ic.performContextMenuAction(android.R.id.paste)
+        } catch (_: RuntimeException) {
+            false
+        }
+        if (handled) {
+            hasActiveSelection = false
+            touched()
+        }
+        return handled
+    }
+
+    // -----------------------------------------------------------------------
     // Writing tools
     // -----------------------------------------------------------------------
 
@@ -1022,7 +1162,22 @@ internal class CompositionController(
     }
 
     internal companion object {
-        const val MIRROR_MAX = 320
+        private fun dispatchKeyEventToConnection(ic: InputConnection, spec: KeyEventSpec): Boolean {
+            val event = KeyEvent(
+                spec.eventTime,
+                spec.eventTime,
+                spec.action,
+                spec.keyCode,
+                0,
+                spec.metaState,
+                KeyCharacterMap.VIRTUAL_KEYBOARD,
+                0,
+                KeyEvent.FLAG_SOFT_KEYBOARD or KeyEvent.FLAG_KEEP_TOUCH_MODE,
+            )
+            return ic.sendKeyEvent(event)
+        }
+
+        internal const val MIRROR_MAX = 320
         const val SELF_EDIT_WINDOW_MS = 400L
         const val REOPEN_GRACE_MS = 250L
         const val INITIAL_BUFFER = 64
