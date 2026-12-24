@@ -140,7 +140,6 @@ data class VoiceTypingState(
     val totalMb: Int = 30,
     val waitingForWifi: Boolean = false,
     val aedRescorerReady: Boolean = false,
-    val aedDownloading: Boolean = false,
     val keepEnglishEnabled: Boolean = true,
     val lastEnglishRevert: VoiceEnglishRevert? = null,
 )
@@ -408,9 +407,6 @@ interface KeyboardActionSink : ImeKeySink {
 
     /** Downloads the Shrota Swara Nepali voice model (~30 MB) on demand. */
     fun onVoiceDownloadRequested() = Unit
-
-    /** Downloads the optional Shrota Swara AED rescorer (~5.49 MB) on demand. */
-    fun onVoiceAedDownloadRequested() = Unit
 
     /** Toggles post-ASR English-keep restoration on/off from inside the voice panel. */
     fun onVoiceKeepEnglishToggled() = Unit
