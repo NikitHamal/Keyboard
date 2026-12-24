@@ -247,6 +247,8 @@ final class KeyboardExtensionViewModel: ObservableObject {
     @Published var isSettingsOpen: Bool = false
     @Published var isTrackpadMode: Bool = false
     @Published var transientCancelToken: UInt64 = 0
+    @Published var recentEmojis: [String] = []
+    @Published var selectedEmojiCategory: EmojiCategory = .smileys
 
     private let composer = RomanComposer()
     private let ergonomics = InputErgonomicsController()
@@ -287,6 +289,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         self.chatKeepEnabled = resolvedPreferences.chatKeepEnabled
         self.hapticsEnabled = resolvedPreferences.hapticsEnabled
         self.devanagariNumerals = resolvedPreferences.devanagariNumerals
+        self.recentEmojis = resolvedPreferences.recentEmojis
         self.composer.joinPadayog = resolvedPreferences.joinPadayog
         self.composer.isRomanizedNepali = true
         loadEngineInBackground()
@@ -372,6 +375,9 @@ final class KeyboardExtensionViewModel: ObservableObject {
         }
         if devanagariNumerals != preferences.devanagariNumerals {
             devanagariNumerals = preferences.devanagariNumerals
+        }
+        if recentEmojis != preferences.recentEmojis {
+            recentEmojis = preferences.recentEmojis
         }
     }
 
@@ -523,6 +529,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
 
     func handleViewWillAppear(profile: InputFieldProfile) {
         cancelAndResetComposition()
+        page = .qwerty
         ergonomics.applyProfile(profile, isFocusTransition: true)
         syncFromErgonomics(preserveCapsLock: false)
     }
@@ -532,6 +539,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         if profileChanged {
             ignoreNextTextChange = false
             cancelAndResetComposition()
+            page = .qwerty
             syncFromErgonomics(preserveCapsLock: false)
             return
         }
@@ -576,6 +584,10 @@ final class KeyboardExtensionViewModel: ObservableObject {
             }
             ergonomics.switchPage(target)
             page = ergonomics.activePage
+        case .toggleEmoji:
+            toggleEmojiPage()
+        case .insertEmoji(let emoji):
+            insertEmoji(emoji)
         case .toggleLanguage:
             ergonomics.resetSpaceTracking()
             if composer.isComposing {
@@ -630,6 +642,46 @@ final class KeyboardExtensionViewModel: ObservableObject {
         composer.commitChip(chip, appendSpace: true, in: proxySink)
         chips = []
         if shift == .shifted { shift = .lower }
+    }
+
+    func selectEmojiCategory(_ category: EmojiCategory) {
+        guard selectedEmojiCategory != category else { return }
+        selectedEmojiCategory = category
+        haptics.keyPressed()
+    }
+
+    private func toggleEmojiPage() {
+        ergonomics.resetSpaceTracking()
+        if composer.isComposing {
+            commitCurrent(trailing: "")
+        }
+        isSettingsOpen = false
+        haptics.keyPressed()
+        if page == .emoji {
+            ergonomics.switchPage(.qwerty)
+            page = ergonomics.activePage
+        } else {
+            if selectedEmojiCategory == .recent && recentEmojis.isEmpty {
+                selectedEmojiCategory = .smileys
+            }
+            ergonomics.switchPage(.emoji)
+            page = ergonomics.activePage
+        }
+    }
+
+    private func insertEmoji(_ emoji: String) {
+        guard !emoji.isEmpty else { return }
+        ergonomics.resetSpaceTracking()
+        if composer.isComposing {
+            commitCurrent(trailing: "")
+        }
+        ignoreNextTextChange = true
+        proxySink.insertText(emoji)
+        haptics.keyPressed()
+        if !isSecureTextEntry {
+            preferences.recordRecentEmoji(emoji)
+            recentEmojis = preferences.recentEmojis
+        }
     }
 
     private func handleSpace() {

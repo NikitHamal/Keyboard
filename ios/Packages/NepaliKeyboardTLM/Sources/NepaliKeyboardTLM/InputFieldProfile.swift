@@ -5,6 +5,7 @@ public enum KeyboardPage: String, Equatable, Hashable, Sendable, CaseIterable {
     case qwerty
     case numbers
     case symbols
+    case emoji
 }
 
 /// Pure-Swift mirror of `UIKeyboardType` so field-trait logic stays unit-testable off-device without UIKit.
