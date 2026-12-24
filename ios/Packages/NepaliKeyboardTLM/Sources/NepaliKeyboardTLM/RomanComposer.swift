@@ -25,6 +25,10 @@ public protocol TextDocumentSink: AnyObject {
     func adjustTextPosition(byCharacterOffset offset: Int)
 }
 
+public extension TextDocumentSink {
+    func adjustTextPosition(byCharacterOffset offset: Int) {}
+}
+
 /// Pure-Swift horizontal drag quantizer for spacebar trackpad cursor movement.
 /// Accumulates fractional drag points so slow and fast drags move the cursor smoothly without drift.
 public struct TrackpadCursorStepper: Equatable, Sendable {
