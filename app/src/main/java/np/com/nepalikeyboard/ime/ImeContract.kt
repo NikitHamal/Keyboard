@@ -49,6 +49,17 @@ enum class ImePanel {
 
     /** On-demand offline Devanagari handwriting pad panel. */
     HANDWRITING,
+
+    /** Four-way cursor pad, selection toggle, line jumps, and clipboard actions. */
+    TEXT_EDITING,
+}
+
+/** Four-way caret navigation directions used by the text editing panel. */
+enum class CursorDirection {
+    UP,
+    DOWN,
+    LEFT,
+    RIGHT,
 }
 
 /** Lifecycle status of the Devanagari handwriting pad session. */
@@ -273,6 +284,7 @@ data class ImeUiState(
     val write: WriteToolsState = WriteToolsState(),
     val voice: VoiceTypingState = VoiceTypingState(),
     val handwriting: HandwritingState = HandwritingState(),
+    val textEditingSelecting: Boolean = false,
     val undo: UndoSnapshot? = null,
 
     /** Full settings snapshot, forwarded so the keyboard window can theme itself. */
@@ -453,4 +465,28 @@ interface KeyboardActionSink : ImeKeySink {
 
     /** Closes the handwriting panel and returns to the key grid. */
     fun onHandwritingCloseRequested() = Unit
+
+    /** Toggles sticky selection mode inside the text editing panel. */
+    fun onTextEditToggleSelect() = Unit
+
+    /** Moves the caret (or extends selection when Select is active) in [direction]. */
+    fun onTextEditMove(direction: CursorDirection) = Unit
+
+    /** Moves the caret (or extends selection) to the start or end of the current line. */
+    fun onTextEditLineBoundary(toStart: Boolean) = Unit
+
+    /** Selects all text in the active editor. */
+    fun onTextEditSelectAll() = Unit
+
+    /** Cuts the active selection in non-sensitive fields. */
+    fun onTextEditCut() = Unit
+
+    /** Copies the active selection in non-sensitive fields. */
+    fun onTextEditCopy() = Unit
+
+    /** Pastes from the system clipboard in non-sensitive fields. */
+    fun onTextEditPaste() = Unit
+
+    /** Deletes the active selection or one grapheme cluster before the caret. */
+    fun onTextEditBackspace() = Unit
 }
