@@ -98,7 +98,8 @@ data class EditorDescriptor(
                     sensitive = sensitive,
                     noPersonalizedLearning = personalizedLearningBlocked,
                     autoCorrectAllowed = !sensitive && !personalizedLearningBlocked &&
-                        (clazz == InputType.TYPE_CLASS_TEXT),
+                        (clazz == InputType.TYPE_CLASS_TEXT) &&
+                        kind != EditorKind.EMAIL && kind != EditorKind.URI,
                     sentenceCapitalization =
                         (inputType and InputType.TYPE_TEXT_FLAG_CAP_SENTENCES) != 0,
                     multiline = multiline,
