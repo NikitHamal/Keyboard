@@ -232,9 +232,7 @@ class ImeRuntime private constructor(
         }
     }
 
-    @Volatile
-    private var asrEngine: np.com.nepalikeyboard.asr.ShrotaAsrEngine? = null
-    private val asrLock = Any()
+    private val asrHolder = np.com.nepalikeyboard.asr.AsrEngineHolder<np.com.nepalikeyboard.asr.ShrotaAsrEngine>()
 
     /** True when the Shrota Swara metadata assets are packaged in the APK (model weights download on demand). */
     val hasAsrSupport: Boolean by lazy {
@@ -271,16 +269,49 @@ class ImeRuntime private constructor(
         np.com.nepalikeyboard.asr.AsrModelDownloadWorker.cancel(context)
     }
 
-    /** Cancels any active download, releases the native GGUF engine, and deletes model files on disk. */
+    /** Cancels any active downloads, releases the native GGUF engine (deferred if active), and deletes model files on disk. */
     fun deleteVoiceModel() {
         cancelVoiceModelDownload()
+        cancelAedModelDownload()
         releaseAsr()
         np.com.nepalikeyboard.asr.AsrModelStore.deleteDownloadedModel(context)
     }
 
-    /** True when the optional Shrota Swara AED rescorer (`aed.q8_0.gguf`) is cached on disk. */
+    /** True when the optional accuracy boost pack (`aed.q8_0.gguf`) is cached on disk. */
     fun isAedRescorerReady(): Boolean =
         np.com.nepalikeyboard.asr.AsrModelStore.isAedReady(context)
+
+    /** Size in bytes of the downloaded accuracy boost pack on disk (0 if not downloaded). */
+    fun downloadedAedModelSizeBytes(): Long =
+        np.com.nepalikeyboard.asr.AsrModelStore.downloadedAedSizeBytes(context)
+
+    /** Size in bytes of any paused/partial `.tmp` accuracy boost download on disk. */
+    fun partialAedDownloadBytes(): Long =
+        np.com.nepalikeyboard.asr.AsrModelStore.partialAedDownloadBytes(context)
+
+    /** Observes the persistent WorkManager download progress for the accuracy boost pack. */
+    fun observeAedDownload(): kotlinx.coroutines.flow.Flow<np.com.nepalikeyboard.asr.ModelDownloadProgress> =
+        np.com.nepalikeyboard.asr.AedModelDownloadWorker.observeProgress(context)
+
+    /** Enqueues (or keeps) the unique WorkManager job to download the accuracy boost pack. */
+    fun startAedModelDownload(wifiOnly: Boolean = settings.current.voiceDownloadWifiOnly) {
+        np.com.nepalikeyboard.asr.AedModelDownloadWorker.enqueue(context, wifiOnly = wifiOnly)
+    }
+
+    /** Explicitly cancels the unique WorkManager accuracy boost download job. */
+    fun cancelAedModelDownload() {
+        np.com.nepalikeyboard.asr.AedModelDownloadWorker.cancel(context)
+    }
+
+    /**
+     * Cancels any active accuracy boost download, removes only the accuracy boost pack files
+     * (leaving the primary voice model intact), and defers ASR engine reload until idle.
+     */
+    fun deleteAedModel() {
+        cancelAedModelDownload()
+        np.com.nepalikeyboard.asr.AsrModelStore.deleteDownloadedAed(context)
+        markAsrReloadPending()
+    }
 
     /** Downloads and verifies the Shrota Swara GGUF weights (~30.6 MB) into app internal storage. */
     fun downloadAsrModel(
@@ -292,7 +323,7 @@ class ImeRuntime private constructor(
         isCancelled = isCancelled,
     )
 
-    /** Downloads and verifies the optional Shrota Swara AED rescorer (~4.8 MB) into app internal storage. */
+    /** Downloads and verifies the optional accuracy boost pack (~4.8 MB) into app internal storage. */
     fun downloadAedRescorer(
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
         isCancelled: () -> Boolean = { false },
@@ -302,45 +333,66 @@ class ImeRuntime private constructor(
         isCancelled = isCancelled,
     )
 
-    /**
-     * Loads the on-device Shrota Swara GGUF streaming engine once, off the main thread.
-     * Safe to call concurrently; returns null if weights are not downloaded yet or initialization fails.
-     */
-    fun getOrLoadAsr(): np.com.nepalikeyboard.asr.ShrotaAsrEngine? {
-        asrEngine?.let { return it }
-        if (!hasAsrSupport || !isAsrModelReady()) return null
-        return synchronized(asrLock) {
-            asrEngine ?: try {
-                val started = android.os.SystemClock.elapsedRealtime()
-                val vocabBooster = np.com.nepalikeyboard.asr.LocalVocabularyBooster(
-                    isPersonalWord = { word -> learning.isPersonal(word) },
-                    isKeptLatinWord = { word -> learning.keepsLatin(word) },
-                    learnedHitCount = { word -> learning.hitCount(word) },
-                )
-                np.com.nepalikeyboard.asr.ShrotaAsrEngine.loadFromAssets(
-                    context = context,
-                    userVocabularyBoost = vocabBooster::score,
-                ).also { loaded ->
-                    asrEngine = loaded
-                    KeyboardLog.d(
-                        "Shrota Swara (${loaded.meta.version}, aed=${loaded.hasAedRescorer}) ready in " +
-                            "${android.os.SystemClock.elapsedRealtime() - started} ms",
-                    )
-                }
-            } catch (error: Throwable) {
-                KeyboardLog.e("Shrota Swara load failed", error)
-                np.com.nepalikeyboard.util.CrashLog.note(context, "Shrota Swara load failed", error)
-                null
-            }
-        }
+    /** Marks a streaming ASR session as active so the engine is never closed mid-dictation. */
+    fun onAsrSessionStarted() {
+        asrHolder.onSessionStarted()
     }
 
-    /** Releases both the streaming ONNX ASR session and the AED rescorer session to reclaim native memory. */
+    /** Marks a streaming ASR session as finished and releases any stale engine waiting for reload. */
+    fun onAsrSessionEnded() {
+        asrHolder.onSessionEnded()
+    }
+
+    /**
+     * Marks the cached ASR engine stale so the next session reloads with updated model files.
+     * Closes the engine immediately if idle, or defers until active dictation finishes.
+     */
+    fun markAsrReloadPending() {
+        asrHolder.markReloadPending()
+    }
+
+    /**
+     * Loads the on-device Shrota Swara GGUF streaming engine once, off the main thread.
+     * If the cached engine is stale (e.g. accuracy boost was downloaded or deleted) and no
+     * session is active, safely reloads it. Returns null if weights are not downloaded yet
+     * or initialization fails.
+     */
+    fun getOrLoadAsr(): np.com.nepalikeyboard.asr.ShrotaAsrEngine? {
+        if (!hasAsrSupport || !isAsrModelReady()) return null
+        return asrHolder.getOrLoad(
+            isStale = { loaded -> loaded.hasAedRescorer != isAedRescorerReady() },
+            loader = {
+                try {
+                    val started = android.os.SystemClock.elapsedRealtime()
+                    val vocabBooster = np.com.nepalikeyboard.asr.LocalVocabularyBooster(
+                        isPersonalWord = { word -> learning.isPersonal(word) },
+                        isKeptLatinWord = { word -> learning.keepsLatin(word) },
+                        learnedHitCount = { word -> learning.hitCount(word) },
+                    )
+                    np.com.nepalikeyboard.asr.ShrotaAsrEngine.loadFromAssets(
+                        context = context,
+                        userVocabularyBoost = vocabBooster::score,
+                    ).also { loaded ->
+                        KeyboardLog.d(
+                            "Shrota Swara (${loaded.meta.version}, aed=${loaded.hasAedRescorer}) ready in " +
+                                "${android.os.SystemClock.elapsedRealtime() - started} ms",
+                        )
+                    }
+                } catch (error: Throwable) {
+                    KeyboardLog.e("Shrota Swara load failed", error)
+                    np.com.nepalikeyboard.util.CrashLog.note(context, "Shrota Swara load failed", error)
+                    null
+                }
+            },
+        )
+    }
+
+    /**
+     * Releases the streaming ASR engine and accuracy rescorer to reclaim native memory
+     * if idle, or defers release until any active streaming session finishes.
+     */
     fun releaseAsr() {
-        synchronized(asrLock) {
-            asrEngine?.close()
-            asrEngine = null
-        }
+        asrHolder.release()
     }
 
     /** Deletes any legacy downloaded handwriting model files left on disk from earlier versions. */

@@ -132,7 +132,6 @@ internal class KeyboardController(
     private var voiceDownloadProgress = np.com.nepalikeyboard.asr.ModelDownloadProgress()
     private var pendingVoiceAfterPermissionUntilMs: Long = 0L
     private var voicePermissionPermanentlyDenied: Boolean = false
-    private var aedDownloadJob: Job? = null
     private val voiceManager = np.com.nepalikeyboard.asr.VoiceTypingManager(
         scope = scope,
         loadEngine = { runtime.getOrLoadAsr() },
@@ -152,6 +151,8 @@ internal class KeyboardController(
                 englishKeepCount = englishKeepCount,
             )
         },
+        onSessionStarted = { runtime.onAsrSessionStarted() },
+        onSessionEnded = { runtime.onAsrSessionEnded() },
     )
 
     private var handwriting = HandwritingState()
@@ -2001,37 +2002,6 @@ internal class KeyboardController(
         runtime.startVoiceModelDownload(wifiOnly = snapshot.voiceDownloadWifiOnly)
     }
 
-    override fun onVoiceAedDownloadRequested() {
-        if (host.editorDescriptor.sensitive) return
-        if (runtime.isAedRescorerReady()) {
-            voiceManager.setAedStatus(ready = true, downloading = false)
-            return
-        }
-        if (aedDownloadJob?.isActive == true) return
-        voiceManager.setAedStatus(ready = false, downloading = true)
-        aedDownloadJob = scope.launch {
-            try {
-                withContext(Dispatchers.IO) {
-                    runtime.downloadAedRescorer(
-                        isCancelled = { aedDownloadJob?.isActive != true || panel != ImePanel.VOICE },
-                    )
-                    // Release cached engine so next load picks up the newly cached AED rescorer.
-                    runtime.releaseAsr()
-                }
-                voiceManager.setAedStatus(ready = runtime.isAedRescorerReady(), downloading = false)
-            } catch (_: kotlinx.coroutines.CancellationException) {
-                voiceManager.setAedStatus(ready = runtime.isAedRescorerReady(), downloading = false)
-            } catch (_: java.util.concurrent.CancellationException) {
-                voiceManager.setAedStatus(ready = runtime.isAedRescorerReady(), downloading = false)
-            } catch (error: Throwable) {
-                KeyboardLog.e("Shrota Swara AED rescorer download failed", error)
-                voiceManager.setAedStatus(ready = runtime.isAedRescorerReady(), downloading = false)
-            } finally {
-                aedDownloadJob = null
-            }
-        }
-    }
-
     override fun onVoiceKeepEnglishToggled() {
         val next = !snapshot.voiceKeepEnglish
         snapshot = snapshot.copy(voiceKeepEnglish = next)
@@ -2123,8 +2093,10 @@ internal class KeyboardController(
     }
 
     private fun releaseAsrAsync() {
-        aedDownloadJob?.cancel()
-        aedDownloadJob = null
+        if (voice.status == VoiceStatus.LISTENING || voice.status == VoiceStatus.PROCESSING) {
+            runtime.markAsrReloadPending()
+            return
+        }
         scope.launch(Dispatchers.IO) {
             runtime.releaseAsr()
         }
