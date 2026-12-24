@@ -73,87 +73,244 @@ final class TlmWeights {
             }
             let total = raw.count
             guard total >= 8 else { throw TlmWeightsError.truncated }
-            guard base[0] == 0x54, base[1] == 0x4C, base[2] == 0x57, base[3] == 0x31 else { // "TLW1"
+            if base[0] == 0x47, base[1] == 0x47, base[2] == 0x55, base[3] == 0x46 { // "GGUF"
+                try parseGguf(base: base, total: total)
+            } else if base[0] == 0x54, base[1] == 0x4C, base[2] == 0x57, base[3] == 0x31 { // "TLW1"
+                try parseTlmw(base: base, total: total)
+            } else {
                 throw TlmWeightsError.badMagic
             }
-            var pos = 4
+        }
+    }
 
-            func readUInt16LE() throws -> UInt16 {
+    private func parseTlmw(base: UnsafePointer<UInt8>, total: Int) throws {
+        var pos = 4
+
+        func readUInt16LE() throws -> UInt16 {
+            guard pos + 2 <= total else { throw TlmWeightsError.truncated }
+            let v = UInt16(base[pos]) | (UInt16(base[pos + 1]) << 8)
+            pos += 2
+            return v
+        }
+
+        func readInt32LE() throws -> Int32 {
+            guard pos + 4 <= total else { throw TlmWeightsError.truncated }
+            let v = UInt32(base[pos])
+                | (UInt32(base[pos + 1]) << 8)
+                | (UInt32(base[pos + 2]) << 16)
+                | (UInt32(base[pos + 3]) << 24)
+            pos += 4
+            return Int32(bitPattern: v)
+        }
+
+        func readFloatLE() throws -> Float {
+            let bits = UInt32(bitPattern: try readInt32LE())
+            return Float(bitPattern: bits)
+        }
+
+        func readFloatsLE(_ count: Int) throws -> [Float] {
+            let bytesNeeded = count * 4
+            guard pos + bytesNeeded <= total else { throw TlmWeightsError.truncated }
+            var arr = [Float](repeating: 0, count: count)
+            arr.withUnsafeMutableBytes { dst in
+                if let dstBase = dst.baseAddress {
+                    memcpy(dstBase, base.advanced(by: pos), bytesNeeded)
+                }
+            }
+            pos += bytesNeeded
+            return arr
+        }
+
+        let n = Int(try readInt32LE())
+        tensors.reserveCapacity(n)
+
+        for _ in 0..<n {
+            let nameLen = Int(try readUInt16LE())
+            guard pos + nameLen + 2 <= total else { throw TlmWeightsError.truncated }
+            let nameBytes = UnsafeBufferPointer(start: base.advanced(by: pos), count: nameLen)
+            let name = String(decoding: nameBytes, as: UTF8.self)
+            pos += nameLen
+
+            let kind = base[pos]
+            let nd = Int(base[pos + 1])
+            pos += 2
+
+            var dims: [Int] = []
+            dims.reserveCapacity(nd)
+            var cnt = 1
+            for _ in 0..<nd {
+                let d = Int(try readInt32LE())
+                dims.append(d)
+                cnt *= d
+            }
+
+            if kind == 0 {
+                let floats = try readFloatsLE(cnt)
+                tensors[name] = TlmTensor(dims: dims, kind: 0, f: floats, scale: 1, rowScale: nil, qOffset: 0, count: cnt)
+            } else if kind == 1 {
+                let s = try readFloatLE()
+                guard pos + cnt <= total else { throw TlmWeightsError.truncated }
+                let qOff = pos
+                pos += cnt
+                tensors[name] = TlmTensor(dims: dims, kind: 1, f: nil, scale: s, rowScale: nil, qOffset: qOff, count: cnt)
+            } else {
+                let rows = dims[0]
+                let sc = try readFloatsLE(rows)
+                guard pos + cnt <= total else { throw TlmWeightsError.truncated }
+                let qOff = pos
+                pos += cnt
+                tensors[name] = TlmTensor(dims: dims, kind: kind, f: nil, scale: 1, rowScale: sc, qOffset: qOff, count: cnt)
+            }
+        }
+    }
+
+    private func parseGguf(base: UnsafePointer<UInt8>, total: Int) throws {
+        var pos = 4
+
+        func readUInt32LE() throws -> UInt32 {
+            guard pos + 4 <= total else { throw TlmWeightsError.truncated }
+            let v = UInt32(base[pos])
+                | (UInt32(base[pos + 1]) << 8)
+                | (UInt32(base[pos + 2]) << 16)
+                | (UInt32(base[pos + 3]) << 24)
+            pos += 4
+            return v
+        }
+
+        func readUInt64LE() throws -> UInt64 {
+            guard pos + 8 <= total else { throw TlmWeightsError.truncated }
+            let lo = UInt64(try readUInt32LE())
+            let hi = UInt64(try readUInt32LE())
+            return lo | (hi << 32)
+        }
+
+        func readString() throws -> String {
+            let len = Int(try readUInt64LE())
+            guard len >= 0, pos + len <= total else { throw TlmWeightsError.truncated }
+            let buf = UnsafeBufferPointer(start: base.advanced(by: pos), count: len)
+            let s = String(decoding: buf, as: UTF8.self)
+            pos += len
+            return s
+        }
+
+        func skipValue(_ vtype: UInt32) throws {
+            switch vtype {
+            case 0, 1, 7:
+                guard pos + 1 <= total else { throw TlmWeightsError.truncated }
+                pos += 1
+            case 2, 3:
                 guard pos + 2 <= total else { throw TlmWeightsError.truncated }
-                let v = UInt16(base[pos]) | (UInt16(base[pos + 1]) << 8)
                 pos += 2
-                return v
-            }
-
-            func readInt32LE() throws -> Int32 {
+            case 4, 5, 6:
                 guard pos + 4 <= total else { throw TlmWeightsError.truncated }
-                let v = UInt32(base[pos])
-                    | (UInt32(base[pos + 1]) << 8)
-                    | (UInt32(base[pos + 2]) << 16)
-                    | (UInt32(base[pos + 3]) << 24)
                 pos += 4
-                return Int32(bitPattern: v)
+            case 8:
+                let len = Int(try readUInt64LE())
+                guard len >= 0, pos + len <= total else { throw TlmWeightsError.truncated }
+                pos += len
+            case 9:
+                let elemType = try readUInt32LE()
+                let count = Int(try readUInt64LE())
+                for _ in 0..<count {
+                    try skipValue(elemType)
+                }
+            case 10, 11, 12:
+                guard pos + 8 <= total else { throw TlmWeightsError.truncated }
+                pos += 8
+            default:
+                throw TlmWeightsError.badMagic
             }
+        }
 
-            func readFloatLE() throws -> Float {
-                let bits = UInt32(bitPattern: try readInt32LE())
-                return Float(bitPattern: bits)
+        let version = try readUInt32LE()
+        guard version == 2 || version == 3 else { throw TlmWeightsError.badMagic }
+        let tensorCount = Int(try readUInt64LE())
+        let kvCount = Int(try readUInt64LE())
+        var alignment = 32
+
+        for _ in 0..<kvCount {
+            let key = try readString()
+            let vtype = try readUInt32LE()
+            if key == "general.alignment" && (vtype == 4 || vtype == 5) {
+                alignment = max(1, Int(try readUInt32LE()))
+            } else {
+                try skipValue(vtype)
             }
+        }
 
-            func readFloatsLE(_ count: Int) throws -> [Float] {
-                let bytesNeeded = count * 4
-                guard pos + bytesNeeded <= total else { throw TlmWeightsError.truncated }
-                var arr = [Float](repeating: 0, count: count)
-                arr.withUnsafeMutableBytes { dst in
+        struct Entry {
+            let name: String
+            let dims: [Int]
+            let ggmlType: UInt32
+            let offset: Int
+        }
+
+        var entries: [Entry] = []
+        entries.reserveCapacity(tensorCount)
+        for _ in 0..<tensorCount {
+            let name = try readString()
+            let nd = Int(try readUInt32LE())
+            var ne: [Int] = []
+            ne.reserveCapacity(nd)
+            for _ in 0..<nd {
+                ne.append(Int(try readUInt64LE()))
+            }
+            let dims = (nd == 2) ? [ne[1], ne[0]] : ne
+            let ggmlType = try readUInt32LE()
+            let off = Int(try readUInt64LE())
+            entries.append(Entry(name: name, dims: dims, ggmlType: ggmlType, offset: off))
+        }
+
+        let dataStart = ((pos + alignment - 1) / alignment) * alignment
+        var scales: [String: [Float]] = [:]
+        var rawI8: [(Entry, Int, Int)] = []
+        tensors.reserveCapacity(tensorCount)
+
+        for e in entries {
+            let cnt = e.dims.reduce(1, *)
+            let tPos = dataStart + e.offset
+            switch e.ggmlType {
+            case 0: // F32
+                let bytesNeeded = cnt * 4
+                guard tPos >= 0, tPos + bytesNeeded <= total else { throw TlmWeightsError.truncated }
+                var floats = [Float](repeating: 0, count: cnt)
+                floats.withUnsafeMutableBytes { dst in
                     if let dstBase = dst.baseAddress {
-                        memcpy(dstBase, base.advanced(by: pos), bytesNeeded)
+                        memcpy(dstBase, base.advanced(by: tPos), bytesNeeded)
                     }
                 }
-                pos += bytesNeeded
-                return arr
-            }
-
-            let n = Int(try readInt32LE())
-            tensors.reserveCapacity(n)
-
-            for _ in 0..<n {
-                let nameLen = Int(try readUInt16LE())
-                guard pos + nameLen + 2 <= total else { throw TlmWeightsError.truncated }
-                let nameBytes = UnsafeBufferPointer(start: base.advanced(by: pos), count: nameLen)
-                let name = String(decoding: nameBytes, as: UTF8.self)
-                pos += nameLen
-
-                let kind = base[pos]
-                let nd = Int(base[pos + 1])
-                pos += 2
-
-                var dims: [Int] = []
-                dims.reserveCapacity(nd)
-                var cnt = 1
-                for _ in 0..<nd {
-                    let d = Int(try readInt32LE())
-                    dims.append(d)
-                    cnt *= d
-                }
-
-                if kind == 0 {
-                    let floats = try readFloatsLE(cnt)
-                    tensors[name] = TlmTensor(dims: dims, kind: 0, f: floats, scale: 1, rowScale: nil, qOffset: 0, count: cnt)
-                } else if kind == 1 {
-                    let s = try readFloatLE()
-                    guard pos + cnt <= total else { throw TlmWeightsError.truncated }
-                    let qOff = pos
-                    pos += cnt
-                    tensors[name] = TlmTensor(dims: dims, kind: 1, f: nil, scale: s, rowScale: nil, qOffset: qOff, count: cnt)
+                if e.name.hasSuffix(".scale") {
+                    let baseName = String(e.name.dropLast(".scale".count))
+                    scales[baseName] = floats
                 } else {
-                    let rows = dims[0]
-                    let sc = try readFloatsLE(rows)
-                    guard pos + cnt <= total else { throw TlmWeightsError.truncated }
-                    let qOff = pos
-                    pos += cnt
-                    tensors[name] = TlmTensor(dims: dims, kind: kind, f: nil, scale: 1, rowScale: sc, qOffset: qOff, count: cnt)
+                    tensors[e.name] = TlmTensor(dims: e.dims, kind: 0, f: floats, scale: 1, rowScale: nil, qOffset: 0, count: cnt)
+                }
+            case 24: // I8
+                guard tPos >= 0, tPos + cnt <= total else { throw TlmWeightsError.truncated }
+                rawI8.append((e, tPos, cnt))
+            default:
+                throw TlmWeightsError.badMagic
+            }
+        }
+
+        for (e, qOff, cnt) in rawI8 {
+            let baseName = e.name.hasSuffix(".weight") ? String(e.name.dropLast(".weight".count)) : e.name
+            guard let sc = scales[baseName], !sc.isEmpty else {
+                throw TlmWeightsError.missingTensor("\(baseName).scale")
+            }
+            if sc.count == 1 {
+                tensors[e.name] = TlmTensor(dims: e.dims, kind: 1, f: nil, scale: sc[0], rowScale: nil, qOffset: qOff, count: cnt)
+            } else {
+                let tensor = TlmTensor(dims: e.dims, kind: 2, f: nil, scale: 1, rowScale: sc, qOffset: qOff, count: cnt)
+                tensors[e.name] = tensor
+                if e.name == "emb.weight" {
+                    tensors["emb"] = tensor
                 }
             }
+        }
+
+        if let posWeight = tensors["pos.weight"], tensors["pos"] == nil {
+            tensors["pos"] = posWeight
         }
     }
 
@@ -732,7 +889,7 @@ final class TlmSeq2Seq {
 }
 
 /// Pure-Swift Stage-1 seq2seq neural backend (port of `KtNeural`).
-public final class SwiftNeural: TlmNeuralProtocol {
+public final class SwiftNeural: TlmNeuralProtocol, @unchecked Sendable {
     private let net: TlmSeq2Seq
     private let s2i: [String: Int]
     private let tgt: [String]
@@ -983,7 +1140,7 @@ public final class SwiftNeural: TlmNeuralProtocol {
 }
 
 /// Stage 2: 3-layer bidirectional context scorer over an 11-word window (port of `KtCtx`).
-public final class SwiftCtx: TlmCtxScorerProtocol {
+public final class SwiftCtx: TlmCtxScorerProtocol, @unchecked Sendable {
     public let vocab: [String: Int]
     private let w: TlmWeights
     private let emb: TlmTensor
