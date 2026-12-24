@@ -226,11 +226,22 @@ private struct EmojiGridCell: View {
     let onTap: () -> Void
     let onLongPress: (() -> Void)?
 
-    var body: some View {
-        let cellHeight: CGFloat = isCompactHeight ? 34 : 40
-        let cell = ZStack(alignment: .bottomTrailing) {
+    private var cellHeight: CGFloat {
+        isCompactHeight ? 34 : 40
+    }
+
+    private var fontSize: CGFloat {
+        isCompactHeight ? 24 : 28
+    }
+
+    private var cellBackground: Color {
+        isSelectedForSkinTone ? palette.keyFace.opacity(0.75) : Color.clear
+    }
+
+    private var cellContent: some View {
+        ZStack(alignment: .bottomTrailing) {
             Text(entry.emoji)
-                .font(.system(size: isCompactHeight ? 24 : 28))
+                .font(.system(size: fontSize))
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
                 .frame(maxWidth: .infinity, minHeight: cellHeight, maxHeight: cellHeight)
@@ -245,29 +256,30 @@ private struct EmojiGridCell: View {
         }
         .background(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(isSelectedForSkinTone ? palette.keyFace.opacity(0.75) : Color.clear)
+                .fill(cellBackground)
         )
         .contentShape(Rectangle())
+    }
 
-        Group {
-            if let onLongPress {
-                cell
-                    .onTapGesture(perform: onTap)
-                    .onLongPressGesture(minimumDuration: 0.35, perform: onLongPress)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(entry.accessibilityLabel)
-                    .accessibilityHint("Double-tap to insert, press and hold for skin tones")
-                    .accessibilityAddTraits(.isKeyboardKey)
-                    .accessibilityAction(onTap)
-                    .accessibilityAction(named: Text("Skin tone variants"), onLongPress)
-            } else {
-                cell
-                    .onTapGesture(perform: onTap)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(entry.accessibilityLabel)
-                    .accessibilityAddTraits(.isKeyboardKey)
-                    .accessibilityAction(onTap)
-            }
+    @ViewBuilder
+    var body: some View {
+        if let onLongPress {
+            cellContent
+                .onTapGesture(perform: onTap)
+                .onLongPressGesture(minimumDuration: 0.35, perform: onLongPress)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(entry.accessibilityLabel)
+                .accessibilityHint("Double-tap to insert, press and hold for skin tones")
+                .accessibilityAddTraits(.isKeyboardKey)
+                .accessibilityAction(onTap)
+                .accessibilityAction(named: Text("Skin tone variants"), onLongPress)
+        } else {
+            cellContent
+                .onTapGesture(perform: onTap)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(entry.accessibilityLabel)
+                .accessibilityAddTraits(.isKeyboardKey)
+                .accessibilityAction(onTap)
         }
     }
 }
