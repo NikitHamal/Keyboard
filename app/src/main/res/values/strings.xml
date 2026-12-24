@@ -125,6 +125,7 @@
     <string name="clipboard_remove_item">Remove item</string>
     <string name="clipboard_pin_item">Pin item</string>
     <string name="clipboard_header">Clipboard history</string>
+    <string name="clipboard_paste_chip_desc">Paste %1$s</string>
 
     <string name="emoji_search_hint">Search emoji</string>
     <string name="emoji_search_clear">Clear search</string>

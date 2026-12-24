@@ -16,6 +16,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -26,10 +27,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import np.com.nepalikeyboard.R
+import np.com.nepalikeyboard.data.ClipboardEntry
 import np.com.nepalikeyboard.engine.Candidate
 import np.com.nepalikeyboard.engine.CandidateKind
 import np.com.nepalikeyboard.ime.ImeUiState
@@ -60,8 +65,9 @@ fun SuggestionStrip(
     }
     val undo = state.undo
     val candidates = state.candidates
+    val recentClipboard = state.recentClipboardChip
     val scrollState = rememberScrollState()
-    LaunchedEffect(state.romanBuffer.isEmpty(), candidates.firstOrNull()?.text, undo) {
+    LaunchedEffect(state.romanBuffer.isEmpty(), candidates.firstOrNull()?.text, undo, recentClipboard) {
         if (scrollState.value != 0) scrollState.scrollTo(0)
     }
     if (candidates.isEmpty()) {
@@ -103,6 +109,18 @@ fun SuggestionStrip(
                         },
                     )
                 }
+            }
+        } else if (recentClipboard != null) {
+            Row(
+                modifier = modifier.padding(horizontal = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ClipboardPasteChip(
+                    entry = recentClipboard,
+                    tokens = tokens,
+                    onClick = { sink.onClipboardEntrySelected(recentClipboard) },
+                )
             }
         } else {
             Box(modifier)
@@ -257,6 +275,52 @@ private fun UndoChip(
 }
 
 @Composable
+private fun ClipboardPasteChip(
+    entry: ClipboardEntry,
+    tokens: KeyboardTokens,
+    onClick: () -> Unit,
+) {
+    val preview = formatClipboardChipPreview(entry.text)
+    if (preview.isEmpty()) return
+    val description = stringResource(R.string.clipboard_paste_chip_desc, preview)
+    Box(
+        modifier = Modifier
+            .fillMaxHeight()
+            .widthIn(min = 48.dp)
+            .clip(PillShape)
+            .semantics { contentDescription = description }
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(vertical = 4.dp)
+            .clip(PillShape)
+            .background(tokens.accentKeyBackground)
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Filled.ContentPaste,
+                contentDescription = null,
+                tint = tokens.accentKeyLabel,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = preview,
+                style = latinStyle(14.sp, FontWeight.Medium),
+                color = tokens.accentKeyLabel,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+internal fun formatClipboardChipPreview(text: String): String =
+    text.replace(WHITESPACE_RUN_REGEX, " ").trim()
+
+@Composable
 private fun StripNotice(text: String, tokens: KeyboardTokens, modifier: Modifier = Modifier) {
     Row(
         modifier = modifier
@@ -274,3 +338,4 @@ private fun StripNotice(text: String, tokens: KeyboardTokens, modifier: Modifier
 }
 
 private val PillShape = RoundedCornerShape(50)
+private val WHITESPACE_RUN_REGEX = Regex("\\s+")
