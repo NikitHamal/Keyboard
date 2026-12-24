@@ -9,7 +9,6 @@
 /* Begin PBXBuildFile section */
 		A10000010000000000000001 /* NepaliKeyboardApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000001 /* NepaliKeyboardApp.swift */; };
 		A10000010000000000000002 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000002 /* ContentView.swift */; };
-		A10000010000000000000003 /* KeyboardSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000004 /* KeyboardSettings.swift */; };
 		A10000010000000000000004 /* NepaliKeyboardExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = B20000010000000000000002 /* NepaliKeyboardExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		A20000010000000000000001 /* KeyboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000006 /* KeyboardViewController.swift */; };
 		A20000010000000000000002 /* KeyboardRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000007 /* KeyboardRootView.swift */; };
@@ -293,7 +292,6 @@
 			files = (
 				A10000010000000000000001 /* NepaliKeyboardApp.swift in Sources */,
 				A10000010000000000000002 /* ContentView.swift in Sources */,
-				A10000010000000000000003 /* KeyboardSettings.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
