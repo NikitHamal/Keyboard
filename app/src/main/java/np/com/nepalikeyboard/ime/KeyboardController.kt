@@ -71,6 +71,7 @@ internal class KeyboardController(
     private val runtime: ImeRuntime,
     private val scope: CoroutineScope,
     private val clockMillis: () -> Long = android.os.SystemClock::elapsedRealtime,
+    private val wallClockMillis: () -> Long = System::currentTimeMillis,
 ) : KeyboardActionSink, CandidateEngine.Callback {
 
     private val composer = CompositionController(host)
@@ -112,6 +113,7 @@ internal class KeyboardController(
     private var justInsertedDanda = false
 
     private var clipboardEntries: List<ClipboardEntry> = emptyList()
+    private var dismissedClipboardChip: ClipboardEntry? = null
     private var inputViewVisible = false
     private var clipboardObserving = false
     private var emojiRecents: List<String> = emptyList()
@@ -184,6 +186,7 @@ internal class KeyboardController(
     private var pendingSpaceGeneration = -1L
     private val mainHandler = Handler(Looper.getMainLooper())
     private val spaceTimeout = Runnable { flushPendingSpace() }
+    private val clipboardChipExpiry = Runnable { publish() }
 
     init {
         runtime.ensureLexicon()
@@ -332,6 +335,7 @@ internal class KeyboardController(
     /** Input view hidden: nothing may keep writing into the editor. */
     fun onInputViewHidden() {
         cancelPendingSpace()
+        cancelClipboardChipExpiry()
         voiceManager.cancel()
         closeVoiceOnFinalCommit = false
         deactivateHandwritingAndRelease()
@@ -388,6 +392,7 @@ internal class KeyboardController(
     /** The editor went away with no successor. */
     fun editorFinished() {
         cancelPendingSpace()
+        cancelClipboardChipExpiry()
         voiceManager.cancel()
         closeVoiceOnFinalCommit = false
         if (panel == ImePanel.VOICE) panel = ImePanel.NONE
@@ -413,6 +418,7 @@ internal class KeyboardController(
     /** Service is being torn down: release any external listeners immediately. */
     fun onDestroy() {
         cancelPendingSpace()
+        cancelClipboardChipExpiry()
         voiceManager.destroy()
         handwritingDownloadObserverJob?.cancel()
         handwritingDownloadObserverJob = null
@@ -578,6 +584,7 @@ internal class KeyboardController(
         flushPendingSpace()
         if (words <= 0) return
         val ic = host.inputConnection ?: return
+        dismissRecentClipboardChip()
         if (composer.hasRomanInput) {
             // The swipe started on the uncommitted word: consume that first, then
             // fall through to committed text for however many steps remain.
@@ -677,6 +684,7 @@ internal class KeyboardController(
     private fun typeCharacter(text: String) {
         if (text.isEmpty()) return
         clearUndo()
+        dismissRecentClipboardChip()
         justInsertedDanda = false
         val editor = host.editorDescriptor
         val ic = host.inputConnection
@@ -723,6 +731,7 @@ internal class KeyboardController(
 
     private fun typePunctuation(key: KeyDef) {
         clearUndo()
+        dismissRecentClipboardChip()
         val text = key.output
         val ic = host.inputConnection ?: return
         val currentLayout = layoutId()
@@ -752,6 +761,7 @@ internal class KeyboardController(
 
     private fun typePunctuationLiteral(text: String) {
         clearUndo()
+        dismissRecentClipboardChip()
         val ic = host.inputConnection ?: return
         if (composer.hasRomanInput) {
             commitRoman(ic, correctedWord = null, transliterate = isTransliterationPunctuation(text))
@@ -764,6 +774,7 @@ internal class KeyboardController(
     /** Space: accept the current word, then insert a space. */
     private fun handleSpace() {
         clearUndo()
+        dismissRecentClipboardChip()
         justInsertedDanda = false
         val ic = host.inputConnection ?: return
         if (composer.hasRomanInput) {
@@ -800,6 +811,7 @@ internal class KeyboardController(
     /** Enter: the editor's own action when it asked for one, a newline otherwise. */
     private fun handleEnter() {
         clearUndo()
+        dismissRecentClipboardChip()
         justInsertedDanda = false
         val ic = host.inputConnection ?: return
         val editor = host.editorDescriptor
@@ -818,6 +830,7 @@ internal class KeyboardController(
 
     private fun handleBackspace() {
         clearUndo()
+        dismissRecentClipboardChip()
         justInsertedDanda = false
         val ic = host.inputConnection ?: return
         // 0. Active selection: replace the selected range with empty text.
@@ -1069,6 +1082,7 @@ internal class KeyboardController(
     override fun onCandidateSelected(candidate: Candidate) {
         flushPendingSpace()
         clearUndo()
+        dismissRecentClipboardChip()
         val ic = host.inputConnection ?: return
         if (candidate.kind == CandidateKind.HANDWRITING) {
             composer.commitText(
@@ -1676,6 +1690,7 @@ internal class KeyboardController(
     override fun onEmojiSelected(emoji: String) {
         flushPendingSpace()
         clearUndo()
+        dismissRecentClipboardChip()
         val ic = host.inputConnection ?: return
         if (composer.hasRomanInput) commitRoman(ic, correctedWord = null)
         composer.commitText(ic, emoji, addSpaceAfter = false, devanagariDigits = false)
@@ -1693,6 +1708,7 @@ internal class KeyboardController(
         flushPendingSpace()
         clearUndo()
         val ic = host.inputConnection ?: return
+        dismissRecentClipboardChip()
         if (composer.hasRomanInput) commitRoman(ic, correctedWord = null)
         composer.commitText(ic, entry.text, addSpaceAfter = false, devanagariDigits = false)
         afterLiteralCommit(entry.text)
@@ -1707,7 +1723,10 @@ internal class KeyboardController(
     }
 
     override fun onClipboardCleared() {
+        dismissedClipboardChip = null
+        cancelClipboardChipExpiry()
         runtime.clipboard.clearAll()
+        publish()
     }
 
     override fun onOpenSettings() {
@@ -2077,6 +2096,7 @@ internal class KeyboardController(
         if (host.editorDescriptor.sensitive) return
         val ic = host.inputConnection ?: return
         clearUndo()
+        dismissRecentClipboardChip()
         val before = composer.leftContextText(ic, 4)
         val plan = computeVoiceCommitPlan(before, text) ?: return
         val devaPlan = if (englishKeepCount > 0 && originalDevanagariText != text) {
@@ -2378,6 +2398,31 @@ internal class KeyboardController(
         }
     }
 
+    private fun dismissRecentClipboardChip() {
+        val editor = host.editorDescriptor
+        val active = resolveRecentClipboardChip(
+            entries = clipboardEntries,
+            clipboardEnabled = snapshot.clipboardEnabled,
+            editorSensitive = editor.sensitive,
+            noPersonalizedLearning = editor.noPersonalizedLearning,
+            nowMillis = wallClockMillis(),
+            dismissedEntry = dismissedClipboardChip,
+        ) ?: return
+        dismissedClipboardChip = active
+        cancelClipboardChipExpiry()
+    }
+
+    private fun cancelClipboardChipExpiry() {
+        mainHandler.removeCallbacks(clipboardChipExpiry)
+    }
+
+    private fun scheduleClipboardChipExpiry(entry: ClipboardEntry?, nowMillis: Long) {
+        mainHandler.removeCallbacks(clipboardChipExpiry)
+        if (entry == null || !inputViewVisible) return
+        val remainingMs = (entry.timestampMillis + RECENT_CLIPBOARD_CHIP_TTL_MS - nowMillis).coerceAtLeast(1L)
+        mainHandler.postDelayed(clipboardChipExpiry, remainingMs)
+    }
+
     // -----------------------------------------------------------------------
     // Publishing
     // -----------------------------------------------------------------------
@@ -2422,6 +2467,16 @@ internal class KeyboardController(
         val current = _state.value
         val resolvedLayout = layout ?: current.layout ?: layoutForCurrentState()
         val editor = host.editorDescriptor
+        val nowMillis = wallClockMillis()
+        val recentClipboardChip = resolveRecentClipboardChip(
+            entries = clipboardEntries,
+            clipboardEnabled = snapshot.clipboardEnabled,
+            editorSensitive = editor.sensitive,
+            noPersonalizedLearning = editor.noPersonalizedLearning,
+            nowMillis = nowMillis,
+            dismissedEntry = dismissedClipboardChip,
+        )
+        scheduleClipboardChipExpiry(recentClipboardChip, nowMillis)
         val next = ImeUiState(
             ready = ready,
             mode = mode,
@@ -2459,6 +2514,7 @@ internal class KeyboardController(
             keyRoundnessScale = snapshot.keyRoundnessScale,
             clipboardEntries = if (editor.sensitive) emptyList() else clipboardEntries,
             clipboardEnabled = snapshot.clipboardEnabled && !editor.sensitive,
+            recentClipboardChip = recentClipboardChip,
             emojiRecents = emojiRecents,
             emojiQuery = emojiQuery,
             emojiSearchActive = emojiSearchActive,
@@ -2482,6 +2538,7 @@ internal class KeyboardController(
         const val MAX_HEIGHT_SCALE = 1.6f
         const val HEIGHT_PERSIST_DELAY_MS = 220L
         const val WRITE_WAIT_MS = 15_000L
+        const val RECENT_CLIPBOARD_CHIP_TTL_MS = 2 * 60 * 1000L
 
         internal fun shouldObserveClipboard(
             inputViewVisible: Boolean,
@@ -2489,6 +2546,29 @@ internal class KeyboardController(
             editorSensitive: Boolean,
             noPersonalizedLearning: Boolean = false,
         ): Boolean = inputViewVisible && clipboardEnabled && !editorSensitive && !noPersonalizedLearning
+
+        internal fun resolveRecentClipboardChip(
+            entries: List<ClipboardEntry>,
+            clipboardEnabled: Boolean,
+            editorSensitive: Boolean,
+            noPersonalizedLearning: Boolean = false,
+            nowMillis: Long,
+            dismissedEntry: ClipboardEntry? = null,
+            ttlMillis: Long = RECENT_CLIPBOARD_CHIP_TTL_MS,
+        ): ClipboardEntry? {
+            if (!clipboardEnabled || editorSensitive || noPersonalizedLearning) return null
+            val newest = entries.maxByOrNull { it.timestampMillis } ?: return null
+            if (newest.text.isBlank() || newest.timestampMillis <= 0L) return null
+            val ageMillis = nowMillis - newest.timestampMillis
+            if (ageMillis < 0L || ageMillis > ttlMillis) return null
+            if (dismissedEntry != null &&
+                dismissedEntry.text == newest.text &&
+                dismissedEntry.timestampMillis == newest.timestampMillis
+            ) {
+                return null
+            }
+            return newest
+        }
 
         /**
          * Devanagari numerals apply only in Nepali letter modes (`ROMAN` and `NATIVE`)
