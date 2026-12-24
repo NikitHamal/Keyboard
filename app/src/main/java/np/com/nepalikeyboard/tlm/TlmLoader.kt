@@ -12,8 +12,8 @@ import java.util.zip.CRC32
 /**
  * Builds the on-device TinyLM [HybridEngine] from `assets/tlm/`:
  *
- *  * `s2s.tlmw` - v8 Compact character transducer for `TlmNet.kt`
- *  * `ctx.tlmw` + `ctx_vocab.txt` - stage 2 sentence-context scorer (homophones, म/मा, पनि/पानी ...)
+ *  * `s2s.q8_0.gguf` - v8 Compact character transducer (GGUF v3 Q8_0) for `TlmNet.kt`
+ *  * `ctx.q8_0.gguf` + `ctx_vocab.txt` - stage 2 sentence-context scorer (GGUF v3 Q8_0; homophones, म/मा, पनि/पानी ...)
  *  * `lex_ne.tlx` - pre-compiled binary lexicon index (falls back to `lex_ne.tsv` if missing or invalid)
  *  * `direct_ne.tsv` - slang / direct table
  *  * `prefixes.bin` - optional precomputed first-word and sentence rankings for common prefixes
@@ -170,13 +170,13 @@ object TlmLoader {
             val ctxHeads = cfg.optInt("ctx_heads", 4)
 
             val neuralFuture = pool.submit(Callable {
-                val bytes = runCatching { read("s2s.q8_0.gguf") }.getOrElse { read("s2s.tlmw") }
+                val bytes = read("s2s.q8_0.gguf")
                 bytes to KtNeural(bytes, srcVocab, tgtVocab, maxSrc, d, h, enc, dec, lower = lower)
             })
             val ctxFuture = if (hasCtx) {
                 pool.submit(Callable<CtxScorer> {
                     val words = read.text("ctx_vocab.txt").lines().dropLastWhile { it.isEmpty() }
-                    val ctxBytes = runCatching { read("ctx.q8_0.gguf") }.getOrElse { read("ctx.tlmw") }
+                    val ctxBytes = read("ctx.q8_0.gguf")
                     KtCtx(ctxBytes, words, ctxHeads)
                 })
             } else {
@@ -268,7 +268,7 @@ object TlmLoader {
                     val c = sc.getJSONObject("cfg")
                     members.add(
                         KtNeural(
-                            read("$sub.tlmw"), sv.getJSONArray("src").strings(), sv.getJSONArray("tgt").strings(),
+                            read("$sub.q8_0.gguf"), sv.getJSONArray("src").strings(), sv.getJSONArray("tgt").strings(),
                             sc.getInt("max_src"), c.getInt("d"), c.getInt("h"), c.getInt("enc"), c.getInt("dec"),
                             lower = sv.getJSONArray("src").length() < 50,
                         ),
