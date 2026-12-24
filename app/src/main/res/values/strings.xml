@@ -184,6 +184,7 @@
     <string name="sandbox_title">Typing practice</string>
     <string name="sandbox_hint">Try namaste or dhanyabad</string>
     <string name="sandbox_clear">Clear</string>
+    <string name="sandbox_show_keyboard">Show keyboard</string>
     <string name="sandbox_engine_loading">Loading dictionary…</string>
 
     <!-- Layout section -->

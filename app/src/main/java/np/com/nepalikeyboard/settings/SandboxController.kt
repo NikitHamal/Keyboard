@@ -48,9 +48,63 @@ import np.com.nepalikeyboard.util.EmojiCategory
 data class SandboxState(
     val text: String = "",
     val caret: Int = 0,
+    val selectionStart: Int = caret,
+    val selectionEnd: Int = caret,
 ) {
+    /** True when the user has dragged a non-empty text selection in the preview. */
+    val hasSelection: Boolean get() = selectionStart != selectionEnd
+
     /** The cluster the caret sits after, used for the caret marker. */
-    val caretAtEnd: Boolean get() = text.length == caret
+    val caretAtEnd: Boolean get() = !hasSelection && text.length == caret
+}
+
+internal data class SandboxWriteTarget(
+    val start: Int,
+    val end: Int,
+    val text: String,
+    val selection: Boolean,
+)
+
+internal fun resolveSandboxWriteTarget(
+    text: String,
+    selectionStart: Int,
+    selectionEnd: Int,
+): SandboxWriteTarget? {
+    val safeStart = minOf(selectionStart, selectionEnd).coerceIn(0, text.length)
+    val safeEnd = maxOf(selectionStart, selectionEnd).coerceIn(0, text.length)
+    if (safeStart < safeEnd) {
+        val selected = text.substring(safeStart, safeEnd)
+        if (selected.isNotBlank()) {
+            return SandboxWriteTarget(
+                start = safeStart,
+                end = safeEnd,
+                text = selected,
+                selection = true,
+            )
+        }
+    }
+    if (text.isBlank()) return null
+    return SandboxWriteTarget(
+        start = 0,
+        end = text.length,
+        text = text,
+        selection = false,
+    )
+}
+
+internal fun applySandboxWriteReplacement(
+    text: String,
+    target: SandboxWriteTarget,
+    replacement: String,
+): Pair<String, Int>? {
+    if (target.start < 0 || target.end > text.length || target.start > target.end) return null
+    if (text.substring(target.start, target.end) != target.text) return null
+    val updated = buildString(text.length - target.text.length + replacement.length) {
+        append(text, 0, target.start)
+        append(replacement)
+        append(text, target.end, text.length)
+    }
+    return updated to (target.start + replacement.length)
 }
 
 /**
@@ -75,6 +129,8 @@ data class SandboxState(
 class SandboxController(
     context: Context,
     private val scope: CoroutineScope,
+    private val onOpenSettingsRequested: () -> Unit = {},
+    private val onHideKeyboardRequested: () -> Unit = {},
 ) : KeyboardActionSink, CandidateEngine.Callback {
 
     private val runtime = ImeRuntime.get(context)
@@ -95,6 +151,8 @@ class SandboxController(
 
     private val buffer = StringBuilder(INITIAL_BUFFER)
     private var caret = 0
+    private var selectionStart = 0
+    private var selectionEnd = 0
     private var caretInitialised = false
 
     private val roman = StringBuilder(INITIAL_BUFFER)
@@ -119,6 +177,7 @@ class SandboxController(
     private var emojiCategory: EmojiCategory = EmojiCategory.SMILEYS
     private var lastCommit = ""
     private var write = WriteToolsState()
+    private var writeTarget: SandboxWriteTarget? = null
     private var writeJob: Job? = null
     private var handwriting = HandwritingState()
     private val handwritingManager = np.com.nepalikeyboard.handwriting.HandwritingManager(
@@ -234,8 +293,8 @@ class SandboxController(
             KeyKind.LAYOUT_SWITCH -> cycleMode()
             KeyKind.EMOJI -> togglePanel(ImePanel.EMOJI)
             KeyKind.CLIPBOARD -> togglePanel(ImePanel.CLIPBOARD)
-            KeyKind.SETTINGS -> togglePanel(ImePanel.LAYOUT)
-            KeyKind.HIDE -> { /* the sandbox has nothing to hide */ }
+            KeyKind.SETTINGS -> onOpenSettings()
+            KeyKind.HIDE -> onHideKeyboard()
             KeyKind.VOICE -> onVoiceInputRequested()
             KeyKind.ONE_HANDED -> onOneHandedChanged(
                 if (oneHanded == OneHandedSide.OFF) OneHandedSide.LEFT else OneHandedSide.OFF,
@@ -282,8 +341,25 @@ class SandboxController(
         if (EmojiSearchRouter.isActive(panel, emojiSearchActive)) return
         if (characters == 0) return
         val next = (caret + characters).coerceIn(0, buffer.length)
-        if (next == caret) return
-        caret = next
+        if (next == caret && selectionStart == selectionEnd) return
+        setCaret(next)
+        publish()
+    }
+
+    /** Synchronizes tap-to-caret and drag selection from the sandbox preview field. */
+    fun onPreviewSelectionChanged(start: Int, end: Int) {
+        if (roman.isNotEmpty()) {
+            val composingEnd = caret + preview.length
+            if (start == end && start == composingEnd) return
+            commitRoman(corrected = null, transliterate = false)
+        }
+        val nextStart = start.coerceIn(0, buffer.length)
+        val nextEnd = end.coerceIn(0, buffer.length)
+        if (nextStart == selectionStart && nextEnd == selectionEnd) return
+        selectionStart = nextStart
+        selectionEnd = nextEnd
+        caret = nextEnd
+        refreshCandidates()
         publish()
     }
 
@@ -302,6 +378,11 @@ class SandboxController(
             publish()
             return
         }
+        if (deleteSelectionIfAny()) {
+            refreshCandidates()
+            publish()
+            return
+        }
         var remaining = words
         while (remaining > 0 && caret > 0) {
             val before = buffer.substring(0, caret)
@@ -309,7 +390,7 @@ class SandboxController(
             val target = if (boundary >= caret) caret - 1 else boundary
             if (target < 0) break
             buffer.delete(target, caret)
-            caret = target
+            setCaret(target)
             remaining--
         }
         refreshCandidates()
@@ -335,6 +416,7 @@ class SandboxController(
             return
         }
         if (roman.isEmpty()) {
+            deleteSelectionIfAny()
             reopenTrailingAsciiWord()
         }
         roman.append(text)
@@ -393,13 +475,18 @@ class SandboxController(
             refreshCandidates()
             return
         }
+        if (deleteSelectionIfAny()) {
+            refreshCandidates()
+            publish()
+            return
+        }
         if (caret == 0 || buffer.isEmpty()) return
         val before = buffer.substring(0, caret)
         val boundary = Graphemes.prevBoundary(before, before.length)
         val target = if (boundary >= caret) caret - 1 else boundary
         if (target < 0) return
         buffer.delete(target, caret)
-        caret = target
+        setCaret(target)
         if (mode == KeyboardMode.ROMAN && reopenTrailingAsciiWord()) {
             preview = roman.toString()
             publish()
@@ -417,7 +504,7 @@ class SandboxController(
         }
         val trailing = CompositionController.trailingAsciiWord(buffer.substring(0, caret)) ?: return false
         buffer.delete(caret - trailing.length, caret)
-        caret -= trailing.length
+        setCaret(caret - trailing.length)
         roman.setLength(0)
         roman.append(trailing)
         return true
@@ -465,19 +552,36 @@ class SandboxController(
         }
     }
 
+    private fun setCaret(position: Int) {
+        val clamped = position.coerceIn(0, buffer.length)
+        caret = clamped
+        selectionStart = clamped
+        selectionEnd = clamped
+    }
+
+    private fun deleteSelectionIfAny(): Boolean {
+        val start = minOf(selectionStart, selectionEnd).coerceIn(0, buffer.length)
+        val end = maxOf(selectionStart, selectionEnd).coerceIn(0, buffer.length)
+        if (start >= end) return false
+        buffer.delete(start, end)
+        setCaret(start)
+        return true
+    }
+
     private fun trimSpaceBeforeCaret() {
         val p = caret.coerceIn(0, buffer.length)
         if (p >= 2 && buffer[p - 1] == ' ' && buffer[p - 2] != ' ') {
             buffer.deleteCharAt(p - 1)
-            caret = p - 1
+            setCaret(p - 1)
         }
     }
 
     private fun insert(text: String) {
         if (text.isEmpty()) return
+        deleteSelectionIfAny()
         val position = caret.coerceIn(0, buffer.length)
         buffer.insert(position, text)
-        caret = position + text.length
+        setCaret(position + text.length)
     }
 
     private fun afterInsert(text: String) {
@@ -546,7 +650,7 @@ class SandboxController(
         }
         panel = next
         emojiSearchActive = false
-        if (panel != ImePanel.WRITE) { writeJob?.cancel(); write = WriteToolsState() }
+        if (panel != ImePanel.WRITE) { writeJob?.cancel(); writeTarget = null; write = WriteToolsState() }
         if (panel == ImePanel.EMOJI || panel == ImePanel.NONE) emojiQuery = ""
         if (panel == ImePanel.HANDWRITING) {
             if (roman.isNotEmpty()) commitRoman(corrected = null)
@@ -563,13 +667,23 @@ class SandboxController(
     override fun onWriteToolRequested(tool: WriteTool) {
         if (roman.isNotEmpty()) commitRoman(corrected = null)
         writeJob?.cancel()
-        val source = buffer.toString()
-        if (source.isBlank()) {
+        val target = resolveSandboxWriteTarget(
+            text = buffer.toString(),
+            selectionStart = selectionStart,
+            selectionEnd = selectionEnd,
+        )
+        writeTarget = target
+        if (target == null) {
             write = WriteToolsState(tool = tool, status = WriteStatus.NO_TEXT)
             publish()
             return
         }
-        write = WriteToolsState(tool = tool, status = WriteStatus.WORKING, source = source)
+        write = WriteToolsState(
+            tool = tool,
+            status = WriteStatus.WORKING,
+            source = target.text,
+            selection = target.selection,
+        )
         publish()
         writeJob = scope.launch {
             val out = withContext(Dispatchers.Default) {
@@ -580,13 +694,14 @@ class SandboxController(
                 }
                 tools?.let {
                     when (tool) {
-                        WriteTool.FIX -> it.fix(source)
+                        WriteTool.FIX -> it.fix(target.text)
                     }
                 }
             }
+            if (writeTarget !== target) return@launch
             write = when {
                 out == null -> write.copy(status = WriteStatus.NO_TEXT)
-                out == source -> write.copy(status = WriteStatus.UNCHANGED, result = out)
+                out == target.text -> write.copy(status = WriteStatus.UNCHANGED, result = out)
                 else -> write.copy(status = WriteStatus.READY, result = out)
             }
             publish()
@@ -594,10 +709,13 @@ class SandboxController(
     }
 
     override fun onWriteApply() {
-        if (write.status != WriteStatus.READY || buffer.toString() != write.source) return
+        val target = writeTarget ?: return
+        if (write.status != WriteStatus.READY) return
+        val applied = applySandboxWriteReplacement(buffer.toString(), target, write.result) ?: return
         buffer.setLength(0)
-        buffer.append(write.result)
-        caret = buffer.length
+        buffer.append(applied.first)
+        setCaret(applied.second)
+        writeTarget = null
         write = WriteToolsState()
         panel = ImePanel.NONE
         publish()
@@ -608,10 +726,12 @@ class SandboxController(
     // -----------------------------------------------------------------------
 
     override fun onOpenSettings() {
-        togglePanel(ImePanel.LAYOUT)
+        onOpenSettingsRequested()
     }
 
-    override fun onHideKeyboard() = Unit
+    override fun onHideKeyboard() {
+        onHideKeyboardRequested()
+    }
 
     override fun onPanelRequested(panel: ImePanel) {
         togglePanel(panel)
@@ -690,7 +810,7 @@ class SandboxController(
             val deleteCount = minOf(candidate.replaceLeftChars, caret)
             if (deleteCount > 0) {
                 buffer.delete(caret - deleteCount, caret)
-                caret -= deleteCount
+                setCaret(caret - deleteCount)
             }
             insert(candidate.text + " ")
             lastCommit = ""
@@ -937,20 +1057,28 @@ class SandboxController(
 
         if (!caretInitialised) {
             caretInitialised = true
-            caret = buffer.length
+            setCaret(buffer.length)
         }
-        val sandboxState = SandboxState(text = buffer.toString(), caret = caret)
+        val sandboxState = SandboxState(
+            text = buffer.toString(),
+            caret = caret,
+            selectionStart = selectionStart,
+            selectionEnd = selectionEnd,
+        )
         if (sandboxState != _sandbox.value) _sandbox.value = sandboxState
     }
 
     /** Drops the ephemeral buffer. Called when the sandbox leaves composition. */
     fun clear() {
         buffer.setLength(0)
-        caret = 0
+        setCaret(0)
         roman.setLength(0)
         preview = ""
         candidates = emptyList()
         lastCommit = ""
+        writeJob?.cancel()
+        writeTarget = null
+        write = WriteToolsState()
         publish()
     }
 
