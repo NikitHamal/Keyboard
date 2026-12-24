@@ -244,11 +244,138 @@ class StreamingCtcDecoder(
         val count: Int,
     )
 
-    private class BeamScores(
-        var pBlank: Double = Double.NEGATIVE_INFINITY,
-        var pNonBlank: Double = Double.NEGATIVE_INFINITY,
-    ) {
-        fun total(): Double = logSumExp(pBlank, pNonBlank)
+    private class PrefixTrie(initialNodeCapacity: Int) {
+        var parent: IntArray
+        var token: IntArray
+        var length: IntArray
+        var candGen: IntArray
+        var candSlot: IntArray
+        var size: Int = 1 // node 0 = empty root prefix
+
+        private var edgeKeys: LongArray
+        private var edgeVals: IntArray
+        private var edgeMask: Int
+        private var edgeCount: Int = 0
+
+        init {
+            val nodeCap = maxOf(16, initialNodeCapacity)
+            parent = IntArray(nodeCap)
+            token = IntArray(nodeCap)
+            length = IntArray(nodeCap)
+            candGen = IntArray(nodeCap)
+            candSlot = IntArray(nodeCap)
+            parent[0] = -1
+            token[0] = -1
+            length[0] = 0
+
+            val edgeCap = nextPowerOfTwo(maxOf(64, nodeCap * 2))
+            edgeKeys = LongArray(edgeCap) { EMPTY_EDGE_KEY }
+            edgeVals = IntArray(edgeCap)
+            edgeMask = edgeCap - 1
+        }
+
+        fun findChild(parentId: Int, tokenId: Int): Int {
+            val key = packEdge(parentId, tokenId)
+            var idx = hashEdge(key) and edgeMask
+            while (true) {
+                val k = edgeKeys[idx]
+                if (k == key) return edgeVals[idx]
+                if (k == EMPTY_EDGE_KEY) return -1
+                idx = (idx + 1) and edgeMask
+            }
+        }
+
+        fun addChild(parentId: Int, tokenId: Int): Int {
+            if (size == parent.size) {
+                growNodes()
+            }
+            val id = size++
+            parent[id] = parentId
+            token[id] = tokenId
+            length[id] = length[parentId] + 1
+            candGen[id] = 0
+            putEdge(packEdge(parentId, tokenId), id)
+            return id
+        }
+
+        fun materializeTokens(nodeId: Int): List<Int> {
+            val len = length[nodeId]
+            if (len == 0) return emptyList()
+            val arr = IntArray(len)
+            var cur = nodeId
+            var idx = len - 1
+            while (cur > 0) {
+                arr[idx--] = token[cur]
+                cur = parent[cur]
+            }
+            return arr.asList()
+        }
+
+        private fun growNodes() {
+            val newCap = parent.size * 2
+            parent = parent.copyOf(newCap)
+            token = token.copyOf(newCap)
+            length = length.copyOf(newCap)
+            candGen = candGen.copyOf(newCap)
+            candSlot = candSlot.copyOf(newCap)
+        }
+
+        private fun putEdge(key: Long, childId: Int) {
+            if ((edgeCount + 1) * 2 > edgeKeys.size) {
+                rehashEdges(edgeKeys.size * 2)
+            }
+            var idx = hashEdge(key) and edgeMask
+            while (edgeKeys[idx] != EMPTY_EDGE_KEY) {
+                idx = (idx + 1) and edgeMask
+            }
+            edgeKeys[idx] = key
+            edgeVals[idx] = childId
+            edgeCount++
+        }
+
+        private fun rehashEdges(newCap: Int) {
+            val oldKeys = edgeKeys
+            val oldVals = edgeVals
+            val newKeys = LongArray(newCap) { EMPTY_EDGE_KEY }
+            val newVals = IntArray(newCap)
+            val newMask = newCap - 1
+            for (i in oldKeys.indices) {
+                val k = oldKeys[i]
+                if (k != EMPTY_EDGE_KEY) {
+                    var idx = hashEdge(k) and newMask
+                    while (newKeys[idx] != EMPTY_EDGE_KEY) {
+                        idx = (idx + 1) and newMask
+                    }
+                    newKeys[idx] = k
+                    newVals[idx] = oldVals[i]
+                }
+            }
+            edgeKeys = newKeys
+            edgeVals = newVals
+            edgeMask = newMask
+        }
+
+        private fun packEdge(parentId: Int, tokenId: Int): Long =
+            (parentId.toLong() shl 32) or (tokenId.toLong() and 0xFFFF_FFFFL)
+
+        private fun hashEdge(key: Long): Int {
+            val mixed = (key xor (key ushr 32)) * -0x61c8864680b583ebL
+            return (mixed xor (mixed ushr 32)).toInt()
+        }
+
+        companion object {
+            private const val EMPTY_EDGE_KEY = -1L
+
+            private fun nextPowerOfTwo(v: Int): Int {
+                var n = v - 1
+                n = n or (n ushr 1)
+                n = n or (n ushr 2)
+                n = n or (n ushr 4)
+                n = n or (n ushr 8)
+                n = n or (n ushr 16)
+                return n + 1
+            }
+        }
     }
 
     private val vocabSize: Int = pieces.size
@@ -320,75 +447,239 @@ class StreamingCtcDecoder(
         if (nbest <= 0 || sparseFrames.isEmpty()) return emptyList()
         val effectiveBeamWidth = maxOf(beamWidth, nbest)
 
-        var beam = HashMap<List<Int>, BeamScores>(effectiveBeamWidth * 2)
-        beam[emptyList()] = BeamScores(pBlank = 0.0, pNonBlank = Double.NEGATIVE_INFINITY)
+        var maxFrameK = 0
+        for (i in 0 until sparseFrames.size) {
+            val c = sparseFrames[i].count
+            if (c > maxFrameK) maxFrameK = c
+        }
 
-        for (frame in sparseFrames) {
-            val nextBeam = HashMap<List<Int>, BeamScores>(effectiveBeamWidth * 4)
+        val initialNodeCap = maxOf(64, minOf(sparseFrames.size * 4, 4096))
+        val trie = PrefixTrie(initialNodeCap)
+
+        val currNodes = IntArray(effectiveBeamWidth)
+        val currPBlank = DoubleArray(effectiveBeamWidth)
+        val currPNonBlank = DoubleArray(effectiveBeamWidth)
+        val currTotal = DoubleArray(effectiveBeamWidth)
+        currNodes[0] = 0
+        currPBlank[0] = 0.0
+        currPNonBlank[0] = Double.NEGATIVE_INFINITY
+        currTotal[0] = 0.0
+        var currSize = 1
+
+        val maxCandidates = effectiveBeamWidth * (maxFrameK + 1)
+        val candNodeId = IntArray(maxCandidates)
+        val candParent = IntArray(maxCandidates)
+        val candToken = IntArray(maxCandidates)
+        val candPBlank = DoubleArray(maxCandidates)
+        val candPNonBlank = DoubleArray(maxCandidates)
+        val candTotal = DoubleArray(maxCandidates)
+        val topSlots = IntArray(effectiveBeamWidth)
+
+        for (frameIdx in 0 until sparseFrames.size) {
+            val frame = sparseFrames[frameIdx]
+            val frameGen = frameIdx + 1
             val blankLogP = frame.blankLogP.toDouble()
+            val frameTokenIds = frame.tokenIds
+            val frameTokenLogPs = frame.tokenLogPs
+            val frameCount = frame.count
+            var candCount = 0
 
-            for ((prefix, scores) in beam) {
-                val totalP = scores.total()
+            val trieGen = trie.candGen
+            val trieSlot = trie.candSlot
+            val trieLen = trie.length
+            val trieTok = trie.token
+
+            for (i in 0 until currSize) {
+                val nodeId = currNodes[i]
+                val pBlank = currPBlank[i]
+                val pNonBlank = currPNonBlank[i]
+                val totalP = currTotal[i]
+                val hasLastTok = trieLen[nodeId] > 0
+                val lastTok = trieTok[nodeId]
 
                 // 1. Blank transition keeps the same prefix.
-                val sameBlank = nextBeam.getOrPut(prefix) { BeamScores() }
-                sameBlank.pBlank = logSumExp(sameBlank.pBlank, totalP + blankLogP)
+                val sameSlot: Int
+                if (trieGen[nodeId] == frameGen) {
+                    sameSlot = trieSlot[nodeId]
+                } else {
+                    sameSlot = candCount++
+                    trieGen[nodeId] = frameGen
+                    trieSlot[nodeId] = sameSlot
+                    candNodeId[sameSlot] = nodeId
+                    candPBlank[sameSlot] = Double.NEGATIVE_INFINITY
+                    candPNonBlank[sameSlot] = Double.NEGATIVE_INFINITY
+                }
+                candPBlank[sameSlot] = logSumExp(candPBlank[sameSlot], totalP + blankLogP)
 
                 // 2. Non-blank transitions over top-K candidate tokens for this frame.
-                for (k in 0 until frame.count) {
-                    val tok = frame.tokenIds[k]
-                    val tokLogP = frame.tokenLogPs[k].toDouble()
-                    if (prefix.isNotEmpty() && prefix[prefix.size - 1] == tok) {
+                for (k in 0 until frameCount) {
+                    val tok = frameTokenIds[k]
+                    val tokLogP = frameTokenLogPs[k].toDouble()
+                    if (hasLastTok && lastTok == tok) {
                         // Repeat same token without intervening blank collapses onto same prefix.
-                        if (scores.pNonBlank > Double.NEGATIVE_INFINITY) {
-                            val sameNb = nextBeam.getOrPut(prefix) { BeamScores() }
-                            sameNb.pNonBlank = logSumExp(sameNb.pNonBlank, scores.pNonBlank + tokLogP)
+                        if (pNonBlank > Double.NEGATIVE_INFINITY) {
+                            candPNonBlank[sameSlot] = logSumExp(candPNonBlank[sameSlot], pNonBlank + tokLogP)
                         }
                         // Same token after a blank extends the prefix.
-                        if (scores.pBlank > Double.NEGATIVE_INFINITY) {
-                            val extended = ArrayList<Int>(prefix.size + 1).apply {
-                                addAll(prefix)
-                                add(tok)
+                        if (pBlank > Double.NEGATIVE_INFINITY) {
+                            val extScore = pBlank + tokLogP
+                            val childId = trie.findChild(nodeId, tok)
+                            if (childId >= 0) {
+                                val extSlot: Int
+                                if (trieGen[childId] == frameGen) {
+                                    extSlot = trieSlot[childId]
+                                } else {
+                                    extSlot = candCount++
+                                    trieGen[childId] = frameGen
+                                    trieSlot[childId] = extSlot
+                                    candNodeId[extSlot] = childId
+                                    candPBlank[extSlot] = Double.NEGATIVE_INFINITY
+                                    candPNonBlank[extSlot] = Double.NEGATIVE_INFINITY
+                                }
+                                candPNonBlank[extSlot] = logSumExp(candPNonBlank[extSlot], extScore)
+                            } else {
+                                val extSlot = candCount++
+                                candNodeId[extSlot] = -1
+                                candParent[extSlot] = nodeId
+                                candToken[extSlot] = tok
+                                candPBlank[extSlot] = Double.NEGATIVE_INFINITY
+                                candPNonBlank[extSlot] = extScore
                             }
-                            val extScores = nextBeam.getOrPut(extended) { BeamScores() }
-                            extScores.pNonBlank = logSumExp(extScores.pNonBlank, scores.pBlank + tokLogP)
                         }
                     } else {
-                        val extended = ArrayList<Int>(prefix.size + 1).apply {
-                            addAll(prefix)
-                            add(tok)
+                        val extScore = totalP + tokLogP
+                        val childId = trie.findChild(nodeId, tok)
+                        if (childId >= 0) {
+                            val extSlot: Int
+                            if (trieGen[childId] == frameGen) {
+                                extSlot = trieSlot[childId]
+                            } else {
+                                extSlot = candCount++
+                                trieGen[childId] = frameGen
+                                trieSlot[childId] = extSlot
+                                candNodeId[extSlot] = childId
+                                candPBlank[extSlot] = Double.NEGATIVE_INFINITY
+                                candPNonBlank[extSlot] = Double.NEGATIVE_INFINITY
+                            }
+                            candPNonBlank[extSlot] = logSumExp(candPNonBlank[extSlot], extScore)
+                        } else {
+                            val extSlot = candCount++
+                            candNodeId[extSlot] = -1
+                            candParent[extSlot] = nodeId
+                            candToken[extSlot] = tok
+                            candPBlank[extSlot] = Double.NEGATIVE_INFINITY
+                            candPNonBlank[extSlot] = extScore
                         }
-                        val extScores = nextBeam.getOrPut(extended) { BeamScores() }
-                        extScores.pNonBlank = logSumExp(extScores.pNonBlank, totalP + tokLogP)
                     }
                 }
             }
 
-            beam = if (nextBeam.size <= effectiveBeamWidth) {
-                nextBeam
+            // Cache combined logSumExp(pBlank, pNonBlank) total score once per candidate.
+            for (s in 0 until candCount) {
+                candTotal[s] = logSumExp(candPBlank[s], candPNonBlank[s])
+            }
+
+            // Bounded top-B selection; materialize new trie nodes only for surviving beams.
+            if (candCount <= effectiveBeamWidth) {
+                for (s in 0 until candCount) {
+                    val existingId = candNodeId[s]
+                    currNodes[s] = if (existingId >= 0) {
+                        existingId
+                    } else {
+                        trie.addChild(candParent[s], candToken[s])
+                    }
+                    currPBlank[s] = candPBlank[s]
+                    currPNonBlank[s] = candPNonBlank[s]
+                    currTotal[s] = candTotal[s]
+                }
+                currSize = candCount
             } else {
-                val pruned = HashMap<List<Int>, BeamScores>(effectiveBeamWidth * 2)
-                nextBeam.entries
-                    .sortedByDescending { it.value.total() }
-                    .take(effectiveBeamWidth)
-                    .forEach { (k, v) -> pruned[k] = v }
-                pruned
+                for (s in 0 until effectiveBeamWidth) {
+                    topSlots[s] = s
+                }
+                for (i in (effectiveBeamWidth ushr 1) - 1 downTo 0) {
+                    siftDownMinHeap(topSlots, candTotal, i, effectiveBeamWidth)
+                }
+                var minScore = candTotal[topSlots[0]]
+                for (s in effectiveBeamWidth until candCount) {
+                    if (candTotal[s] > minScore) {
+                        topSlots[0] = s
+                        siftDownMinHeap(topSlots, candTotal, 0, effectiveBeamWidth)
+                        minScore = candTotal[topSlots[0]]
+                    }
+                }
+                for (i in 0 until effectiveBeamWidth) {
+                    val s = topSlots[i]
+                    val existingId = candNodeId[s]
+                    currNodes[i] = if (existingId >= 0) {
+                        existingId
+                    } else {
+                        trie.addChild(candParent[s], candToken[s])
+                    }
+                    currPBlank[i] = candPBlank[s]
+                    currPNonBlank[i] = candPNonBlank[s]
+                    currTotal[i] = candTotal[s]
+                }
+                currSize = effectiveBeamWidth
             }
         }
 
-        return beam.entries
-            .sortedByDescending { it.value.total() }
-            .take(nbest)
-            .map { (tokens, scores) ->
-                val raw = piecesToText(tokens, pieces)
-                val post = BoundaryPostprocessor.postprocess(raw, boundaryRules)
+        // Sort surviving beams (at most effectiveBeamWidth) by descending cached total score.
+        val order = IntArray(currSize) { it }
+        for (i in 1 until currSize) {
+            val keyIdx = order[i]
+            val keyScore = currTotal[keyIdx]
+            var j = i - 1
+            while (j >= 0 && currTotal[order[j]] < keyScore) {
+                order[j + 1] = order[j]
+                j--
+            }
+            order[j + 1] = keyIdx
+        }
+
+        val resultCount = minOf(nbest, currSize)
+        val results = ArrayList<CtcHypothesis>(resultCount)
+        for (r in 0 until resultCount) {
+            val idx = order[r]
+            val tokens = trie.materializeTokens(currNodes[idx])
+            val raw = piecesToText(tokens, pieces)
+            val post = BoundaryPostprocessor.postprocess(raw, boundaryRules)
+            results.add(
                 CtcHypothesis(
                     tokenIds = tokens,
                     rawText = raw,
                     text = post,
-                    ctcScore = scores.total().toFloat(),
-                )
+                    ctcScore = currTotal[idx].toFloat(),
+                ),
+            )
+        }
+        return results
+    }
+
+    private fun siftDownMinHeap(heap: IntArray, scores: DoubleArray, startIdx: Int, size: Int) {
+        var idx = startIdx
+        val slot = heap[idx]
+        val score = scores[slot]
+        val half = size ushr 1
+        while (idx < half) {
+            var child = (idx shl 1) + 1
+            var childSlot = heap[child]
+            var childScore = scores[childSlot]
+            val right = child + 1
+            if (right < size) {
+                val rightSlot = heap[right]
+                val rightScore = scores[rightSlot]
+                if (rightScore < childScore) {
+                    child = right
+                    childSlot = rightSlot
+                    childScore = rightScore
+                }
             }
+            if (score <= childScore) break
+            heap[idx] = childSlot
+            idx = child
+        }
+        heap[idx] = slot
     }
 
     /**
