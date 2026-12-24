@@ -168,6 +168,7 @@
     <string name="sandbox_title">टाइपिङ अभ्यास</string>
     <string name="sandbox_hint">namaste वा dhanyabad लेखेर हेर्नुहोस्</string>
     <string name="sandbox_clear">मेटाउनुहोस्</string>
+    <string name="sandbox_show_keyboard">किबोर्ड देखाउनुहोस्</string>
     <string name="sandbox_engine_loading">शब्दकोश खुल्दैछ…</string>
 
     <!-- Layout section -->

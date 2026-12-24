@@ -19,8 +19,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.ChevronRight
@@ -41,6 +43,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -125,6 +128,7 @@ fun KeyboardHost(
     }
     val actionLabel = state.customActionLabel ?: stringResource(state.actionLabelRes)
     var moreExpanded by remember(state.panel, state.toolbarVisible) { mutableStateOf(false) }
+    var overflowToolbarActions by remember { mutableStateOf<List<ToolbarAction>>(emptyList()) }
     var searchSkinToneTarget by remember(state.panel, state.emojiSearchActive, state.emojiQuery) {
         mutableStateOf<String?>(null)
     }
@@ -146,6 +150,11 @@ fun KeyboardHost(
                 moreExpanded = moreExpanded,
                 onToggleMore = { moreExpanded = !moreExpanded },
                 onDismissMore = { moreExpanded = false },
+                onOverflowActionsChanged = { next ->
+                    if (overflowToolbarActions != next) {
+                        overflowToolbarActions = next
+                    }
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(tokens.stripHeight),
@@ -294,8 +303,14 @@ fun KeyboardHost(
 
             if (moreExpanded && state.toolbarVisible) {
                 MoreActionsOverlay(
+                    overflowActions = overflowToolbarActions,
+                    activePanel = state.panel,
                     oneHanded = state.oneHanded,
                     tokens = tokens,
+                    onToolbarAction = { toolbarAction ->
+                        moreExpanded = false
+                        dispatchToolbarAction(toolbarAction, sink)
+                    },
                     onAction = { action ->
                         moreExpanded = false
                         when (action) {
@@ -336,6 +351,7 @@ private fun TopBar(
     moreExpanded: Boolean,
     onToggleMore: () -> Unit,
     onDismissMore: () -> Unit,
+    onOverflowActionsChanged: (List<ToolbarAction>) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val tokens = LocalKeyboardTokens.current
@@ -345,41 +361,169 @@ private fun TopBar(
     val showStrip = hasSuggestions || hasUndo || state.isSecure
     var expanded by remember(state.panel, state.undo) { mutableStateOf(false) }
     val toolsShown = state.toolbarVisible && (expanded || !showStrip)
-    Row(
-        modifier = modifier.background(tokens.suggestionBackground).padding(horizontal = tokens.sidePadding),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (state.toolbarVisible && showStrip) {
-            val toggleLabel = stringResource(if (toolsShown) R.string.show_candidates else R.string.show_tools)
-            Box(
-                Modifier.size(tokens.toolbarHeight).clip(CircleShape)
-                    .clickable(role = Role.Button) {
-                        onDismissMore()
-                        expanded = !expanded
-                    }
-                    .padding(4.dp).background(tokens.accentKeyBackground, CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(if (toolsShown) Icons.Filled.ChevronRight else Icons.Filled.GridView,
-                    toggleLabel, Modifier.size(20.dp), tint = tokens.accentKeyLabel)
-            }
+    val oneHandedActive = state.oneHanded != OneHandedSide.OFF &&
+        (state.panel == ImePanel.NONE || (state.panel == ImePanel.EMOJI && state.emojiSearchActive))
+
+    BoxWithConstraints(modifier = modifier.background(tokens.suggestionBackground)) {
+        val barFraction = if (oneHandedActive) {
+            oneHandedSafeFraction(
+                widthFraction = state.oneHandedWidthFraction,
+                maxWidthDp = maxWidth.value,
+                handleWidthDp = tokens.toolbarHeight.value,
+            )
+        } else {
+            1f
         }
-        Box(Modifier.weight(1f).fillMaxHeight()) {
-            if (toolsShown) {
-                KeyboardToolbar(
-                    state = state,
-                    sink = sink,
-                    scriptLabel = scriptLabel,
-                    moreExpanded = moreExpanded,
-                    onToggleMore = onToggleMore,
-                    onDismissMore = onDismissMore,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else {
-                SuggestionStrip(state, sink, Modifier.fillMaxSize())
+        val barAlignment = when {
+            !oneHandedActive -> Alignment.CenterStart
+            state.oneHanded == OneHandedSide.LEFT -> Alignment.CenterStart
+            else -> Alignment.CenterEnd
+        }
+        Row(
+            modifier = Modifier
+                .align(barAlignment)
+                .fillMaxWidth(barFraction)
+                .fillMaxHeight()
+                .padding(horizontal = tokens.sidePadding),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (state.toolbarVisible && showStrip) {
+                val toggleLabel = stringResource(if (toolsShown) R.string.show_candidates else R.string.show_tools)
+                Box(
+                    Modifier.size(tokens.toolbarHeight).clip(CircleShape)
+                        .clickable(role = Role.Button) {
+                            onDismissMore()
+                            expanded = !expanded
+                        }
+                        .padding(4.dp).background(tokens.accentKeyBackground, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(if (toolsShown) Icons.Filled.ChevronRight else Icons.Filled.GridView,
+                        toggleLabel, Modifier.size(20.dp), tint = tokens.accentKeyLabel)
+                }
+            }
+            Box(Modifier.weight(1f).fillMaxHeight()) {
+                if (toolsShown) {
+                    KeyboardToolbar(
+                        state = state,
+                        sink = sink,
+                        scriptLabel = scriptLabel,
+                        moreExpanded = moreExpanded,
+                        onToggleMore = onToggleMore,
+                        onDismissMore = onDismissMore,
+                        onOverflowActionsChanged = onOverflowActionsChanged,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    SuggestionStrip(state, sink, Modifier.fillMaxSize())
+                }
             }
         }
     }
+}
+
+internal enum class ToolbarAction {
+    LANGUAGE,
+    EMOJI,
+    VOICE,
+    CLIPBOARD,
+    WRITE,
+    HANDWRITING,
+    LAYOUT,
+}
+
+internal data class ToolbarLayoutPlan(
+    val inlineActions: List<ToolbarAction>,
+    val overflowActions: List<ToolbarAction>,
+)
+
+internal fun eligibleToolbarActions(
+    isSecure: Boolean,
+    voiceInputAvailable: Boolean,
+): List<ToolbarAction> = buildList {
+    add(ToolbarAction.LANGUAGE)
+    add(ToolbarAction.EMOJI)
+    if (voiceInputAvailable && !isSecure) add(ToolbarAction.VOICE)
+    add(ToolbarAction.CLIPBOARD)
+    if (!isSecure) add(ToolbarAction.WRITE)
+    if (!isSecure) add(ToolbarAction.HANDWRITING)
+    add(ToolbarAction.LAYOUT)
+}
+
+internal fun planToolbarActions(
+    availableWidthDp: Float,
+    slotWidthDp: Float,
+    isSecure: Boolean,
+    voiceInputAvailable: Boolean,
+): ToolbarLayoutPlan {
+    val maxSlots = if (slotWidthDp > 0f) {
+        (availableWidthDp / slotWidthDp).toInt().coerceAtLeast(2)
+    } else {
+        2
+    }
+    val eligible = eligibleToolbarActions(
+        isSecure = isSecure,
+        voiceInputAvailable = voiceInputAvailable,
+    )
+    val inlineCapacity = (maxSlots - 1).coerceAtLeast(1)
+    return ToolbarLayoutPlan(
+        inlineActions = eligible.take(inlineCapacity),
+        overflowActions = eligible.drop(inlineCapacity),
+    )
+}
+
+private fun dispatchToolbarAction(action: ToolbarAction, sink: KeyboardActionSink) {
+    when (action) {
+        ToolbarAction.LANGUAGE -> sink.onCycleModeRequested()
+        ToolbarAction.EMOJI -> sink.onPanelRequested(ImePanel.EMOJI)
+        ToolbarAction.VOICE -> sink.onVoiceInputRequested()
+        ToolbarAction.CLIPBOARD -> sink.onPanelRequested(ImePanel.CLIPBOARD)
+        ToolbarAction.WRITE -> sink.onPanelRequested(ImePanel.WRITE)
+        ToolbarAction.HANDWRITING -> sink.onPanelRequested(ImePanel.HANDWRITING)
+        ToolbarAction.LAYOUT -> sink.onPanelRequested(ImePanel.LAYOUT)
+    }
+}
+
+private fun toolbarActionIcon(action: ToolbarAction): ImageVector = when (action) {
+    ToolbarAction.LANGUAGE -> Icons.Filled.Language
+    ToolbarAction.EMOJI -> Icons.Filled.EmojiEmotions
+    ToolbarAction.VOICE -> Icons.Filled.Mic
+    ToolbarAction.CLIPBOARD -> Icons.Filled.ContentPaste
+    ToolbarAction.WRITE -> Icons.Filled.AutoFixHigh
+    ToolbarAction.HANDWRITING -> Icons.Filled.Draw
+    ToolbarAction.LAYOUT -> Icons.Filled.Tune
+}
+
+private fun toolbarActionSelected(action: ToolbarAction, panel: ImePanel): Boolean = when (action) {
+    ToolbarAction.LANGUAGE -> false
+    ToolbarAction.EMOJI -> panel == ImePanel.EMOJI
+    ToolbarAction.VOICE -> panel == ImePanel.VOICE
+    ToolbarAction.CLIPBOARD -> panel == ImePanel.CLIPBOARD
+    ToolbarAction.WRITE -> panel == ImePanel.WRITE
+    ToolbarAction.HANDWRITING -> panel == ImePanel.HANDWRITING
+    ToolbarAction.LAYOUT -> panel == ImePanel.LAYOUT
+}
+
+@Composable
+private fun toolbarActionDescription(action: ToolbarAction, scriptLabel: String): String = when (action) {
+    ToolbarAction.LANGUAGE -> stringResource(R.string.key_change_mode, scriptLabel)
+    ToolbarAction.EMOJI -> stringResource(R.string.key_emoji)
+    ToolbarAction.VOICE -> stringResource(R.string.key_voice)
+    ToolbarAction.CLIPBOARD -> stringResource(R.string.key_clipboard)
+    ToolbarAction.WRITE -> stringResource(R.string.key_write_tools)
+    ToolbarAction.HANDWRITING -> stringResource(R.string.key_handwriting)
+    ToolbarAction.LAYOUT -> stringResource(R.string.layout_sheet_title)
+}
+
+@Composable
+private fun toolbarOverflowLabel(action: ToolbarAction): String = when (action) {
+    ToolbarAction.LANGUAGE -> stringResource(R.string.key_language_switch)
+    ToolbarAction.EMOJI -> stringResource(R.string.key_emoji)
+    ToolbarAction.VOICE -> stringResource(R.string.key_voice)
+    ToolbarAction.CLIPBOARD -> stringResource(R.string.key_clipboard)
+    ToolbarAction.WRITE -> stringResource(R.string.key_write_tools)
+    ToolbarAction.HANDWRITING -> stringResource(R.string.key_handwriting)
+    ToolbarAction.LAYOUT -> stringResource(R.string.key_layout)
 }
 
 @Composable
@@ -390,80 +534,39 @@ private fun KeyboardToolbar(
     moreExpanded: Boolean,
     onToggleMore: () -> Unit,
     onDismissMore: () -> Unit,
+    onOverflowActionsChanged: (List<ToolbarAction>) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val tokens = LocalKeyboardTokens.current
-    Row(
-        modifier = modifier,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-            ToolbarIconButton(
-                icon = Icons.Filled.Language,
-                description = stringResource(R.string.key_change_mode, scriptLabel),
-                tokens = tokens,
-                onClick = { onDismissMore(); sink.onCycleModeRequested() },
+    BoxWithConstraints(modifier = modifier) {
+        val plan = remember(maxWidth, tokens.toolbarHeight, state.isSecure, state.voiceInputAvailable) {
+            planToolbarActions(
+                availableWidthDp = maxWidth.value,
+                slotWidthDp = tokens.toolbarHeight.value,
+                isSecure = state.isSecure,
+                voiceInputAvailable = state.voiceInputAvailable,
             )
         }
-        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-            ToolbarIconButton(
-                icon = Icons.Filled.EmojiEmotions,
-                description = stringResource(R.string.key_emoji),
-                tokens = tokens,
-                selected = state.panel == ImePanel.EMOJI,
-                onClick = { onDismissMore(); sink.onPanelRequested(ImePanel.EMOJI) },
-            )
+        SideEffect {
+            onOverflowActionsChanged(plan.overflowActions)
         }
-        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-            ToolbarIconButton(
-                icon = Icons.Filled.ContentPaste,
-                description = stringResource(R.string.key_clipboard),
-                tokens = tokens,
-                selected = state.panel == ImePanel.CLIPBOARD,
-                onClick = { onDismissMore(); sink.onPanelRequested(ImePanel.CLIPBOARD) },
-            )
-        }
-        if (!state.isSecure) {
-            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+        Row(
+            modifier = Modifier.fillMaxSize(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            plan.inlineActions.forEach { action ->
                 ToolbarIconButton(
-                    icon = Icons.Filled.AutoFixHigh,
-                    description = stringResource(R.string.key_write_tools),
+                    icon = toolbarActionIcon(action),
+                    description = toolbarActionDescription(action, scriptLabel),
                     tokens = tokens,
-                    selected = state.panel == ImePanel.WRITE,
-                    onClick = { onDismissMore(); sink.onPanelRequested(ImePanel.WRITE) },
+                    selected = toolbarActionSelected(action, state.panel),
+                    onClick = {
+                        onDismissMore()
+                        dispatchToolbarAction(action, sink)
+                    },
                 )
             }
-            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                ToolbarIconButton(
-                    icon = Icons.Filled.Draw,
-                    description = stringResource(R.string.key_handwriting),
-                    tokens = tokens,
-                    selected = state.panel == ImePanel.HANDWRITING,
-                    onClick = { onDismissMore(); sink.onPanelRequested(ImePanel.HANDWRITING) },
-                )
-            }
-        }
-        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-            ToolbarIconButton(
-                icon = Icons.Filled.Tune,
-                description = stringResource(R.string.layout_sheet_title),
-                tokens = tokens,
-                selected = state.panel == ImePanel.LAYOUT,
-                onClick = { onDismissMore(); sink.onPanelRequested(ImePanel.LAYOUT) },
-            )
-        }
-        if (state.voiceInputAvailable && !state.isSecure) {
-            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                ToolbarIconButton(
-                    icon = Icons.Filled.Mic,
-                    description = stringResource(R.string.key_voice),
-                    tokens = tokens,
-                    selected = state.panel == ImePanel.VOICE,
-                    onClick = { onDismissMore(); sink.onVoiceInputRequested() },
-                )
-            }
-        }
-        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
             ToolbarIconButton(
                 icon = Icons.Filled.MoreHoriz,
                 description = stringResource(R.string.key_more_actions),
@@ -504,8 +607,11 @@ internal fun moreMenuActions(oneHanded: OneHandedSide): List<MoreMenuAction> = b
  */
 @Composable
 private fun MoreActionsOverlay(
+    overflowActions: List<ToolbarAction>,
+    activePanel: ImePanel,
     oneHanded: OneHandedSide,
     tokens: KeyboardTokens,
+    onToolbarAction: (ToolbarAction) -> Unit,
     onAction: (MoreMenuAction) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
@@ -531,8 +637,44 @@ private fun MoreActionsOverlay(
                 .clip(MoreMenuCardShape)
                 .background(tokens.panelSurface)
                 .border(1.dp, tokens.divider, MoreMenuCardShape)
+                .verticalScroll(rememberScrollState())
                 .padding(vertical = 4.dp),
         ) {
+            if (overflowActions.isNotEmpty()) {
+                overflowActions.forEach { toolbarAction ->
+                    val selected = toolbarActionSelected(toolbarAction, activePanel)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 44.dp)
+                            .background(if (selected) tokens.functionKeyBackground else Color.Transparent)
+                            .clickable(role = Role.Button) { onToolbarAction(toolbarAction) }
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = toolbarActionIcon(toolbarAction),
+                            contentDescription = null,
+                            tint = if (selected) tokens.iconTintActive else tokens.iconTint,
+                            modifier = Modifier.size(19.dp),
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            text = toolbarOverflowLabel(toolbarAction),
+                            color = if (selected) tokens.iconTintActive else tokens.keyLabel,
+                            fontSize = 14.sp,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp)
+                        .height(1.dp)
+                        .background(tokens.divider),
+                )
+            }
             actions.forEach { action ->
                 val (icon, labelRes) = when (action) {
                     MoreMenuAction.ENABLE_ONE_HANDED -> Icons.Filled.ViewWeek to R.string.key_one_handed
@@ -606,6 +748,16 @@ private fun ToolbarIconButton(
  * The two handles expand back to full width and flip the side without leaving
  * the keyboard.
  */
+internal fun oneHandedSafeFraction(
+    widthFraction: Float,
+    maxWidthDp: Float,
+    handleWidthDp: Float = 48f,
+): Float {
+    val fraction = widthFraction.coerceIn(0.6f, 0.92f)
+    if (maxWidthDp <= 0f) return fraction
+    return fraction.coerceAtMost((1f - handleWidthDp / maxWidthDp).coerceIn(0.6f, 0.92f))
+}
+
 @Composable
 private fun OneHandedFrame(
     side: OneHandedSide,
@@ -620,10 +772,13 @@ private fun OneHandedFrame(
         content()
         return
     }
-    val fraction = widthFraction.coerceIn(0.6f, 0.92f)
     BoxWithConstraints(modifier.fillMaxSize()) {
         val left = side == OneHandedSide.LEFT
-        val safeFraction = fraction.coerceAtMost((1f - 48.dp / maxWidth).coerceIn(0.6f, 0.92f))
+        val safeFraction = oneHandedSafeFraction(
+            widthFraction = widthFraction,
+            maxWidthDp = maxWidth.value,
+            handleWidthDp = tokens.toolbarHeight.value,
+        )
         Box(Modifier.align(if (left) Alignment.CenterStart else Alignment.CenterEnd)
             .fillMaxWidth(safeFraction).fillMaxHeight()) { content() }
         Column(

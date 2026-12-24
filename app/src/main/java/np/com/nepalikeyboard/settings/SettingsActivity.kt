@@ -150,7 +150,12 @@ private fun SettingsShell(snapshot: SettingsSnapshot) {
                                     }
                                 }
                             } else when (page) {
-                                Detail.PRACTICE -> TypingScreen()
+                                Detail.PRACTICE -> TypingScreen(
+                                    onOpenSettings = {
+                                        detail = null
+                                        tab = Tab.SETTINGS
+                                    },
+                                )
                                 Detail.GUIDE -> PhoneticGuideScreen()
                                 Detail.LAYOUT -> LayoutScreen(snapshot, writer)
                                 Detail.TYPING -> TypingPreferences(snapshot, writer)
