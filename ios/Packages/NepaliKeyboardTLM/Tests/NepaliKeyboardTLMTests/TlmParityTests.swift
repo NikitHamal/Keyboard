@@ -844,4 +844,288 @@ final class TlmParityTests: XCTestCase {
         XCTAssertEqual(altRoman("4k"), "4k")
         XCTAssertEqual(altRoman("mp3"), "mp3")
     }
+
+    // MARK: - GGUF v3 weight loader tests
+
+    private static func appendUInt32LE(_ value: UInt32, to data: inout Data) {
+        var le = value.littleEndian
+        withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+    }
+
+    private static func appendUInt64LE(_ value: UInt64, to data: inout Data) {
+        var le = value.littleEndian
+        withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+    }
+
+    private static func appendFloat32LE(_ value: Float, to data: inout Data) {
+        appendUInt32LE(value.bitPattern, to: &data)
+    }
+
+    private static func appendGgufString(_ string: String, to data: inout Data) {
+        let utf8 = Array(string.utf8)
+        appendUInt64LE(UInt64(utf8.count), to: &data)
+        data.append(contentsOf: utf8)
+    }
+
+    private static func floatData(_ values: [Float]) -> Data {
+        var out = Data(capacity: values.count * 4)
+        for v in values {
+            appendFloat32LE(v, to: &out)
+        }
+        return out
+    }
+
+    private static func int8Data(_ values: [Int8]) -> Data {
+        Data(values.map { UInt8(bitPattern: $0) })
+    }
+
+    private static func buildSyntheticGguf(
+        version: UInt32 = 3,
+        kvEntries: [(key: String, vtype: UInt32, payload: Data)] = [],
+        tensors: [(name: String, ne: [UInt64], ggmlType: UInt32, offsetOverride: UInt64?, payload: Data)],
+        alignment: Int = 32
+    ) -> Data {
+        var out = Data("GGUF".utf8)
+        appendUInt32LE(version, to: &out)
+        appendUInt64LE(UInt64(tensors.count), to: &out)
+        appendUInt64LE(UInt64(kvEntries.count), to: &out)
+
+        for kv in kvEntries {
+            appendGgufString(kv.key, to: &out)
+            appendUInt32LE(kv.vtype, to: &out)
+            out.append(kv.payload)
+        }
+
+        var runningOffset: UInt64 = 0
+        var tensorPayloads: [Data] = []
+        tensorPayloads.reserveCapacity(tensors.count)
+        let alignU64 = UInt64(max(1, alignment))
+
+        for t in tensors {
+            let off = t.offsetOverride ?? runningOffset
+            appendGgufString(t.name, to: &out)
+            appendUInt32LE(UInt32(t.ne.count), to: &out)
+            for d in t.ne {
+                appendUInt64LE(d, to: &out)
+            }
+            appendUInt32LE(t.ggmlType, to: &out)
+            appendUInt64LE(off, to: &out)
+
+            if t.offsetOverride == nil {
+                var padded = t.payload
+                let rem = padded.count % alignment
+                if rem != 0 {
+                    padded.append(Data(repeating: 0, count: alignment - rem))
+                }
+                tensorPayloads.append(padded)
+                runningOffset += UInt64(padded.count)
+                XCTAssertEqual(runningOffset % alignU64, 0)
+            } else {
+                tensorPayloads.append(t.payload)
+            }
+        }
+
+        let headerRem = out.count % alignment
+        if headerRem != 0 {
+            out.append(Data(repeating: 0, count: alignment - headerRem))
+        }
+        for payload in tensorPayloads {
+            out.append(payload)
+        }
+        return out
+    }
+
+    func testGgufV3AssetLoadingAndAliasing() throws {
+        let dir = Self.assetsDirURL()
+
+        let s2sWeights = try TlmWeights(contentsOf: dir.appendingPathComponent("s2s.q8_0.gguf"))
+        let se = try s2sWeights.get("se.weight")
+        XCTAssertEqual(se.kind, 0)
+        XCTAssertEqual(se.dims, [29, 256])
+        XCTAssertEqual(se.f?.count, 29 * 256)
+
+        let qWeight = try s2sWeights.get("enc.0.att.q.weight")
+        XCTAssertEqual(qWeight.kind, 1)
+        XCTAssertEqual(qWeight.dims, [256, 256])
+        XCTAssertNil(qWeight.f)
+        XCTAssertGreaterThan(qWeight.qOffset, 0)
+        XCTAssertLessThanOrEqual(qWeight.qOffset + qWeight.count, s2sWeights.data.count)
+        XCTAssertGreaterThan(abs(qWeight.scale), 0)
+
+        let ctxWeights = try TlmWeights(contentsOf: dir.appendingPathComponent("ctx.q8_0.gguf"))
+        let emb = try ctxWeights.get("emb")
+        let embWeight = try ctxWeights.get("emb.weight")
+        XCTAssertEqual(emb.kind, 2)
+        XCTAssertEqual(emb.dims, [32768, 96])
+        XCTAssertEqual(emb.rowScale?.count, 32768)
+        XCTAssertNil(emb.f)
+        XCTAssertEqual(emb.qOffset, embWeight.qOffset)
+        XCTAssertLessThanOrEqual(emb.qOffset + emb.count, ctxWeights.data.count)
+
+        let pos = try ctxWeights.get("pos")
+        let posWeight = try ctxWeights.get("pos.weight")
+        XCTAssertEqual(pos.kind, 0)
+        XCTAssertEqual(pos.dims, [11, 96])
+        XCTAssertEqual(pos.f?.count, 11 * 96)
+        XCTAssertEqual(pos.f, posWeight.f)
+    }
+
+    func testGgufV3ParsingAndErrorHandling() throws {
+        // 1. Valid synthetic GGUF v3 with custom alignment (64), string/array KVs, F32, I8 scalar, I8 per-row, and aliases
+        var alignPayload = Data()
+        Self.appendUInt32LE(64, to: &alignPayload)
+        var strPayload = Data()
+        Self.appendGgufString("tlm_test", to: &strPayload)
+        var arrPayload = Data()
+        Self.appendUInt32LE(4, to: &arrPayload) // elemType = UINT32
+        Self.appendUInt64LE(2, to: &arrPayload) // count = 2
+        Self.appendUInt32LE(10, to: &arrPayload)
+        Self.appendUInt32LE(20, to: &arrPayload)
+
+        let validV3 = Self.buildSyntheticGguf(
+            version: 3,
+            kvEntries: [
+                ("general.alignment", 4, alignPayload),
+                ("general.architecture", 8, strPayload),
+                ("tlm.extra_ids", 9, arrPayload),
+            ],
+            tensors: [
+                ("lin.weight", [3, 2], 24, nil, Self.int8Data([2, -4, 6, -8, 10, -12])),
+                ("lin.scale", [1], 0, nil, Self.floatData([0.5])),
+                ("emb.weight", [2, 2], 24, nil, Self.int8Data([1, 2, -3, 4])),
+                ("emb.scale", [2], 0, nil, Self.floatData([0.25, 0.5])),
+                ("pos.weight", [2, 2], 0, nil, Self.floatData([1.0, 2.0, 3.0, 4.0])),
+            ],
+            alignment: 64
+        )
+        let weightsV3 = try TlmWeights(data: validV3)
+        let lin = try weightsV3.get("lin.weight")
+        XCTAssertEqual(lin.kind, 1)
+        XCTAssertEqual(lin.dims, [2, 3]) // reversed from GGML [ne0=3, ne1=2]
+        XCTAssertNil(lin.f)
+        XCTAssertEqual(lin.scale, 0.5)
+        XCTAssertEqual(try weightsV3.f("lin.weight"), [1.0, -2.0, 3.0, -4.0, 5.0, -6.0])
+
+        let emb = try weightsV3.get("emb")
+        XCTAssertEqual(emb.kind, 2)
+        XCTAssertEqual(emb.dims, [2, 2])
+        XCTAssertEqual(emb.rowScale, [0.25, 0.5])
+        XCTAssertEqual(try weightsV3.f("pos"), [1.0, 2.0, 3.0, 4.0])
+
+        // 2. Valid GGUF v2 is also accepted
+        let validV2 = Self.buildSyntheticGguf(
+            version: 2,
+            tensors: [("bias", [2], 0, nil, Self.floatData([1.5, -2.5]))]
+        )
+        let weightsV2 = try TlmWeights(data: validV2)
+        XCTAssertEqual(try weightsV2.f("bias"), [1.5, -2.5])
+
+        // 3. Unsupported GGUF versions (outside 2 and 3) are rejected
+        for badVersion in [UInt32(1), UInt32(4)] {
+            let badVerData = Self.buildSyntheticGguf(version: badVersion, tensors: [])
+            XCTAssertThrowsError(try TlmWeights(data: badVerData)) { error in
+                guard case TlmWeightsError.unsupportedVersion(let v) = error else {
+                    XCTFail("Expected unsupportedVersion(\(badVersion)), got \(error)")
+                    return
+                }
+                XCTAssertEqual(v, badVersion)
+            }
+        }
+
+        // 4. Bad magic is rejected
+        XCTAssertThrowsError(try TlmWeights(data: Data("NOPE1234".utf8))) { error in
+            guard case TlmWeightsError.badMagic = error else {
+                XCTFail("Expected badMagic, got \(error)")
+                return
+            }
+        }
+
+        // 5. Truncated buffers are rejected (empty, short magic, short header, mid-KV, and mid-tensor payload past padding)
+        for truncated in [
+            Data(),
+            Data("GGU".utf8),
+            Data("GGUF\u{03}\u{00}\u{00}\u{00}".utf8),
+            validV3.prefix(30),
+            validV3.prefix(validV3.count - 50),
+        ] {
+            XCTAssertThrowsError(try TlmWeights(data: Data(truncated))) { error in
+                guard case TlmWeightsError.truncated = error else {
+                    XCTFail("Expected truncated for len=\(truncated.count), got \(error)")
+                    return
+                }
+            }
+        }
+
+        // 6. Unsupported GGML tensor type is rejected
+        let badTypeData = Self.buildSyntheticGguf(
+            tensors: [("bad.weight", [4], 8, nil, Data(repeating: 0, count: 16))]
+        )
+        XCTAssertThrowsError(try TlmWeights(data: badTypeData)) { error in
+            guard case TlmWeightsError.unsupportedTensorType(let t, let name) = error else {
+                XCTFail("Expected unsupportedTensorType, got \(error)")
+                return
+            }
+            XCTAssertEqual(t, 8)
+            XCTAssertEqual(name, "bad.weight")
+        }
+
+        // 7. Unaligned tensor offset is rejected
+        let unalignedData = Self.buildSyntheticGguf(
+            tensors: [("bias", [1], 0, 1, Data(repeating: 0, count: 32))]
+        )
+        XCTAssertThrowsError(try TlmWeights(data: unalignedData)) { error in
+            guard case TlmWeightsError.invalidLayout = error else {
+                XCTFail("Expected invalidLayout for unaligned offset, got \(error)")
+                return
+            }
+        }
+
+        // 8. Out-of-bounds tensor offset is rejected
+        let oobData = Self.buildSyntheticGguf(
+            tensors: [("bias", [1], 0, 1024, Data(repeating: 0, count: 32))]
+        )
+        XCTAssertThrowsError(try TlmWeights(data: oobData)) { error in
+            guard case TlmWeightsError.truncated = error else {
+                XCTFail("Expected truncated for out-of-bounds offset, got \(error)")
+                return
+            }
+        }
+
+        // 9. I8 tensor without a matching .scale tensor is rejected
+        let missingScaleData = Self.buildSyntheticGguf(
+            tensors: [("orphan.weight", [2, 2], 24, nil, Self.int8Data([1, 2, 3, 4]))]
+        )
+        XCTAssertThrowsError(try TlmWeights(data: missingScaleData)) { error in
+            guard case TlmWeightsError.missingTensor(let name) = error else {
+                XCTFail("Expected missingTensor for missing .scale, got \(error)")
+                return
+            }
+            XCTAssertEqual(name, "orphan.scale")
+        }
+    }
+
+    func testTlmLoaderFallsBackToTlmwWhenGgufMissing() throws {
+        let dir = Self.assetsDirURL()
+        var requested: [String] = []
+        let result = try TlmLoader.load(readData: { name in
+            requested.append(name)
+            if name == "s2s.q8_0.gguf" || name == "ctx.q8_0.gguf" {
+                throw TlmLoaderError.missingAsset(name)
+            }
+            let mappedName: String
+            switch name {
+            case "s2s.tlmw": mappedName = "s2s.q8_0.gguf"
+            case "ctx.tlmw": mappedName = "ctx.q8_0.gguf"
+            default: mappedName = name
+            }
+            return try Data(contentsOf: dir.appendingPathComponent(mappedName), options: .mappedIfSafe)
+        })
+
+        XCTAssertTrue(requested.contains("s2s.q8_0.gguf"))
+        XCTAssertTrue(requested.contains("s2s.tlmw"))
+        XCTAssertTrue(requested.contains("ctx.q8_0.gguf"))
+        XCTAssertTrue(requested.contains("ctx.tlmw"))
+        XCTAssertNotNil(result.engine.prefixes)
+        XCTAssertEqual(try result.engine.transliterate("ghar ko"), "घरको")
+    }
 }
