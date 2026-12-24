@@ -269,6 +269,12 @@ internal class KeyboardController(
             // value and the on-screen height in step without waiting for DataStore.
             host.applyKeyboardHeightScale(settings.keyboardHeightScale)
         }
+        if (settings.voiceDownloadWifiOnly != previous.voiceDownloadWifiOnly &&
+            panel == ImePanel.VOICE &&
+            voiceDownloadProgress.isActive
+        ) {
+            applyVoiceDownloadProgress(voiceDownloadProgress)
+        }
         syncClipboardObservation()
         publish(layout = layoutForCurrentState())
     }
@@ -1843,6 +1849,10 @@ internal class KeyboardController(
             downloadedMb = initialProgress.downloadedMb,
             totalMb = initialProgress.totalMb,
             systemFallbackAvailable = fallbackAvailable,
+            waitingForWifi = isVoiceDownloadWaitingForWifi(
+                progress = initialProgress,
+                wifiOnly = snapshot.voiceDownloadWifiOnly,
+            ),
         )
         runtime.startVoiceModelDownload(wifiOnly = snapshot.voiceDownloadWifiOnly)
     }
@@ -1932,46 +1942,39 @@ internal class KeyboardController(
         voiceDownloadProgress = progress
         if (panel != ImePanel.VOICE) return
         val fallbackAvailable = host.hasVoiceInputMethod()
-        when (progress.phase) {
-            np.com.nepalikeyboard.asr.ModelDownloadPhase.ENQUEUED,
-            np.com.nepalikeyboard.asr.ModelDownloadPhase.RUNNING,
-            -> {
+        when (
+            val action = resolveVoiceDownloadAction(
+                previous = previous,
+                progress = progress,
+                currentVoiceStatus = voice.status,
+                wifiOnly = snapshot.voiceDownloadWifiOnly,
+                modelReady = runtime.isAsrModelReady(),
+            )
+        ) {
+            is VoiceDownloadAction.ShowDownloading -> {
                 voiceManager.showDownloadingModel(
-                    progress = progress.fraction,
-                    downloadedMb = progress.downloadedMb,
-                    totalMb = progress.totalMb,
+                    progress = action.progress,
+                    downloadedMb = action.downloadedMb,
+                    totalMb = action.totalMb,
+                    systemFallbackAvailable = fallbackAvailable,
+                    waitingForWifi = action.waitingForWifi,
+                )
+            }
+
+            VoiceDownloadAction.StartVoice -> startBuiltInVoice()
+
+            is VoiceDownloadAction.ShowError -> {
+                voiceManager.showError(
+                    errorCode = action.errorCode,
                     systemFallbackAvailable = fallbackAvailable,
                 )
             }
 
-            np.com.nepalikeyboard.asr.ModelDownloadPhase.SUCCEEDED -> {
-                if (voice.status == VoiceStatus.DOWNLOADING_MODEL ||
-                    voice.status == VoiceStatus.MODEL_NOT_DOWNLOADED
-                ) {
-                    startBuiltInVoice()
-                }
+            VoiceDownloadAction.ShowModelNotDownloaded -> {
+                voiceManager.showModelNotDownloaded(systemFallbackAvailable = fallbackAvailable)
             }
 
-            np.com.nepalikeyboard.asr.ModelDownloadPhase.FAILED -> {
-                if (previous.isActive || voice.status == VoiceStatus.DOWNLOADING_MODEL) {
-                    voiceManager.showError(
-                        errorCode = VoiceErrorCode.DOWNLOAD_NETWORK_ERROR,
-                        systemFallbackAvailable = fallbackAvailable,
-                    )
-                }
-            }
-
-            np.com.nepalikeyboard.asr.ModelDownloadPhase.CANCELLED,
-            np.com.nepalikeyboard.asr.ModelDownloadPhase.IDLE,
-            -> {
-                if (voice.status == VoiceStatus.DOWNLOADING_MODEL) {
-                    if (runtime.isAsrModelReady()) {
-                        startBuiltInVoice()
-                    } else {
-                        voiceManager.showModelNotDownloaded(systemFallbackAvailable = fallbackAvailable)
-                    }
-                }
-            }
+            VoiceDownloadAction.None -> Unit
         }
     }
 
@@ -1992,6 +1995,10 @@ internal class KeyboardController(
                     downloadedMb = voiceDownloadProgress.downloadedMb,
                     totalMb = voiceDownloadProgress.totalMb,
                     systemFallbackAvailable = fallbackAvailable,
+                    waitingForWifi = isVoiceDownloadWaitingForWifi(
+                        progress = voiceDownloadProgress,
+                        wifiOnly = snapshot.voiceDownloadWifiOnly,
+                    ),
                 )
             } else {
                 voiceManager.showModelNotDownloaded(systemFallbackAvailable = fallbackAvailable)
@@ -2670,6 +2677,79 @@ internal class KeyboardController(
                 tlmBestText ?: bestCommitForm ?: phoneticFallback.ifEmpty { roman }
             } else {
                 composingFieldText
+            }
+        }
+
+        internal sealed interface VoiceDownloadAction {
+            data class ShowDownloading(
+                val progress: Float,
+                val downloadedMb: Int,
+                val totalMb: Int,
+                val waitingForWifi: Boolean,
+            ) : VoiceDownloadAction
+
+            data object StartVoice : VoiceDownloadAction
+
+            data class ShowError(val errorCode: VoiceErrorCode) : VoiceDownloadAction
+
+            data object ShowModelNotDownloaded : VoiceDownloadAction
+
+            data object None : VoiceDownloadAction
+        }
+
+        internal fun isVoiceDownloadWaitingForWifi(
+            progress: np.com.nepalikeyboard.asr.ModelDownloadProgress,
+            wifiOnly: Boolean,
+        ): Boolean = progress.phase == np.com.nepalikeyboard.asr.ModelDownloadPhase.ENQUEUED && wifiOnly
+
+        internal fun resolveVoiceDownloadAction(
+            previous: np.com.nepalikeyboard.asr.ModelDownloadProgress,
+            progress: np.com.nepalikeyboard.asr.ModelDownloadProgress,
+            currentVoiceStatus: VoiceStatus,
+            wifiOnly: Boolean,
+            modelReady: Boolean,
+        ): VoiceDownloadAction = when (progress.phase) {
+            np.com.nepalikeyboard.asr.ModelDownloadPhase.ENQUEUED,
+            np.com.nepalikeyboard.asr.ModelDownloadPhase.RUNNING,
+            -> VoiceDownloadAction.ShowDownloading(
+                progress = progress.fraction,
+                downloadedMb = progress.downloadedMb,
+                totalMb = progress.totalMb,
+                waitingForWifi = isVoiceDownloadWaitingForWifi(progress, wifiOnly),
+            )
+
+            np.com.nepalikeyboard.asr.ModelDownloadPhase.SUCCEEDED -> {
+                if (currentVoiceStatus == VoiceStatus.DOWNLOADING_MODEL ||
+                    currentVoiceStatus == VoiceStatus.MODEL_NOT_DOWNLOADED
+                ) {
+                    VoiceDownloadAction.StartVoice
+                } else {
+                    VoiceDownloadAction.None
+                }
+            }
+
+            np.com.nepalikeyboard.asr.ModelDownloadPhase.FAILED -> {
+                if (previous.isActive || currentVoiceStatus == VoiceStatus.DOWNLOADING_MODEL) {
+                    VoiceDownloadAction.ShowError(
+                        errorCode = progress.errorCode ?: VoiceErrorCode.DOWNLOAD_NETWORK_ERROR,
+                    )
+                } else {
+                    VoiceDownloadAction.None
+                }
+            }
+
+            np.com.nepalikeyboard.asr.ModelDownloadPhase.CANCELLED,
+            np.com.nepalikeyboard.asr.ModelDownloadPhase.IDLE,
+            -> {
+                if (currentVoiceStatus == VoiceStatus.DOWNLOADING_MODEL) {
+                    if (modelReady) {
+                        VoiceDownloadAction.StartVoice
+                    } else {
+                        VoiceDownloadAction.ShowModelNotDownloaded
+                    }
+                } else {
+                    VoiceDownloadAction.None
+                }
             }
         }
 
