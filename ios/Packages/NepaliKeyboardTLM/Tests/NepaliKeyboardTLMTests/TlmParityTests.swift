@@ -844,4 +844,223 @@ final class TlmParityTests: XCTestCase {
         XCTAssertEqual(altRoman("4k"), "4k")
         XCTAssertEqual(altRoman("mp3"), "mp3")
     }
+
+    private static func referenceAttend(
+        q: [Float], qo: Int,
+        k: [Float], v: [Float],
+        n: Int,
+        heads: Int, d: Int,
+        skip: [Bool]? = nil
+    ) -> [Float] {
+        var expected = [Float](repeating: 0, count: d)
+        guard n > 0, heads > 0, d > 0 else { return expected }
+        let dk = d / heads
+        guard dk > 0 else { return expected }
+        let scale = 1.0 / sqrtf(Float(dk))
+        for h in 0..<heads {
+            let ho = h * dk
+            var scores = [Float](repeating: -3.4e38, count: n)
+            var mx: Float = -3.4e38
+            for j in 0..<n {
+                if let skip = skip, skip[j] { continue }
+                var sum: Float = 0
+                for i in 0..<dk {
+                    sum += q[qo + ho + i] * k[j * d + ho + i]
+                }
+                let s = sum * scale
+                scores[j] = s
+                if s > mx { mx = s }
+            }
+            var weights = [Float](repeating: 0, count: n)
+            var z: Float = 0
+            for j in 0..<n {
+                if let skip = skip, skip[j] { continue }
+                let e = expf(scores[j] - mx)
+                weights[j] = e
+                z += e
+            }
+            let inv = 1.0 / z
+            for i in 0..<dk {
+                var acc: Float = 0
+                for j in 0..<n {
+                    let w = weights[j]
+                    if w == 0 { continue }
+                    acc += w * v[j * d + ho + i]
+                }
+                expected[ho + i] = acc * inv
+            }
+        }
+        return expected
+    }
+
+    private static func deterministicFloats(count: Int, seed: UInt64) -> [Float] {
+        var state = seed
+        var result = [Float](repeating: 0, count: count)
+        for i in 0..<count {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            let bits = UInt32(truncatingIfNeeded: state >> 32)
+            result[i] = (Float(bits) / Float(UInt32.max)) * 2.0 - 1.0
+        }
+        return result
+    }
+
+    func testAttendMatchesReferenceWithoutSkip() {
+        let d = 256
+        let heads = 8
+        let n = 16
+        let q = Self.deterministicFloats(count: 3 * d, seed: 0x1234_5678)
+        let k = Self.deterministicFloats(count: n * d, seed: 0x9ABC_DEF0)
+        let v = Self.deterministicFloats(count: n * d, seed: 0x0FED_CBA9)
+        let qo = 2 * d
+        let oo = d
+        let sentinel: Float = -123.5
+        var out = [Float](repeating: sentinel, count: 3 * d)
+        var sc = [Float](repeating: 0, count: n)
+
+        TlmNn.attend(
+            q: q, qo: qo,
+            k: k, v: v,
+            n: n,
+            out: &out, oo: oo,
+            heads: heads, d: d,
+            sc: &sc
+        )
+
+        let expected = Self.referenceAttend(q: q, qo: qo, k: k, v: v, n: n, heads: heads, d: d)
+        for i in 0..<d {
+            XCTAssertEqual(out[oo + i], expected[i], accuracy: 1e-5, "Mismatch at output index \(i)")
+        }
+        for i in 0..<oo {
+            XCTAssertEqual(out[i], sentinel, "Prefix sentinel modified at index \(i)")
+        }
+        for i in (oo + d)..<out.count {
+            XCTAssertEqual(out[i], sentinel, "Suffix sentinel modified at index \(i)")
+        }
+    }
+
+    func testAttendMatchesReferenceWithSkipMask() {
+        let d = 128
+        let heads = 4
+        let n = 11
+        let q = Self.deterministicFloats(count: 3 * d, seed: 0xCAFE_BABE)
+        var k = Self.deterministicFloats(count: n * d, seed: 0xDEAD_BEEF)
+        var v = Self.deterministicFloats(count: n * d, seed: 0xFACE_B00C)
+        let skip = [true, true, false, false, true, false, false, false, true, true, true]
+
+        // Poison skipped key/value rows so any accidental read fails loudly.
+        for j in 0..<n where skip[j] {
+            for i in 0..<d {
+                k[j * d + i] = 1e12
+                v[j * d + i] = -1e12
+            }
+        }
+
+        let qo = d
+        let oo = 0
+        var out = [Float](repeating: 7.0, count: d)
+        var sc = [Float](repeating: 0, count: n)
+
+        TlmNn.attend(
+            q: q, qo: qo,
+            k: k, v: v,
+            n: n,
+            out: &out, oo: oo,
+            heads: heads, d: d,
+            sc: &sc,
+            skip: skip
+        )
+
+        let expected = Self.referenceAttend(q: q, qo: qo, k: k, v: v, n: n, heads: heads, d: d, skip: skip)
+        for i in 0..<d {
+            XCTAssertEqual(out[i], expected[i], accuracy: 1e-5, "Masked mismatch at output index \(i)")
+        }
+    }
+
+    func testAttendHandlesZeroLengthAndEmptyInputs() {
+        var out: [Float] = [1, 2, 3, 4]
+        var sc: [Float] = [0, 0]
+        let q: [Float] = [1, 2, 3, 4]
+        let k: [Float] = [1, 2, 3, 4]
+        let v: [Float] = [1, 2, 3, 4]
+
+        TlmNn.attend(q: q, qo: 0, k: k, v: v, n: 0, out: &out, oo: 0, heads: 2, d: 4, sc: &sc)
+        XCTAssertEqual(out, [1, 2, 3, 4])
+
+        var emptyOut: [Float] = []
+        var emptySc: [Float] = []
+        TlmNn.attend(q: [], qo: 0, k: [], v: [], n: 0, out: &emptyOut, oo: 0, heads: 2, d: 4, sc: &emptySc)
+        XCTAssertTrue(emptyOut.isEmpty)
+
+        TlmNn.attend(q: [], qo: 0, k: k, v: v, n: 1, out: &out, oo: 0, heads: 2, d: 4, sc: &sc)
+        XCTAssertEqual(out, [1, 2, 3, 4])
+    }
+
+    func testAttendLatencyBenchmark() throws {
+        let d = 256
+        let heads = 8
+        let n = 34
+        let iterations = 4000
+        let q = Self.deterministicFloats(count: d, seed: 0x1111_2222)
+        let k = Self.deterministicFloats(count: n * d, seed: 0x3333_4444)
+        let v = Self.deterministicFloats(count: n * d, seed: 0x5555_6666)
+        var out = [Float](repeating: 0, count: d)
+        var sc = [Float](repeating: 0, count: n)
+
+        // Warmup
+        for _ in 0..<100 {
+            TlmNn.attend(q: q, qo: 0, k: k, v: v, n: n, out: &out, oo: 0, heads: heads, d: d, sc: &sc)
+        }
+
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        var checksum: Float = 0
+        for _ in 0..<iterations {
+            TlmNn.attend(q: q, qo: 0, k: k, v: v, n: n, out: &out, oo: 0, heads: heads, d: d, sc: &sc)
+            checksum += out[0]
+        }
+        let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000.0
+        let usPerCall = (elapsedMs * 1000.0) / Double(iterations)
+        print(String(format: "[BENCH] TlmNn.attend (d=%d, h=%d, n=%d, iters=%d): %.2f ms (%.3f us/call, checksum=%.4f)", d, heads, n, iterations, elapsedMs, usPerCall, checksum))
+        XCTAssertTrue(checksum.isFinite)
+
+        if let benchDirPath = ProcessInfo.processInfo.environment["TLM_BENCH_ASSETS_DIR"] {
+            let benchDir = URL(fileURLWithPath: benchDirPath, isDirectory: true)
+            let cfgData = try Data(contentsOf: benchDir.appendingPathComponent("config.json"))
+            let vocabData = try Data(contentsOf: benchDir.appendingPathComponent("vocab.json"))
+            let s2sData = try Data(contentsOf: benchDir.appendingPathComponent("s2s.tlmw"))
+            let cfg = try JSONSerialization.jsonObject(with: cfgData) as! [String: Any]
+            let vocab = try JSONSerialization.jsonObject(with: vocabData) as! [String: Any]
+            let m = cfg["cfg"] as! [String: Any]
+            let srcVocab = vocab["src"] as! [String]
+            let tgtVocab = vocab["tgt"] as! [String]
+            let neural = try SwiftNeural(
+                data: s2sData,
+                vocabSrc: srcVocab,
+                vocabTgt: tgtVocab,
+                maxSrc: cfg["max_src"] as! Int,
+                d: m["d"] as! Int,
+                heads: m["h"] as! Int,
+                nEnc: m["enc"] as! Int,
+                nDec: m["dec"] as! Int,
+                lower: srcVocab.count < 50
+            )
+            let words = ["prabidhiharu", "kathmandubata", "transliteration", "namaste", "byakaran"]
+
+            // Warmup
+            let warmEnc = try neural.encode(word: "namaste", lang: "ne")
+            _ = try neural.beam(enc: warmEnc, k: 5)
+
+            let n0 = DispatchTime.now().uptimeNanoseconds
+            var topWords: [String] = []
+            for _ in 0..<3 {
+                for w in words {
+                    let enc = try neural.encode(word: w, lang: "ne")
+                    let beams = try neural.beam(enc: enc, k: 5)
+                    topWords.append(beams.first?.0 ?? "")
+                }
+            }
+            let neuralMs = Double(DispatchTime.now().uptimeNanoseconds - n0) / 1_000_000.0
+            print(String(format: "[BENCH] SwiftNeural uncached encode+beam (15 calls): %.2f ms (%.2f ms/call, top=%@)", neuralMs, neuralMs / 15.0, topWords.prefix(5).joined(separator: ",")))
+            XCTAssertEqual(topWords.count, 15)
+        }
+    }
 }
