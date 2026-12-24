@@ -58,6 +58,7 @@ import np.com.nepalikeyboard.ime.ImeUiState
 import np.com.nepalikeyboard.ime.KeyboardActionSink
 import np.com.nepalikeyboard.ime.VoiceErrorCode
 import np.com.nepalikeyboard.ime.VoiceStatus
+import np.com.nepalikeyboard.ime.VoiceTypingState
 import np.com.nepalikeyboard.ui.theme.KeyboardTokens
 import np.com.nepalikeyboard.ui.theme.LocalKeyboardTokens
 import np.com.nepalikeyboard.ui.theme.devanagariStyle
@@ -78,6 +79,33 @@ internal fun voiceErrorMessageRes(code: VoiceErrorCode?): Int = when (code) {
     null -> R.string.voice_status_error
 }
 
+internal data class VoiceDownloadDisplay(
+    @StringRes val headerRes: Int,
+    val headerHasPercentArg: Boolean,
+    @StringRes val bodyRes: Int,
+    @StringRes val hintRes: Int,
+    val mutedProgress: Boolean,
+)
+
+internal fun resolveVoiceDownloadDisplay(voice: VoiceTypingState): VoiceDownloadDisplay =
+    if (voice.waitingForWifi) {
+        VoiceDownloadDisplay(
+            headerRes = R.string.voice_status_waiting_wifi,
+            headerHasPercentArg = false,
+            bodyRes = R.string.voice_model_status_waiting_wifi,
+            hintRes = R.string.voice_waiting_wifi_hint,
+            mutedProgress = true,
+        )
+    } else {
+        VoiceDownloadDisplay(
+            headerRes = R.string.voice_status_downloading,
+            headerHasPercentArg = true,
+            bodyRes = R.string.voice_downloading_progress,
+            hintRes = R.string.voice_downloading_hint,
+            mutedProgress = false,
+        )
+    }
+
 /**
  * In-window on-device Nepali voice typing panel.
  *
@@ -93,6 +121,7 @@ fun VoicePanel(
 ) {
     val tokens = LocalKeyboardTokens.current
     val voice = state.voice
+    val downloadDisplay = resolveVoiceDownloadDisplay(voice)
 
     Column(
         modifier = modifier
@@ -123,10 +152,14 @@ fun VoicePanel(
             )
             val statusLabel = when (voice.status) {
                 VoiceStatus.MODEL_NOT_DOWNLOADED -> stringResource(R.string.voice_status_download_needed)
-                VoiceStatus.DOWNLOADING_MODEL -> stringResource(
-                    R.string.voice_status_downloading,
-                    (voice.downloadProgress * 100f).toInt().coerceIn(0, 100),
-                )
+                VoiceStatus.DOWNLOADING_MODEL -> if (downloadDisplay.headerHasPercentArg) {
+                    stringResource(
+                        downloadDisplay.headerRes,
+                        (voice.downloadProgress * 100f).toInt().coerceIn(0, 100),
+                    )
+                } else {
+                    stringResource(downloadDisplay.headerRes)
+                }
                 VoiceStatus.LOADING_MODEL -> stringResource(R.string.voice_status_loading)
                 VoiceStatus.LISTENING -> stringResource(R.string.voice_status_listening)
                 VoiceStatus.PROCESSING -> stringResource(R.string.voice_status_processing)
@@ -259,7 +292,7 @@ fun VoicePanel(
                     ) {
                         Text(
                             text = stringResource(
-                                R.string.voice_downloading_progress,
+                                downloadDisplay.bodyRes,
                                 voice.downloadedMb,
                                 voice.totalMb,
                             ),
@@ -273,11 +306,15 @@ fun VoicePanel(
                                 .fillMaxWidth()
                                 .height(6.dp)
                                 .clip(RoundedCornerShape(3.dp)),
-                            color = tokens.suggestionChipSelected,
+                            color = if (downloadDisplay.mutedProgress) {
+                                tokens.iconTint.copy(alpha = 0.45f)
+                            } else {
+                                tokens.suggestionChipSelected
+                            },
                             trackColor = tokens.functionKeyBackground,
                         )
                         Text(
-                            text = stringResource(R.string.voice_downloading_hint),
+                            text = stringResource(downloadDisplay.hintRes),
                             style = latinStyle(11.sp),
                             color = tokens.iconTint,
                             textAlign = TextAlign.Center,
