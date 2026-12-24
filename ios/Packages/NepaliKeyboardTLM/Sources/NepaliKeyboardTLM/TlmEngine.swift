@@ -841,6 +841,7 @@ private let ALT_TE_RE = compileRegex("^te(?=[sht])")
 private let ALT_IRAKHE_RE = compileRegex("irakhe")
 private let ALT_EY_RE = compileRegex("([bcdfghjklmnpqrstvwxz])ey(?=$|[bcdfghjklmnpqrstvwxz])")
 private let ALT_CONS_W_RE = compileRegex("([bcdfghjklmnpqrstvxz])w$")
+private let ALT_VH_RE = compileRegex("vh?")
 private let ALT_SIX_RE = compileRegex("6(?=[aeiou])")
 private let NEPALI_6_RE = compileRegex("^[A-Za-z]*6[aeiouAEIOU][A-Za-z'\u{2019}]*$")
 private let NEPALI_NUM_SUF_RE = compileRegex("(?i)^[1-9](?:tai|ta|ota|otai|jana|janai)$")
@@ -897,7 +898,7 @@ public func altRoman(_ w: String) -> String {
     }
     if a.scalarCount >= 4 {
         let s1 = regexReplace(ALT_YE_RE, a, "ya")
-        let s2 = regexReplace(ALT_TE_RE, s1, "tya").scalarReplacing("v", with: "bh")
+        let s2 = regexReplace(ALT_VH_RE, regexReplace(ALT_TE_RE, s1, "tya"), "bh")
         a = regexReplace(ALT_IRAKHE_RE, s2, "irahe").scalarReplacing("eo", with: "yo")
     }
     if a.scalarCount >= 3 {

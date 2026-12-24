@@ -11,6 +11,7 @@ aafno	आफ्नो
 aagan	आँगन
 aaihalxan	आइहाल्छन्
 aaila	अहिले
+aaile	अहिले
 aako	आएको	आको
 aama	आमा
 aath	आठ
@@ -55,6 +56,7 @@ auxa	आउँछ
 baba	बुबा	बाबा
 bacha	बच्चा
 bachcha	बच्चा
+badxa	बढ्छ
 bahini	बहिनी
 baira	बाहिर
 bajai	बज्यै
@@ -62,6 +64,7 @@ bajar	बजार
 baje	बाजे
 bakya	वाक्य
 banako	बनाएको	बनाको
+banayera	बनाएर
 banda	बन्द	बन्दा
 bank	बैंक
 baras	वर्ष
@@ -79,11 +82,13 @@ bela	बेला
 beluka	बेलुका
 belukaa	बेलुका
 best	बेस्ट
+bewastha	व्यवस्था
 bhaeko	भएको
 bhaena	भएन
 bhaera	भएर
 bhai	भाइ	भाई
 bhaisakyo	भइसक्यो
+bhakhar	भर्खर
 bhakkar	भर्खर
 bhaktapur	भक्तपुर
 bhanchhu	भन्छु
@@ -167,6 +172,7 @@ chhin	छिन्	छिन
 chhu	छु
 chiya	चिया
 chiyaa	चिया
+chodihaleu	छोडिहाल्यौ
 chowmein	चाउमिन
 class	क्लास
 coach	कोच
@@ -196,6 +202,7 @@ dekhxu	देख्छु
 dekhyo	देख्यो
 deko	दिएको	देको
 delete	डिलिट
+denxu	दिन्छु
 derai	धेरै
 desh	देश
 deu	देऊ
@@ -213,6 +220,7 @@ dina	दिन
 dini	दिने	दिनी
 dinuhos	दिनुहोस्
 dinus	दिनुस्
+diyera	दिएर
 doctor	डाक्टर
 dodge	डज
 dost	दोस्त
@@ -246,6 +254,8 @@ gaeko	गएको
 gaena	गएन
 gaera	गएर
 gaich	गाइज
+gaisinna	गइसिन्न
+gaisya	गइस्यो
 gaiz	गाइज
 game	गेम
 gana	गाना	गान
@@ -257,6 +267,7 @@ garchhau	गर्छौ
 garchhu	गर्छु
 gardai	गर्दै
 gardina	गर्दिन
+gardinu	गरिदिनु
 gardiyo	गरिदियो
 gareko	गरेको
 garera	गरेर
@@ -277,6 +288,7 @@ garyo	गर्यो
 gau	गाउँ
 gaun	गाउँ
 gaunpalika	गाउँपालिका
+gayeb	गायब
 gayena	गएन
 gayera	गएर
 gayerw	गएर
@@ -459,6 +471,7 @@ le	ले
 lekh	लेख
 lekhchhu	लेख्छु
 lekhnu	लेख्नु
+leko	लिएको
 leyedeko	लिइदिएको
 like	लाइक
 linuhos	लिनुहोस्
@@ -478,10 +491,12 @@ mahila	महिला
 mahina	महिना
 majja	मज्जा	मजा
 malai	मलाई
+mamu	मामु
 manager	म्यानेजर
 manche	मान्छे
 manchhe	मान्छे
 manis	मानिस
+manxaina	मन छैन
 match	म्याच
 mazaa	मजा
 mazza	मज्जा
@@ -514,6 +529,8 @@ naramro	नराम्रो
 natak	नाटक
 natija	नतिजा
 nau	नौ
+navan	नभन
+nayaa	नयाँ
 nepal	नेपाल
 nepali	नेपाली
 nepalma	नेपालमा
@@ -549,10 +566,12 @@ padchu	पढ्छु
 padera	पढेर
 padhchhu	पढ्छु
 padhera	पढेर
+padhesi	पढेपछि
 padhni	पढ्ने	पढ्नी
 padhnu	पढ्नु
 padhxu	पढ्छु
 padhyo	पढ्यो
+padirako	पढिरहेको
 padxan	पढ्छन्
 padxau	पढ्छौ
 padxu	पढ्छु
@@ -618,6 +637,7 @@ rahexas	रहेछस्
 raichha	रहेछ
 raixa	रहेछ
 raixan	रहेछन्
+rajniti	राजनीति
 rajya	राज्य
 ramailo	रमाइलो
 ramri	राम्री
@@ -646,6 +666,7 @@ sabai	सबै
 sabailai	सबैलाई
 sabda	शब्द
 sabei	सबै
+sachai	साँच्चै
 sadak	सडक
 sae	सय
 sahar	सहर
@@ -727,6 +748,7 @@ tapailai	तपाईंलाई
 tapain	तपाईं
 tara	तर
 tarkari	तरकारी
+taw	!त
 taxi	ट्याक्सी
 teacher	टिचर
 team	टिम
@@ -805,10 +827,12 @@ update	अपडेट
 usko	उसको
 uslai	उसलाई
 usle	उसले
+uthaisena	उठाइनस्
 uthnu	उठ्नु
 uthyo	उठ्यो
 uttar	उत्तर
 vaat	भात
+vae	भए
 vage	भागे
 vagera	भागेर
 vagyo	भाग्यो
@@ -837,15 +861,18 @@ vanyau	भन्यौ
 vanyo	भन्यो
 varkhar	भर्खर
 vat	भात	भ्याट
+vay	भए
 vaye	भए	भएँ
 vayeko	भएको
 vayena	भएन
+vayeni	भए नि
 vayera	भएर
 vayerw	भएर
 vayesi	भएपछि
 vayo	भयो
 vet	भेट
 vetyo	भेट्यो
+vhanne	भन्ने
 video	भिडियो
 vidyalaya	विद्यालय
 vidyarthi	विद्यार्थी
@@ -861,6 +888,7 @@ wow	वाउ
 xa	छ
 xaderw	छाडेर
 xaina	छैन
+xainas	छैनस्
 xan	छन्
 xatra	छात्र
 xau	छौ

@@ -309,5 +309,53 @@ class SlangAndTieredKeepTest {
         }
         assertEquals("भात", engine.transliterate("vat"))
     }
+
+    @Test
+    fun run4InformalVariantsTawLockAndVhNormalization() {
+        val (engine, direct) = buildEngine()
+        val expected = mapOf(
+            "taw" to "त",
+            "vay" to "भए",
+            "vae" to "भए",
+            "navan" to "नभन",
+            "leko" to "लिएको",
+            "sachai" to "साँच्चै",
+            "nayaa" to "नयाँ",
+            "mamu" to "मामु",
+            "manxaina" to "मन छैन",
+            "badxa" to "बढ्छ",
+            "chodihaleu" to "छोडिहाल्यौ",
+            "uthaisena" to "उठाइनस्",
+            "rajniti" to "राजनीति",
+            "bewastha" to "व्यवस्था",
+            "banayera" to "बनाएर",
+            "aaile" to "अहिले",
+            "diyera" to "दिएर",
+            "gardinu" to "गरिदिनु",
+            "xainas" to "छैनस्",
+            "padhesi" to "पढेपछि",
+            "gayeb" to "गायब",
+            "padirako" to "पढिरहेको",
+            "gaisya" to "गइस्यो",
+            "gaisinna" to "गइसिन्न",
+            "vhanne" to "भन्ने",
+            "vayeni" to "भए नि",
+            "bhakhar" to "भर्खर",
+            "denxu" to "दिन्छु",
+        )
+        for ((rom, dev) in expected) {
+            assertEquals("Expected direct top-1 $dev for $rom", dev, direct[rom]?.firstOrNull())
+            val cands = engine.candidates(rom, n = 8)
+            assertTrue("Expected $dev in Layer-1 candidates for $rom, got $cands", dev in cands)
+        }
+        assertTrue("taw must be locked in definitive set", "taw" in engine.definitive)
+        assertEquals("त", engine.candidates("taw", n = 4).first())
+        assertEquals("bhanne", np.com.nepalikeyboard.tlm.altRoman("vhanne"))
+        assertEquals("bhayo", np.com.nepalikeyboard.tlm.altRoman("vhayo"))
+        assertEquals("van", np.com.nepalikeyboard.tlm.altRoman("van"))
+        assertEquals("via", np.com.nepalikeyboard.tlm.altRoman("via"))
+        assertEquals("vet", np.com.nepalikeyboard.tlm.altRoman("vet"))
+        assertEquals("vip", np.com.nepalikeyboard.tlm.altRoman("vip"))
+    }
 }
 
