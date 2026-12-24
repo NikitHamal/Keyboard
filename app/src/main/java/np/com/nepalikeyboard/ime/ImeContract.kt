@@ -138,6 +138,7 @@ data class VoiceTypingState(
     val downloadProgress: Float = 0f,
     val downloadedMb: Int = 0,
     val totalMb: Int = 30,
+    val waitingForWifi: Boolean = false,
     val aedRescorerReady: Boolean = false,
     val aedDownloading: Boolean = false,
     val keepEnglishEnabled: Boolean = true,

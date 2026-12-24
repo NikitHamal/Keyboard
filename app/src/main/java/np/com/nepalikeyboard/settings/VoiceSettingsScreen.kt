@@ -54,6 +54,7 @@ import np.com.nepalikeyboard.asr.ModelDownloadProgress
 import np.com.nepalikeyboard.asr.VoicePermissionActivity
 import np.com.nepalikeyboard.data.SettingsSnapshot
 import np.com.nepalikeyboard.ime.ImeRuntime
+import np.com.nepalikeyboard.keyboard.voiceErrorMessageRes
 import java.util.Locale
 
 @Composable
@@ -201,8 +202,11 @@ fun VoiceSettingsScreen(
                 }
 
                 progress.phase == ModelDownloadPhase.FAILED -> {
+                    val errorText = progress.errorCode?.let { code ->
+                        stringResource(voiceErrorMessageRes(code))
+                    } ?: progress.errorMessage ?: stringResource(R.string.voice_status_error)
                     Text(
-                        text = progress.errorMessage ?: stringResource(R.string.voice_status_error),
+                        text = errorText,
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.error,
                     )

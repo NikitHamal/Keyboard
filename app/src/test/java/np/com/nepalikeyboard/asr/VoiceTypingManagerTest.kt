@@ -161,15 +161,38 @@ class VoiceTypingManagerTest {
             assertTrue(manager.state.systemFallbackAvailable)
 
             manager.showDownloadingModel(
+                progress = 0f,
+                downloadedMb = 0,
+                totalMb = 30,
+                systemFallbackAvailable = true,
+                waitingForWifi = true,
+            )
+            assertEquals(VoiceStatus.DOWNLOADING_MODEL, manager.state.status)
+            assertTrue(manager.state.waitingForWifi)
+
+            manager.showDownloadingModel(
                 progress = 0.5f,
                 downloadedMb = 15,
                 totalMb = 30,
                 systemFallbackAvailable = true,
+                waitingForWifi = false,
             )
             assertEquals(VoiceStatus.DOWNLOADING_MODEL, manager.state.status)
+            assertFalse(manager.state.waitingForWifi)
             assertEquals(0.5f, manager.state.downloadProgress, 1e-4f)
             assertEquals(15, manager.state.downloadedMb)
             assertEquals(30, manager.state.totalMb)
+
+            manager.showDownloadingModel(
+                progress = 0f,
+                downloadedMb = 0,
+                totalMb = 30,
+                systemFallbackAvailable = true,
+                waitingForWifi = true,
+            )
+            manager.showError(VoiceErrorCode.DOWNLOAD_HTTP_ERROR, systemFallbackAvailable = true)
+            assertEquals(VoiceStatus.ERROR, manager.state.status)
+            assertFalse(manager.state.waitingForWifi)
         } finally {
             manager.destroy()
             scope.cancel()
