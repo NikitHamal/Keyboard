@@ -145,9 +145,9 @@ final class TlmParityTests: XCTestCase {
             .appendingPathComponent("Fixtures", isDirectory: true)
     }
 
-    func testRuntimeCheckAndPrefixFallback() throws {
+    func testRuntimeCheckAndPrefixFallback() async throws {
         let dir = Self.assetsDirURL()
-        let loadResult = try TlmLoader.load(from: dir)
+        let loadResult = try await TlmLoader.load(from: dir)
         let engine = loadResult.engine
         XCTAssertNotNil(engine.prefixes, "Prefix table should load cleanly: \(loadResult.notes)")
         XCTAssertEqual(engine.prefixes?.count, 4437)
@@ -184,7 +184,7 @@ final class TlmParityTests: XCTestCase {
 
         // Corrupt prefix table must fall back to live inference with identical outputs
         let corruptData = prefixBytes
-        let liveResult = try TlmLoader.load(readData: { name in
+        let liveResult = try await TlmLoader.load(readData: { name in
             if name == "prefixes.bin" { return corruptData }
             return try Data(contentsOf: dir.appendingPathComponent(name), options: .mappedIfSafe)
         })
@@ -219,9 +219,9 @@ final class TlmParityTests: XCTestCase {
         XCTAssertEqual(retried.joins, reference.joins)
     }
 
-    func testByakaran47SentenceReplayParityWithKotlin() throws {
+    func testByakaran47SentenceReplayParityWithKotlin() async throws {
         let dir = Self.assetsDirURL()
-        let engine = try TlmLoader.load(from: dir).engine
+        let engine = try await TlmLoader.load(from: dir).engine
 
         let sentencesURL = Self.fixturesDirURL().appendingPathComponent("byakaran_sentences.json")
         let expectedURL = Self.fixturesDirURL().appendingPathComponent("byakaran_replay_expected.tsv")
@@ -453,7 +453,7 @@ final class TlmParityTests: XCTestCase {
         XCTAssertEqual(truncProxy.text, "janchh")
     }
 
-    func testMappedLexiconParityAndFallback() throws {
+    func testMappedLexiconParityAndFallback() async throws {
         let dir = Self.assetsDirURL()
         let tsvData = try Data(contentsOf: dir.appendingPathComponent("lex_ne.tsv"), options: .mappedIfSafe)
         let tlxData = try Data(contentsOf: dir.appendingPathComponent("lex_ne.tlx"), options: .mappedIfSafe)
@@ -494,14 +494,15 @@ final class TlmParityTests: XCTestCase {
         XCTAssertThrowsError(try MappedTlmLexicon(data: tlxData, expectedSourceSize: tsvData.count, expectedSourceCRC32: sourceCrc.value ^ 1))
 
         // Happy path in TlmLoader uses MappedTlmLexicon with valid prefixes.bin
-        let happyResult = try TlmLoader.load(from: dir)
+        let happyResult = try await TlmLoader.load(from: dir)
         XCTAssertTrue(happyResult.engine.lexicon is MappedTlmLexicon)
         XCTAssertNotNil(happyResult.engine.prefixes)
         XCTAssertTrue(happyResult.notes.isEmpty)
 
         // Corrupt lex_ne.tlx falls back cleanly to TSV while preserving prefixes.bin fingerprint
-        let corruptResult = try TlmLoader.load(readData: { name in
-            if name == "lex_ne.tlx" { return badChecksum }
+        let badChecksumCopy = badChecksum
+        let corruptResult = try await TlmLoader.load(readData: { name in
+            if name == "lex_ne.tlx" { return badChecksumCopy }
             return try Data(contentsOf: dir.appendingPathComponent(name), options: .mappedIfSafe)
         })
         XCTAssertTrue(corruptResult.engine.lexicon is TlmLexicon)
@@ -510,7 +511,7 @@ final class TlmParityTests: XCTestCase {
         XCTAssertTrue(corruptResult.notes.contains { $0.contains("Binary lexicon unavailable") })
 
         // Missing lex_ne.tlx falls back cleanly to TSV while preserving prefixes.bin fingerprint
-        let missingResult = try TlmLoader.load(readData: { name in
+        let missingResult = try await TlmLoader.load(readData: { name in
             if name == "lex_ne.tlx" { throw TlmLoaderError.missingAsset(name) }
             return try Data(contentsOf: dir.appendingPathComponent(name), options: .mappedIfSafe)
         })
@@ -603,8 +604,8 @@ final class TlmParityTests: XCTestCase {
         )
     }
 
-    func testEnglishContractionsPossessivesAndCurlyApostrophesStayLatin() throws {
-        let engine = try TlmLoader.load(from: Self.assetsDirURL()).engine
+    func testEnglishContractionsPossessivesAndCurlyApostrophesStayLatin() async throws {
+        let engine = try await TlmLoader.load(from: Self.assetsDirURL()).engine
         let keepCases = [
             "can't", "wasn't", "i'm", "won't", "isn't", "there's",
             "girl's", "reader's", "y'alllll",
@@ -772,7 +773,7 @@ final class TlmParityTests: XCTestCase {
 
     func testChatKeepTierDefaultAndToggle() async throws {
         let dir = Self.assetsDirURL()
-        let engine = try TlmLoader.load(from: dir).engine
+        let engine = try await TlmLoader.load(from: dir).engine
         XCTAssertTrue(engine.chatKeepEnabled, "chatKeepEnabled should default to true")
 
         let chatTokens = ["bro", "lol", "esewa", "lowk", "coz", "idc", "omfg"]
@@ -798,7 +799,7 @@ final class TlmParityTests: XCTestCase {
         }
 
         // Loading with chatKeepEnabled: false starts disabled
-        let disabledEngine = try TlmLoader.load(from: dir, chatKeepEnabled: false).engine
+        let disabledEngine = try await TlmLoader.load(from: dir, chatKeepEnabled: false).engine
         XCTAssertFalse(disabledEngine.chatKeepEnabled)
         XCTAssertFalse(disabledEngine.keepsLatin("bro"))
         XCTAssertFalse(disabledEngine.keepsLatin("esewa"))
@@ -1104,11 +1105,25 @@ final class TlmParityTests: XCTestCase {
         }
     }
 
-    func testTlmLoaderFallsBackToTlmwWhenGgufMissing() throws {
+    func testTlmLoaderFallsBackToTlmwWhenGgufMissing() async throws {
         let dir = Self.assetsDirURL()
-        var requested: [String] = []
-        let result = try TlmLoader.load(readData: { name in
-            requested.append(name)
+        final class LockedLog: @unchecked Sendable {
+            private let lock = NSLock()
+            private var items: [String] = []
+            func append(_ item: String) {
+                lock.lock()
+                items.append(item)
+                lock.unlock()
+            }
+            func snapshot() -> [String] {
+                lock.lock()
+                defer { lock.unlock() }
+                return items
+            }
+        }
+        let requestedLog = LockedLog()
+        let result = try await TlmLoader.load(readData: { name in
+            requestedLog.append(name)
             if name == "s2s.q8_0.gguf" || name == "ctx.q8_0.gguf" {
                 throw TlmLoaderError.missingAsset(name)
             }
@@ -1121,6 +1136,7 @@ final class TlmParityTests: XCTestCase {
             return try Data(contentsOf: dir.appendingPathComponent(mappedName), options: .mappedIfSafe)
         })
 
+        let requested = requestedLog.snapshot()
         XCTAssertTrue(requested.contains("s2s.q8_0.gguf"))
         XCTAssertTrue(requested.contains("s2s.tlmw"))
         XCTAssertTrue(requested.contains("ctx.q8_0.gguf"))
