@@ -145,7 +145,10 @@ public final class RomanComposer {
             keepsLatinCurrent = false
             return false
         }
-        // Temporarily show the shortened Roman buffer until the updated suggestion arrives.
+        // Clear stale suggestion from the previous buffer length before showing
+        // the shortened Roman buffer until the updated suggestion arrives.
+        currentSuggestion = TlmSuggestion(words: [], joins: [])
+        keepsLatinCurrent = false
         replaceDisplayed(with: romanBuffer, in: proxy)
         return true
     }
