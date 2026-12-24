@@ -19,124 +19,25 @@ import np.com.nepalikeyboard.util.KeyboardLog
  */
 internal class HandwritingManager(
     private val scope: CoroutineScope,
-    private val isModelReady: () -> Boolean,
-    private val loadOnnxRecognizer: () -> HandwritingRecognizer?,
+    private val recognizerProvider: () -> HandwritingRecognizer = { FallbackHandwritingRecognizer() },
     private val onStateChanged: (HandwritingState) -> Unit,
     private val onCandidatesRecognized: (List<String>) -> Unit,
 ) {
     private var state = HandwritingState()
     private var strokes: List<InkStroke> = emptyList()
     private var recognizeJob: Job? = null
-    private var loadJob: Job? = null
     private var activeRecognizer: HandwritingRecognizer? = null
-    private val fallbackRecognizer = FallbackHandwritingRecognizer()
 
     val currentState: HandwritingState get() = state
     val hasStrokes: Boolean get() = strokes.isNotEmpty()
 
-    /** Activates the handwriting panel, loading the cached ONNX model if available. */
-    fun activate(downloadActive: Boolean, downloadProgress: Float, downloadedMb: Int, totalMb: Int) {
-        if (isModelReady()) {
-            loadOnnxModel()
-        } else if (downloadActive) {
-            showDownloading(downloadProgress, downloadedMb, totalMb)
-        } else if (state.usingBasicMode) {
-            activeRecognizer = fallbackRecognizer
-            emit(
-                state.copy(
-                    status = HandwritingStatus.READY,
-                    errorCode = null,
-                    usingBasicMode = true,
-                ),
-            )
-        } else {
-            emit(
-                state.copy(
-                    status = HandwritingStatus.MODEL_NOT_DOWNLOADED,
-                    errorCode = null,
-                    usingBasicMode = false,
-                    downloadedMb = downloadedMb,
-                    totalMb = totalMb,
-                    downloadProgress = downloadProgress,
-                ),
-            )
-        }
-    }
-
-    /** Switches to the built-in pure-Kotlin stroke matcher without waiting for a download. */
-    fun activateBasicMode() {
-        loadJob?.cancel()
-        loadJob = null
-        activeRecognizer = fallbackRecognizer
+    /** Activates the handwriting panel directly in READY state using the offline recognizer. */
+    fun activate() {
+        activeRecognizer = recognizerProvider()
         emit(
             state.copy(
                 status = HandwritingStatus.READY,
                 errorCode = null,
-                usingBasicMode = true,
-            ),
-        )
-    }
-
-    /** Loads the downloaded ONNX recognizer off the main thread. */
-    fun loadOnnxModel() {
-        loadJob?.cancel()
-        emit(
-            state.copy(
-                status = HandwritingStatus.LOADING_MODEL,
-                errorCode = null,
-                usingBasicMode = false,
-            ),
-        )
-        loadJob = scope.launch {
-            val loaded = withContext(Dispatchers.IO) {
-                loadOnnxRecognizer()
-            }
-            if (loaded != null) {
-                activeRecognizer = loaded
-                emit(
-                    state.copy(
-                        status = HandwritingStatus.READY,
-                        errorCode = null,
-                        usingBasicMode = false,
-                    ),
-                )
-                if (strokes.isNotEmpty()) {
-                    scheduleRecognition(strokes)
-                }
-            } else {
-                // Gracefully fall back to basic mode if ONNX load failed, or report error.
-                emit(
-                    state.copy(
-                        status = HandwritingStatus.ERROR,
-                        errorCode = HandwritingErrorCode.MODEL_LOAD_FAILED,
-                        usingBasicMode = false,
-                    ),
-                )
-            }
-        }
-    }
-
-    fun showDownloading(progress: Float, downloadedMb: Int, totalMb: Int) {
-        emit(
-            state.copy(
-                status = HandwritingStatus.DOWNLOADING_MODEL,
-                downloadProgress = progress.coerceIn(0f, 1f),
-                downloadedMb = downloadedMb,
-                totalMb = totalMb,
-                errorCode = null,
-            ),
-        )
-    }
-
-    fun showModelNotDownloaded(downloadedMb: Int = 0, totalMb: Int = DEFAULT_TOTAL_MB) {
-        emit(
-            state.copy(
-                status = HandwritingStatus.MODEL_NOT_DOWNLOADED,
-                downloadProgress = 0f,
-                downloadedMb = downloadedMb,
-                totalMb = totalMb,
-                errorCode = null,
-                usingBasicMode = false,
             ),
         )
     }
@@ -197,9 +98,15 @@ internal class HandwritingManager(
         recognizeJob?.cancel()
         recognizeJob = null
         strokes = emptyList()
+        val nextStatus = if (state.status == HandwritingStatus.RECOGNIZING || state.status == HandwritingStatus.ERROR) {
+            HandwritingStatus.READY
+        } else {
+            state.status
+        }
         emit(
             state.copy(
-                status = if (state.status == HandwritingStatus.RECOGNIZING) HandwritingStatus.READY else state.status,
+                status = nextStatus,
+                errorCode = null,
                 strokeCount = 0,
                 clearToken = state.clearToken + 1,
             ),
@@ -211,13 +118,12 @@ internal class HandwritingManager(
     fun deactivate() {
         recognizeJob?.cancel()
         recognizeJob = null
-        loadJob?.cancel()
-        loadJob = null
         strokes = emptyList()
         activeRecognizer = null
         emit(
             state.copy(
                 status = HandwritingStatus.IDLE,
+                errorCode = null,
                 strokeCount = 0,
                 clearToken = state.clearToken + 1,
             ),
@@ -225,7 +131,7 @@ internal class HandwritingManager(
     }
 
     private fun scheduleRecognition(snapshot: List<InkStroke>) {
-        val recognizer = activeRecognizer ?: if (state.usingBasicMode) fallbackRecognizer else return
+        val recognizer = activeRecognizer ?: return
         recognizeJob?.cancel()
         emit(state.copy(status = HandwritingStatus.RECOGNIZING))
         recognizeJob = scope.launch {
@@ -255,6 +161,5 @@ internal class HandwritingManager(
     companion object {
         const val MAX_CANDIDATES = 5
         private const val RECOGNIZE_DEBOUNCE_MS = 90L
-        private const val DEFAULT_TOTAL_MB = 4
     }
 }

@@ -29,29 +29,14 @@
     <string name="key_voice">भ्वाइस टाइपिङ</string>
 
     <string name="handwriting_title">हस्तलेखन</string>
-    <string name="handwriting_status_download_needed">मोडेल डाउनलोड भएको छैन</string>
-    <string name="handwriting_status_downloading">डाउनलोड हुँदै %1$d%%</string>
-    <string name="handwriting_status_loading">हस्तलेखन खुल्दै…</string>
     <string name="handwriting_status_ready">देवनागरीमा लेख्नुहोस्</string>
-    <string name="handwriting_status_basic_mode">सामान्य अफलाइन मोड</string>
     <string name="handwriting_status_error">हस्तलेखन त्रुटि</string>
-    <string name="handwriting_download_chip">मोडेल लिनुहोस्</string>
-    <string name="handwriting_download_body">सटीक र अफलाइन देवनागरी हस्तलेखन पहिचानका लागि नेपाली हस्तलेखन मोडेल (~४ MB) एकपटक डाउनलोड गर्नुहोस्।</string>
-    <string name="handwriting_download_action">डाउनलोड (~४ MB)</string>
-    <string name="handwriting_basic_mode_action">सामान्य मोड</string>
-    <string name="handwriting_downloading_progress">हस्तलेखन मोडेल डाउनलोड हुँदै… %1$d / %2$d MB</string>
-    <string name="handwriting_downloading_hint">यो सकिँदासम्म तपाईं ABC मा फर्कन सक्नुहुन्छ।</string>
-    <string name="handwriting_cancel_download">डाउनलोड रद्द गर्नुहोस्</string>
     <string name="handwriting_retry">फेरि प्रयास गर्नुहोस्</string>
     <string name="handwriting_canvas_description">देवनागरी हस्तलेखन प्याड</string>
     <string name="handwriting_hint_draw">यहाँ देवनागरी अक्षर लेख्नुहोस्…</string>
     <string name="handwriting_undo">अन्तिम रेखा हटाउनुहोस्</string>
     <string name="handwriting_clear">प्याड सफा गर्नुहोस्</string>
-    <string name="handwriting_error_model_load">हस्तलेखन मोडेल खोल्न सकिएन। फेरि डाउनलोड गर्नुहोस् वा सामान्य मोड प्रयोग गर्नुहोस्।</string>
     <string name="handwriting_error_recognition">रेखाहरू पहिचान गर्न सकिएन। प्याड सफा गरेर फेरि लेख्नुहोस्।</string>
-    <string name="handwriting_error_download_network">हस्तलेखन मोडेल डाउनलोड हुन सकेन। इन्टरनेट जडान जाँचेर फेरि प्रयास गर्नुहोस्।</string>
-    <string name="handwriting_error_download_server">अहिले हस्तलेखन मोडेल सर्भरमा जडान हुन सकेन। कृपया केही समयपछि फेरि प्रयास गर्नुहोस्।</string>
-    <string name="handwriting_error_download_integrity">डाउनलोड भएको हस्तलेखन मोडेल अपूरो भयो। राम्ररी डाउनलोड गर्न फेरि प्रयास गर्नुहोस् थिच्नुहोस्।</string>
 
     <string name="voice_title">भ्वाइस टाइपिङ</string>
     <string name="voice_status_download_needed">मोडेल डाउनलोड भएको छैन</string>
