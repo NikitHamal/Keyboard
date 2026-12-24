@@ -85,8 +85,15 @@
     <string name="voice_punct_comma">Insert comma</string>
     <string name="voice_punct_question">Insert question mark</string>
     <string name="voice_punct_newline">Insert new line</string>
-    <string name="voice_aed_download_chip">+AED (4.8 MB)</string>
-    <string name="voice_aed_downloading">AED…</string>
+    <string name="voice_accuracy_card_title">Accuracy boost</string>
+    <string name="voice_accuracy_card_subtitle">%1$s · Improves Nepali word accuracy offline</string>
+    <string name="voice_accuracy_download_action">Download accuracy boost (4.8 MB)</string>
+    <string name="voice_accuracy_downloading_progress">Downloading accuracy boost… %1$s / %2$s</string>
+    <string name="voice_accuracy_status_waiting_wifi">Waiting for Wi-Fi… %1$s / %2$s</string>
+    <string name="voice_accuracy_delete_action">Delete accuracy boost</string>
+    <string name="voice_accuracy_delete_confirm">Remove the downloaded accuracy boost pack from this phone to free storage? Your main Nepali voice model will stay installed.</string>
+    <string name="voice_accuracy_deleted">Accuracy boost deleted</string>
+    <string name="voice_accuracy_error_default">Could not download accuracy boost. Check your connection and try again.</string>
     <string name="voice_error_model_unavailable">Voice typing is unavailable on this device. Try downloading the voice model again.</string>
     <string name="voice_error_audio_hardware">Microphone is unavailable right now. Close other apps using audio and try again.</string>
     <string name="voice_error_mic_init">Could not open the microphone. Check microphone permissions and try again.</string>

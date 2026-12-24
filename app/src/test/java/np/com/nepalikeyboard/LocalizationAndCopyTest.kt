@@ -67,6 +67,9 @@ class LocalizationAndCopyTest {
             "padayog",
             "More > Crash log",
         )
+        val forbiddenAcronyms = listOf(
+            Regex("\\bAED\\b"),
+        )
         val files = listOf(
             resolveResFile("values/strings.xml"),
             resolveResFile("values-ne/strings.xml"),
@@ -78,6 +81,12 @@ class LocalizationAndCopyTest {
                     assertFalse(
                         "Forbidden term '$term' found in ${file.path} key '${entry.name}': ${entry.value}",
                         entry.value.contains(term, ignoreCase = true),
+                    )
+                }
+                for (pattern in forbiddenAcronyms) {
+                    assertFalse(
+                        "Forbidden acronym '${pattern.pattern}' found in ${file.path} key '${entry.name}': ${entry.value}",
+                        pattern.containsMatchIn(entry.value),
                     )
                 }
             }

@@ -355,8 +355,15 @@
     <string name="voice_punct_comma">अल्पविराम थप्नुहोस्</string>
     <string name="voice_punct_question">प्रश्नवाचक चिह्न थप्नुहोस्</string>
     <string name="voice_punct_newline">नयाँ हरफ थप्नुहोस्</string>
-    <string name="voice_aed_download_chip">+AED (4.8 MB)</string>
-    <string name="voice_aed_downloading">AED…</string>
+    <string name="voice_accuracy_card_title">सटीकता वृद्धि</string>
+    <string name="voice_accuracy_card_subtitle">%1$s · अफलाइन नेपाली शब्दको सटीकता सुधार्छ</string>
+    <string name="voice_accuracy_download_action">सटीकता वृद्धि डाउनलोड (४.८ MB)</string>
+    <string name="voice_accuracy_downloading_progress">सटीकता वृद्धि डाउनलोड हुँदैछ… %1$s / %2$s</string>
+    <string name="voice_accuracy_status_waiting_wifi">वाइ-फाइको प्रतीक्षामा… %1$s / %2$s</string>
+    <string name="voice_accuracy_delete_action">सटीकता वृद्धि मेटाउनुहोस्</string>
+    <string name="voice_accuracy_delete_confirm">भण्डारण खाली गर्न यो फोनबाट डाउनलोड गरिएको सटीकता वृद्धि प्याक हटाउने हो? तपाईंको मुख्य नेपाली आवाज मोडेल सुरक्षित रहनेछ।</string>
+    <string name="voice_accuracy_deleted">सटीकता वृद्धि मेटाइयो</string>
+    <string name="voice_accuracy_error_default">सटीकता वृद्धि डाउनलोड गर्न सकिएन। आफ्नो इन्टरनेट जाँच गरी फेरि प्रयास गर्नुहोस्।</string>
     <string name="emoji_search_clear">खोजी मेटाउनुहोस्</string>
     <string name="emoji_search_back">इमोजीमा फर्कनुहोस्</string>
     <string name="emoji_skin_tone_picker">छालाको रङ छान्नुहोस्</string>
