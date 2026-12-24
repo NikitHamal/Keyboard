@@ -144,6 +144,7 @@ internal class KeyboardController(
         },
         isAedReady = { runtime.isAedRescorerReady() },
         isEnglishKeepEnabled = { snapshot.voiceKeepEnglish },
+        englishKeepPostprocessorProvider = { runtime.asrEnglishKeepPostprocessor() },
         onFinalTranscriptWithOriginal = { text, originalDevanagariText, englishKeepCount ->
             commitVoiceTranscript(
                 text = text,

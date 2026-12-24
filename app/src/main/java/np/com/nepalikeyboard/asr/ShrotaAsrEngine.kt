@@ -255,7 +255,7 @@ class ShrotaAsrEngine private constructor(
     private val nMels: Int,
     private val aedRescorer: AedHypothesisScorer?,
     private val userVocabularyBoost: (String) -> Float,
-    private val englishKeepPostprocessor: AsrEnglishKeepPostprocessor,
+    private val englishKeepPostprocessorProvider: () -> AsrEnglishKeepPostprocessor,
     val meta: AsrModelMeta,
     private val cmvn: CmvnStats,
     private val tokenizer: AsrTokenizerConfig,
@@ -286,7 +286,7 @@ class ShrotaAsrEngine private constructor(
                 nMels = nMels,
                 aedRescorer = aedRescorer,
                 userVocabularyBoost = userVocabularyBoost,
-                englishKeepPostprocessor = englishKeepPostprocessor,
+                englishKeepPostprocessorProvider = englishKeepPostprocessorProvider,
                 isEnglishKeepEnabled = isEnglishKeepEnabled,
                 sessionLock = sessionLock,
                 isEngineClosed = { closed || conformerHandle == 0L },
@@ -323,7 +323,7 @@ class ShrotaAsrEngine private constructor(
         private val nMels: Int,
         private val aedRescorer: AedHypothesisScorer?,
         private val userVocabularyBoost: (String) -> Float,
-        private val englishKeepPostprocessor: AsrEnglishKeepPostprocessor,
+        private val englishKeepPostprocessorProvider: () -> AsrEnglishKeepPostprocessor,
         private val isEnglishKeepEnabled: () -> Boolean,
         private val sessionLock: ReentrantReadWriteLock,
         private val isEngineClosed: () -> Boolean,
@@ -427,7 +427,7 @@ class ShrotaAsrEngine private constructor(
 
             val rawPartial = decoder.currentText()
             val partialKeep = if (isEnglishKeepEnabled() && rawPartial.isNotEmpty()) {
-                englishKeepPostprocessor.apply(rawPartial)
+                englishKeepPostprocessorProvider().apply(rawPartial)
             } else {
                 null
             }
@@ -494,7 +494,7 @@ class ShrotaAsrEngine private constructor(
                 KeyboardLog.w("Shrota Swara final rescore failed; falling back to greedy transcript: ${error.message}")
                 val deva = SpokenPunctuationMapper.apply(decoder.currentText())
                 val keep = if (isEnglishKeepEnabled() && deva.isNotEmpty()) {
-                    englishKeepPostprocessor.apply(deva)
+                    englishKeepPostprocessorProvider().apply(deva)
                 } else {
                     null
                 }
@@ -523,7 +523,7 @@ class ShrotaAsrEngine private constructor(
         )
 
         private fun decodeAndRescoreUtterance(): RescoredUtterance {
-            val activeKeep = if (isEnglishKeepEnabled()) englishKeepPostprocessor else null
+            val activeKeep = if (isEnglishKeepEnabled()) englishKeepPostprocessorProvider() else null
             val nbest = meta.aedNbest.coerceAtLeast(1)
             val hypotheses = decoder.beamSearch(nbest = nbest)
             if (hypotheses.isEmpty()) {
@@ -671,6 +671,7 @@ class ShrotaAsrEngine private constructor(
             context: Context,
             userVocabularyBoost: (String) -> Float = { 0f },
             englishKeepPostprocessor: AsrEnglishKeepPostprocessor = AsrEnglishKeepPostprocessor.DEFAULT,
+            englishKeepPostprocessorProvider: () -> AsrEnglishKeepPostprocessor = { englishKeepPostprocessor },
         ): ShrotaAsrEngine {
             val assets = context.assets
             val metaText = assets.open("$ASSET_DIR/$META_FILE").bufferedReader().use { it.readText() }
@@ -691,7 +692,7 @@ class ShrotaAsrEngine private constructor(
                 modelFile = modelFile,
                 aedModelFile = aedFile,
                 userVocabularyBoost = userVocabularyBoost,
-                englishKeepPostprocessor = englishKeepPostprocessor,
+                englishKeepPostprocessorProvider = englishKeepPostprocessorProvider,
                 meta = meta,
                 cmvn = cmvn,
                 tokenizer = tokenizer,
@@ -708,6 +709,7 @@ class ShrotaAsrEngine private constructor(
             aedModelFile: File? = File(dir, AED_FILE).takeIf { it.isFile && it.length() > 0L },
             userVocabularyBoost: (String) -> Float = { 0f },
             englishKeepPostprocessor: AsrEnglishKeepPostprocessor = AsrEnglishKeepPostprocessor.DEFAULT,
+            englishKeepPostprocessorProvider: () -> AsrEnglishKeepPostprocessor = { englishKeepPostprocessor },
         ): ShrotaAsrEngine {
             val meta = json.decodeFromString(AsrModelMeta.serializer(), File(dir, META_FILE).readText())
             val cmvnRaw = json.decodeFromString(CmvnJson.serializer(), File(dir, CMVN_FILE).readText())
@@ -723,7 +725,7 @@ class ShrotaAsrEngine private constructor(
                 modelFile = modelFile,
                 aedModelFile = aedModelFile,
                 userVocabularyBoost = userVocabularyBoost,
-                englishKeepPostprocessor = englishKeepPostprocessor,
+                englishKeepPostprocessorProvider = englishKeepPostprocessorProvider,
                 meta = meta,
                 cmvn = cmvn,
                 tokenizer = tokenizer,
@@ -777,7 +779,7 @@ class ShrotaAsrEngine private constructor(
             modelFile: File,
             aedModelFile: File?,
             userVocabularyBoost: (String) -> Float,
-            englishKeepPostprocessor: AsrEnglishKeepPostprocessor,
+            englishKeepPostprocessorProvider: () -> AsrEnglishKeepPostprocessor,
             meta: AsrModelMeta,
             cmvn: CmvnStats,
             tokenizer: AsrTokenizerConfig,
@@ -830,7 +832,7 @@ class ShrotaAsrEngine private constructor(
                 nMels = nMels,
                 aedRescorer = aedRescorer,
                 userVocabularyBoost = userVocabularyBoost,
-                englishKeepPostprocessor = englishKeepPostprocessor,
+                englishKeepPostprocessorProvider = englishKeepPostprocessorProvider,
                 meta = meta,
                 cmvn = cmvn,
                 tokenizer = tokenizer,

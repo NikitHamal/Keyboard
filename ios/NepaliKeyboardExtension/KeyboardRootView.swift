@@ -55,6 +55,13 @@ struct KeyboardRootView: View {
                 settingsHeaderStrip(palette: palette)
                 settingsPanel(palette: palette)
             } else {
+                if let pending = viewModel.pendingDictationTranscript {
+                    pendingDictationBanner(pending: pending, palette: palette)
+                        .zIndex(3)
+                } else if viewModel.showDictationSetupHint {
+                    dictationSetupHintBanner(palette: palette)
+                        .zIndex(3)
+                }
                 candidateStrip(palette: palette)
                     .zIndex(1)
                 if viewModel.page == .emoji {
@@ -191,6 +198,20 @@ struct KeyboardRootView: View {
                 }
             }
 
+            if !viewModel.isSecureTextEntry {
+                Button {
+                    viewModel.handleMicrophoneTap()
+                } label: {
+                    Image(systemName: "mic.fill")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(viewModel.pendingDictationTranscript != nil ? palette.primaryChipBackground : palette.subtleText)
+                        .frame(width: 36, height: stripHeight)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Nepali Voice Dictation")
+            }
+
             Button {
                 viewModel.handleKey(.toggleEmoji)
             } label: {
@@ -224,6 +245,94 @@ struct KeyboardRootView: View {
         }
         .frame(height: stripHeight)
         .background(palette.stripBackground)
+    }
+
+    private func pendingDictationBanner(
+        pending: DictationPendingTranscript,
+        palette: KeyboardTheme.Palette
+    ) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "waveform.circle.fill")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(palette.primaryChipBackground)
+
+            Text(pending.text)
+                .font(.footnote)
+                .foregroundStyle(palette.keyText)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button {
+                viewModel.insertPendingDictation()
+            } label: {
+                Text("Insert")
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .foregroundStyle(palette.primaryChipText)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(palette.primaryChipBackground)
+                    )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Insert Dictated Text")
+
+            Button {
+                viewModel.dismissPendingDictation()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(palette.subtleText)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss Dictated Text")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(palette.keyFace)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(palette.calloutBorder)
+                .frame(height: 0.5)
+        }
+    }
+
+    private func dictationSetupHintBanner(palette: KeyboardTheme.Palette) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "mic.slash.fill")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(palette.primaryChipBackground)
+
+            Text("Enable Full Access in Settings → Keyboards → Nepali Keyboard for voice dictation, or open the Nepali Keyboard app.")
+                .font(.caption2)
+                .foregroundStyle(palette.keyText)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button {
+                viewModel.dismissDictationSetupHint()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(palette.subtleText)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss Voice Setup Hint")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(palette.keyFace)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(palette.calloutBorder)
+                .frame(height: 0.5)
+        }
     }
 
     private func settingsHeaderStrip(palette: KeyboardTheme.Palette) -> some View {
