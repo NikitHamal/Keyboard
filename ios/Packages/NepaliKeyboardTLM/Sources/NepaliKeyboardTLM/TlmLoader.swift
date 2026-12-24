@@ -17,9 +17,32 @@ public enum TlmLoaderError: Error, CustomStringConvertible {
 /// Loads `HybridEngine` from packed assets (`s2s.q8_0.gguf`/`s2s.tlmw`, `ctx.q8_0.gguf`/`ctx.tlmw`, `prefixes.bin`, `lex_ne.tlx`, `lex_ne.tsv`, `direct_ne.tsv`, `config.json`, `vocab.json`, `ctx_vocab.txt`).
 /// Binary weight, lexicon, and prefix files are memory-mapped with `.mappedIfSafe` to stay well within iOS keyboard extension RAM limits.
 public enum TlmLoader {
-    public struct LoadResult {
+    public struct LoadResult: @unchecked Sendable {
         public let engine: HybridEngine
         public let notes: [String]
+    }
+
+    private struct LexiconLoadOutcome: @unchecked Sendable {
+        let tsvData: Data
+        let lexicon: TlmLexiconProtocol
+        let notes: [String]
+    }
+
+    private struct NeuralLoadOutcome: @unchecked Sendable {
+        let s2sData: Data
+        let neural: SwiftNeural
+    }
+
+    private struct DirectLoadOutcome: Sendable {
+        let directData: Data
+        let direct: [String: [String]]
+        let definitive: Set<String>
+    }
+
+    private enum PrefixesReadOutcome: Sendable {
+        case skipped
+        case loaded(Data)
+        case failed(Error)
     }
 
     private static func parseKeepTiers(_ cfg: [String: Any]) -> [String: Set<String>] {
@@ -33,13 +56,186 @@ public enum TlmLoader {
         return out
     }
 
+    private static func decodeBinaryLexicon(
+        _ data: Data,
+        expectedSourceSize: Int,
+        expectedSourceCRC32: UInt32
+    ) throws -> TlmLexiconProtocol {
+        if data.count >= 4 {
+            let isTlx2 = data.withUnsafeBytes { raw -> Bool in
+                guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return false }
+                return base[0] == UInt8(ascii: "T")
+                    && base[1] == UInt8(ascii: "L")
+                    && base[2] == UInt8(ascii: "X")
+                    && base[3] == UInt8(ascii: "2")
+            }
+            if isTlx2 {
+                return try MappedTlmLexicon(
+                    data: data,
+                    expectedSourceSize: expectedSourceSize,
+                    expectedSourceCRC32: expectedSourceCRC32
+                )
+            }
+        }
+        return try TlmLexicon(
+            tlx1Data: data,
+            expectedSourceSize: expectedSourceSize,
+            expectedSourceCRC32: expectedSourceCRC32
+        )
+    }
+
+    private static func loadLexicon(
+        readData: @Sendable (String) throws -> Data,
+        readLexiconCache: (@Sendable () -> Data?)?,
+        writeLexiconCache: (@Sendable (Data) -> Void)?
+    ) throws -> LexiconLoadOutcome {
+        let lexData = try readData("lex_ne.tsv")
+        var sourceCrc = TlmCRC32()
+        sourceCrc.update(lexData)
+        let sourceSize = lexData.count
+        let sourceCrcValue = sourceCrc.value
+
+        var cacheError: Error? = nil
+        if let readLexiconCache, let cachedData = readLexiconCache() {
+            do {
+                let lex = try decodeBinaryLexicon(
+                    cachedData,
+                    expectedSourceSize: sourceSize,
+                    expectedSourceCRC32: sourceCrcValue
+                )
+                return LexiconLoadOutcome(tsvData: lexData, lexicon: lex, notes: [])
+            } catch {
+                cacheError = error
+            }
+        }
+
+        var notes: [String] = []
+        do {
+            let tlxData = try readData("lex_ne.tlx")
+            let lex = try decodeBinaryLexicon(
+                tlxData,
+                expectedSourceSize: sourceSize,
+                expectedSourceCRC32: sourceCrcValue
+            )
+            return LexiconLoadOutcome(tsvData: lexData, lexicon: lex, notes: [])
+        } catch {
+            let reason = cacheError ?? error
+            notes.append("Binary lexicon unavailable, using TSV fallback: \(reason)")
+        }
+
+        let lexText = String(decoding: lexData, as: UTF8.self)
+        let lex = TlmLexicon(text: lexText)
+        if let writeLexiconCache {
+            Task.detached(priority: .utility) {
+                let encoded = lex.encodeTlx1(sourceSize: sourceSize, sourceCRC32: sourceCrcValue)
+                writeLexiconCache(encoded)
+            }
+        }
+        return LexiconLoadOutcome(tsvData: lexData, lexicon: lex, notes: notes)
+    }
+
+    private static func loadNeural(
+        readData: @Sendable (String) throws -> Data,
+        srcVocab: [String],
+        tgtVocab: [String],
+        maxSrc: Int,
+        d: Int,
+        heads: Int,
+        nEnc: Int,
+        nDec: Int
+    ) throws -> NeuralLoadOutcome {
+        let s2sData: Data
+        if let gguf = try? readData("s2s.q8_0.gguf") {
+            s2sData = gguf
+        } else {
+            s2sData = try readData("s2s.tlmw")
+        }
+        let neural = try SwiftNeural(
+            data: s2sData,
+            vocabSrc: srcVocab,
+            vocabTgt: tgtVocab,
+            maxSrc: maxSrc,
+            d: d,
+            heads: heads,
+            nEnc: nEnc,
+            nDec: nDec,
+            lower: srcVocab.count < 50
+        )
+        return NeuralLoadOutcome(s2sData: s2sData, neural: neural)
+    }
+
+    private static func loadCtx(
+        readData: @Sendable (String) throws -> Data,
+        hasCtx: Bool,
+        ctxHeads: Int
+    ) throws -> SwiftCtx? {
+        guard hasCtx else { return nil }
+        let ctxVocabData = try readData("ctx_vocab.txt")
+        let ctxVocabText = String(decoding: ctxVocabData, as: UTF8.self)
+        var words = ctxVocabText.split(separator: "\n", omittingEmptySubsequences: false).map { s -> String in
+            if s.hasSuffix("\r") { return String(s.dropLast()) }
+            return String(s)
+        }
+        while words.last?.isEmpty == true {
+            words.removeLast()
+        }
+        let ctxData: Data
+        if let gguf = try? readData("ctx.q8_0.gguf") {
+            ctxData = gguf
+        } else {
+            ctxData = try readData("ctx.tlmw")
+        }
+        return try SwiftCtx(data: ctxData, words: words, heads: ctxHeads)
+    }
+
+    private static func loadDirect(
+        readData: @Sendable (String) throws -> Data
+    ) throws -> DirectLoadOutcome {
+        let directData = try readData("direct_ne.tsv")
+        let directText = String(decoding: directData, as: UTF8.self)
+        var direct: [String: [String]] = [:]
+        var definitive: Set<String> = []
+        directText.enumerateLines { line, _ in
+            let parts = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+            if parts.count >= 2 {
+                var vals = Array(parts.dropFirst())
+                if vals[0].hasPrefix("!") {
+                    vals[0] = String(vals[0].dropFirst())
+                    definitive.insert(parts[0])
+                }
+                direct[parts[0]] = vals
+            }
+        }
+        return DirectLoadOutcome(directData: directData, direct: direct, definitive: definitive)
+    }
+
+    private static func loadPrefixesData(
+        readData: @Sendable (String) throws -> Data,
+        usePrefixes: Bool
+    ) -> PrefixesReadOutcome {
+        guard usePrefixes else { return .skipped }
+        do {
+            return .loaded(try readData("prefixes.bin"))
+        } catch {
+            return .failed(error)
+        }
+    }
+
     /// Loads the engine from a directory containing the packed `assets/tlm/` files.
+    /// Pass `lexiconCacheURL` to read/write an on-device compiled `TLX1` lexicon cache asynchronously.
     public static func load(
         from directoryURL: URL,
         usePrefixes: Bool = true,
-        chatKeepEnabled: Bool = true
-    ) throws -> LoadResult {
-        try load(
+        chatKeepEnabled: Bool = true,
+        lexiconCacheURL: URL? = nil
+    ) async throws -> LoadResult {
+        let readCache: (@Sendable () -> Data?)? = lexiconCacheURL.map { cacheURL in
+            { @Sendable in TlmLexiconCache.read(from: cacheURL) }
+        }
+        let writeCache: (@Sendable (Data) -> Void)? = lexiconCacheURL.map { cacheURL in
+            { @Sendable data in _ = TlmLexiconCache.writeAtomically(data, to: cacheURL) }
+        }
+        return try await load(
             readData: { name in
                 let url = directoryURL.appendingPathComponent(name)
                 guard FileManager.default.fileExists(atPath: url.path) else {
@@ -48,45 +244,29 @@ public enum TlmLoader {
                 return try Data(contentsOf: url, options: .mappedIfSafe)
             },
             usePrefixes: usePrefixes,
-            chatKeepEnabled: chatKeepEnabled
+            chatKeepEnabled: chatKeepEnabled,
+            readLexiconCache: readCache,
+            writeLexiconCache: writeCache
         )
     }
 
     /// Loads the engine using a custom asset data provider (useful for tests, bundle lookups, or corrupt-table fallback checks).
     public static func load(
-        readData: (String) throws -> Data,
+        readData: @escaping @Sendable (String) throws -> Data,
         usePrefixes: Bool = true,
-        chatKeepEnabled: Bool = true
-    ) throws -> LoadResult {
-        var notes: [String] = []
-        var fingerprint = TlmPrefixTable.Fingerprint()
+        chatKeepEnabled: Bool = true,
+        readLexiconCache: (@Sendable () -> Data?)? = nil,
+        writeLexiconCache: (@Sendable (Data) -> Void)? = nil
+    ) async throws -> LoadResult {
+        // Start lexicon loading immediately so its I/O and map population overlap with JSON, neural, and ctx setup.
+        async let lexTask = loadLexicon(
+            readData: readData,
+            readLexiconCache: readLexiconCache,
+            writeLexiconCache: writeLexiconCache
+        )
 
-        func readFirstAvailable(_ names: [String]) throws -> Data {
-            var lastError: Error?
-            for name in names {
-                do {
-                    return try readData(name)
-                } catch {
-                    lastError = error
-                }
-            }
-            throw lastError ?? TlmLoaderError.missingAsset(names.first ?? "")
-        }
-
-        func modelFile(_ name: String) throws -> Data {
-            let d = try readData(name)
-            fingerprint.add(d)
-            return d
-        }
-
-        func modelFileFirstAvailable(_ names: [String]) throws -> Data {
-            let d = try readFirstAvailable(names)
-            fingerprint.add(d)
-            return d
-        }
-
-        let cfgData = try modelFile("config.json")
-        let vocabData = try modelFile("vocab.json")
+        let cfgData = try readData("config.json")
+        let vocabData = try readData("vocab.json")
 
         guard let cfg = try JSONSerialization.jsonObject(with: cfgData) as? [String: Any] else {
             throw TlmLoaderError.invalidJSON("config.json")
@@ -105,51 +285,42 @@ public enum TlmLoader {
             throw TlmLoaderError.missingField("cfg/vocab dimensions")
         }
 
-        let s2sData = try modelFileFirstAvailable(["s2s.q8_0.gguf", "s2s.tlmw"])
-        let neural = try SwiftNeural(
-            data: s2sData,
-            vocabSrc: srcVocab,
-            vocabTgt: tgtVocab,
+        let hasCtx = (cfg["ctx"] as? Bool) == true
+        let ctxHeads = (cfg["ctx_heads"] as? Int) ?? 4
+
+        async let neuralTask = loadNeural(
+            readData: readData,
+            srcVocab: srcVocab,
+            tgtVocab: tgtVocab,
             maxSrc: maxSrc,
             d: d,
             heads: h,
             nEnc: enc,
-            nDec: dec,
-            lower: srcVocab.count < 50
+            nDec: dec
         )
+        async let ctxTask = loadCtx(
+            readData: readData,
+            hasCtx: hasCtx,
+            ctxHeads: ctxHeads
+        )
+        async let directTask = loadDirect(readData: readData)
+        async let prefixesTask = loadPrefixesData(readData: readData, usePrefixes: usePrefixes)
 
-        let lexData = try modelFile("lex_ne.tsv")
-        var sourceCrc = TlmCRC32()
-        sourceCrc.update(lexData)
-        let lex: TlmLexiconProtocol
-        do {
-            let tlxData = try readData("lex_ne.tlx")
-            lex = try MappedTlmLexicon(
-                data: tlxData,
-                expectedSourceSize: lexData.count,
-                expectedSourceCRC32: sourceCrc.value
-            )
-        } catch {
-            notes.append("Binary lexicon unavailable, using TSV fallback: \(error)")
-            let lexText = String(decoding: lexData, as: UTF8.self)
-            lex = TlmLexicon(text: lexText)
-        }
+        let neuralOutcome = try await neuralTask
+        let lexOutcome = try await lexTask
+        let directOutcome = try await directTask
+        let ctx = try await ctxTask
+        let prefixesOutcome = await prefixesTask
 
-        let directData = try modelFile("direct_ne.tsv")
-        let directText = String(decoding: directData, as: UTF8.self)
-        var direct: [String: [String]] = [:]
-        var definitive: Set<String> = []
-        directText.enumerateLines { line, _ in
-            let parts = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
-            if parts.count >= 2 {
-                var vals = Array(parts.dropFirst())
-                if vals[0].hasPrefix("!") {
-                    vals[0] = String(vals[0].dropFirst())
-                    definitive.insert(parts[0])
-                }
-                direct[parts[0]] = vals
-            }
-        }
+        // Preserve exact deterministic asset hashing order for prefixes.bin validation.
+        var fingerprint = TlmPrefixTable.Fingerprint()
+        fingerprint.add(cfgData)
+        fingerprint.add(vocabData)
+        fingerprint.add(neuralOutcome.s2sData)
+        fingerprint.add(lexOutcome.tsvData)
+        fingerprint.add(directOutcome.directData)
+
+        var notes = lexOutcome.notes
 
         // Preserve deterministic key ordering for suffixes (matching config.json).
         var suffixes: [(String, String)] = []
@@ -163,26 +334,10 @@ public enum TlmLoader {
         let keepTiers = parseKeepTiers(cfg)
         let params = TlmParams.fromConfig((cfg["hybrid"] as? [String: Any]) ?? [:])
 
-        var ctx: TlmCtxScorerProtocol? = nil
-        if (cfg["ctx"] as? Bool) == true {
-            let ctxVocabData = try readData("ctx_vocab.txt")
-            let ctxVocabText = String(decoding: ctxVocabData, as: UTF8.self)
-            var words = ctxVocabText.split(separator: "\n", omittingEmptySubsequences: false).map { s -> String in
-                if s.hasSuffix("\r") { return String(s.dropLast()) }
-                return String(s)
-            }
-            while words.last?.isEmpty == true {
-                words.removeLast()
-            }
-            let ctxData = try readFirstAvailable(["ctx.q8_0.gguf", "ctx.tlmw"])
-            let ctxHeads = (cfg["ctx_heads"] as? Int) ?? 4
-            ctx = try SwiftCtx(data: ctxData, words: words, heads: ctxHeads)
-        }
-
         let engine = HybridEngine(
-            neural: neural,
-            lexicon: lex,
-            direct: direct,
+            neural: neuralOutcome.neural,
+            lexicon: lexOutcome.lexicon,
+            direct: directOutcome.direct,
             keep: keep,
             suffixes: suffixes,
             join: join,
@@ -192,15 +347,19 @@ public enum TlmLoader {
             chatKeepEnabled: chatKeepEnabled
         )
         engine.modelFingerprint = fingerprint.value
-        engine.definitive = definitive
+        engine.definitive = directOutcome.definitive
 
-        if usePrefixes {
+        switch prefixesOutcome {
+        case .skipped:
+            break
+        case .loaded(let prefixData):
             do {
-                let prefixData = try readData("prefixes.bin")
                 engine.prefixes = try TlmPrefixTable(data: prefixData, fingerprint: fingerprint.value)
             } catch {
                 notes.append("Prefix table unavailable, using live inference: \(error)")
             }
+        case .failed(let error):
+            notes.append("Prefix table unavailable, using live inference: \(error)")
         }
 
         // Exercise context scoring and both ranking modes before the first real keystroke.

@@ -398,9 +398,10 @@ final class KeyboardExtensionViewModel: ObservableObject {
             return
         }
 
+        let cacheURL = Self.lexiconCacheFileURL(hasFullAccess: controller?.hasFullAccess ?? false)
         let task = Task.detached(priority: .userInitiated) { [weak self, inference] in
             do {
-                _ = try await inference.load(from: url, usePrefixes: true)
+                _ = try await inference.load(from: url, usePrefixes: true, lexiconCacheURL: cacheURL)
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
                     guard let self = self, self.loadGeneration == generation, !Task.isCancelled else { return }
@@ -418,6 +419,24 @@ final class KeyboardExtensionViewModel: ObservableObject {
             }
         }
         loadTask.replace(with: task)
+    }
+
+    private nonisolated static func lexiconCacheFileURL(hasFullAccess: Bool) -> URL? {
+        let fm = FileManager.default
+        if hasFullAccess,
+           let groupURL = fm.containerURL(forSecurityApplicationGroupIdentifier: KeyboardPreferences.appGroupIdentifier) {
+            return groupURL
+                .appendingPathComponent("Library", isDirectory: true)
+                .appendingPathComponent("Caches", isDirectory: true)
+                .appendingPathComponent("tlm", isDirectory: true)
+                .appendingPathComponent(TlmLexiconCache.cacheFileName)
+        }
+        if let cachesURL = fm.urls(for: .cachesDirectory, in: .userDomainMask).first {
+            return cachesURL
+                .appendingPathComponent("tlm", isDirectory: true)
+                .appendingPathComponent(TlmLexiconCache.cacheFileName)
+        }
+        return nil
     }
 
     private nonisolated static func conciseErrorMessage(_ error: Error) -> String {

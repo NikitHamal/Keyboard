@@ -49,21 +49,24 @@ public actor TlmInferenceActor {
         self.chatKeepEnabled = engine.chatKeepEnabled
     }
 
-    /// Loads model assets from `directoryURL` off the main thread.
+    /// Loads model assets from `directoryURL` concurrently off the main thread.
     @discardableResult
     public func load(
         from directoryURL: URL,
         usePrefixes: Bool = true,
-        chatKeepEnabled: Bool? = nil
-    ) throws -> [String] {
+        chatKeepEnabled: Bool? = nil,
+        lexiconCacheURL: URL? = nil
+    ) async throws -> [String] {
         if let chatKeepEnabled {
             self.chatKeepEnabled = chatKeepEnabled
         }
+        let effectiveChatKeep = self.chatKeepEnabled
         do {
-            let result = try TlmLoader.load(
+            let result = try await TlmLoader.load(
                 from: directoryURL,
                 usePrefixes: usePrefixes,
-                chatKeepEnabled: self.chatKeepEnabled
+                chatKeepEnabled: effectiveChatKeep,
+                lexiconCacheURL: lexiconCacheURL
             )
             self.engine = result.engine
             self.loadError = nil

@@ -179,7 +179,7 @@ public enum TlmKeys {
 }
 
 /// Abstract lexicon interface decoupling `HybridEngine` from eager heap dictionaries.
-public protocol TlmLexiconProtocol: AnyObject {
+public protocol TlmLexiconProtocol: AnyObject, Sendable {
     func frequency(of word: String) -> Int?
     func fullWords(for key: String, limit: Int) -> [String]
     func nnWords(for key: String, limit: Int) -> [String]
@@ -187,8 +187,33 @@ public protocol TlmLexiconProtocol: AnyObject {
     func completions(key: String, n: Int) -> [String]
 }
 
+public enum TlmLexiconError: Error, CustomStringConvertible, Equatable {
+    case truncated
+    case invalidHeader
+    case checksumMismatch(expected: UInt32, actual: UInt32)
+    case sourceFingerprintMismatch
+    case malformedData(String)
+
+    public var description: String {
+        switch self {
+        case .truncated:
+            return "Truncated binary lexicon"
+        case .invalidHeader:
+            return "Unsupported binary lexicon header (expected TLX1)"
+        case .checksumMismatch(let expected, let actual):
+            return "Invalid binary lexicon checksum (expected \(expected), got \(actual))"
+        case .sourceFingerprintMismatch:
+            return "Binary lexicon fingerprint mismatch with source TSV"
+        case .malformedData(let reason):
+            return "Malformed binary lexicon: \(reason)"
+        }
+    }
+}
+
 /// Word frequency lexicon indexed by phonetic skeletons (port of `TlmLexicon`).
-public final class TlmLexicon: TlmLexiconProtocol {
+public final class TlmLexicon: TlmLexiconProtocol, @unchecked Sendable {
+    private static let maxEntries = 2_000_000
+
     public private(set) var freq: [String: Int] = [:]
     public private(set) var full: [String: [String]] = [:]
     public private(set) var nn: [String: [String]] = [:]
@@ -196,10 +221,11 @@ public final class TlmLexicon: TlmLexiconProtocol {
     public let sortedKeys: [String]
 
     public init(text: String) {
+        let estimatedWords = max(16, text.utf8.count / 24)
         var rows: [(String, Int)] = []
-        rows.reserveCapacity(120_000)
+        rows.reserveCapacity(estimatedWords)
         var freqMap: [String: Int] = [:]
-        freqMap.reserveCapacity(120_000)
+        freqMap.reserveCapacity(estimatedWords)
 
         text.enumerateLines { line, _ in
             guard let tab = line.firstIndex(of: "\t") else { return }
@@ -222,6 +248,11 @@ public final class TlmLexicon: TlmLexiconProtocol {
             return a.0.utf16LessThan(b.0)
         }
 
+        let estimatedKeys = max(16, (rows.count * 2) / 3)
+        full.reserveCapacity(estimatedKeys)
+        nn.reserveCapacity(estimatedKeys)
+        snap.reserveCapacity(max(16, (rows.count * 4) / 5))
+
         for (w, _) in rows {
             let k = TlmKeys.dkey(w)
             full[k, default: []].append(w)
@@ -234,6 +265,343 @@ public final class TlmLexicon: TlmLexiconProtocol {
         }
 
         self.sortedKeys = full.keys.sorted { $0.utf16LessThan($1) }
+    }
+
+    /// Loads a pre-compiled `TLX1` binary lexicon index directly into pre-sized collections
+    /// without TSV string decoding, tuple sorting, or phonetic key derivation.
+    public init(
+        tlx1Data data: Data,
+        expectedSourceSize: Int? = nil,
+        expectedSourceCRC32: UInt32? = nil
+    ) throws {
+        guard data.count >= 16 else {
+            throw TlmLexiconError.truncated
+        }
+
+        let parsed: (
+            freq: [String: Int],
+            full: [String: [String]],
+            nn: [String: [String]],
+            snap: [String: String],
+            sortedKeys: [String]
+        ) = try data.withUnsafeBytes { raw in
+            guard let base = raw.bindMemory(to: UInt8.self).baseAddress else {
+                throw TlmLexiconError.truncated
+            }
+            let total = raw.count
+            guard base[0] == UInt8(ascii: "T"),
+                  base[1] == UInt8(ascii: "L"),
+                  base[2] == UInt8(ascii: "X"),
+                  base[3] == UInt8(ascii: "1") else {
+                throw TlmLexiconError.invalidHeader
+            }
+
+            let limit = total - 4
+            let storedCrc = Self.readUInt32LE(base, at: limit)
+            var crc = TlmCRC32()
+            crc.update(base, count: limit)
+            guard storedCrc == crc.value else {
+                throw TlmLexiconError.checksumMismatch(expected: crc.value, actual: storedCrc)
+            }
+
+            let sourceSize = Int(Self.readUInt32LE(base, at: 4))
+            let sourceCrc = Self.readUInt32LE(base, at: 8)
+            if let expSize = expectedSourceSize, sourceSize != expSize {
+                throw TlmLexiconError.sourceFingerprintMismatch
+            }
+            if let expCrc = expectedSourceCRC32, sourceCrc != expCrc {
+                throw TlmLexiconError.sourceFingerprintMismatch
+            }
+
+            var pos = 12
+
+            func readVarInt() throws -> Int {
+                guard pos < limit else {
+                    throw TlmLexiconError.malformedData("truncated varint")
+                }
+                let b0 = base[pos]
+                pos += 1
+                if (b0 & 0x80) == 0 {
+                    return Int(b0)
+                }
+                var result = Int(b0 & 0x7F)
+                var shift = 7
+                while true {
+                    guard pos < limit, shift <= 28 else {
+                        throw TlmLexiconError.malformedData("malformed varint")
+                    }
+                    let b = base[pos]
+                    pos += 1
+                    result |= Int(b & 0x7F) << shift
+                    if (b & 0x80) == 0 {
+                        return result
+                    }
+                    shift += 7
+                }
+            }
+
+            func readUTF8(_ len: Int) throws -> String {
+                guard len >= 0, pos + len <= limit else {
+                    throw TlmLexiconError.malformedData("string length out of bounds")
+                }
+                let buf = UnsafeBufferPointer(start: base.advanced(by: pos), count: len)
+                let s = String(decoding: buf, as: UTF8.self)
+                pos += len
+                return s
+            }
+
+            let wordCount = try readVarInt()
+            guard (0...Self.maxEntries).contains(wordCount) else {
+                throw TlmLexiconError.malformedData("invalid word count \(wordCount)")
+            }
+
+            var words: [String] = []
+            words.reserveCapacity(wordCount)
+            var freqMap: [String: Int] = [:]
+            freqMap.reserveCapacity(wordCount)
+
+            if wordCount > 0 {
+                var curFreq = try readVarInt()
+                for i in 0..<wordCount {
+                    let w = try readUTF8(try readVarInt())
+                    if i > 0 {
+                        curFreq -= try readVarInt()
+                    }
+                    words.append(w)
+                    freqMap[w] = curFreq
+                }
+            }
+
+            let fullCount = try readVarInt()
+            let nnCount = try readVarInt()
+            guard (0...Self.maxEntries).contains(fullCount),
+                  (0...Self.maxEntries).contains(nnCount) else {
+                throw TlmLexiconError.malformedData("invalid index counts full=\(fullCount) nn=\(nnCount)")
+            }
+
+            var fullMap: [String: [String]] = [:]
+            fullMap.reserveCapacity(fullCount)
+            var nnMap: [String: [String]] = [:]
+            nnMap.reserveCapacity(nnCount)
+            var keys: [String] = []
+            keys.reserveCapacity(fullCount)
+
+            for _ in 0..<fullCount {
+                let key = try readUTF8(try readVarInt())
+                keys.append(key)
+                let sizeAndFlag = try readVarInt()
+                let sameAsNn = (sizeAndFlag & 1) != 0
+                let bucketSize = sizeAndFlag >> 1
+                var list: [String] = []
+                list.reserveCapacity(bucketSize)
+                var prev = 0
+                for _ in 0..<bucketSize {
+                    let wid = prev + (try readVarInt())
+                    guard wid >= 0, wid < wordCount else {
+                        throw TlmLexiconError.malformedData("word id out of bounds: \(wid)")
+                    }
+                    list.append(words[wid])
+                    prev = wid
+                }
+                fullMap[key] = list
+                if sameAsNn {
+                    nnMap[key] = list
+                }
+            }
+
+            let extraNnCount = try readVarInt()
+            guard (0...nnCount).contains(extraNnCount) else {
+                throw TlmLexiconError.malformedData("invalid extra nn count \(extraNnCount)")
+            }
+            for _ in 0..<extraNnCount {
+                let key = try readUTF8(try readVarInt())
+                let bucketSize = try readVarInt()
+                var list: [String] = []
+                list.reserveCapacity(bucketSize)
+                var prev = 0
+                for _ in 0..<bucketSize {
+                    let wid = prev + (try readVarInt())
+                    guard wid >= 0, wid < wordCount else {
+                        throw TlmLexiconError.malformedData("word id out of bounds: \(wid)")
+                    }
+                    list.append(words[wid])
+                    prev = wid
+                }
+                nnMap[key] = list
+            }
+
+            let snapCount = try readVarInt()
+            guard (0...wordCount).contains(snapCount) else {
+                throw TlmLexiconError.malformedData("invalid snap count \(snapCount)")
+            }
+            var snapMap: [String: String] = [:]
+            snapMap.reserveCapacity(snapCount)
+            var prevWid = -1
+            for _ in 0..<snapCount {
+                let wid = prevWid + 1 + (try readVarInt())
+                guard wid >= 0, wid < wordCount else {
+                    throw TlmLexiconError.malformedData("snap word id out of bounds: \(wid)")
+                }
+                prevWid = wid
+                let word = words[wid]
+                let keyLen = try readVarInt()
+                let key = (keyLen == 0) ? word : (try readUTF8(keyLen))
+                snapMap[key] = word
+            }
+
+            guard pos == limit else {
+                throw TlmLexiconError.malformedData("unexpected trailing bytes (\(pos) != \(limit))")
+            }
+
+            return (freqMap, fullMap, nnMap, snapMap, keys)
+        }
+
+        self.freq = parsed.freq
+        self.full = parsed.full
+        self.nn = parsed.nn
+        self.snap = parsed.snap
+        self.sortedKeys = parsed.sortedKeys
+    }
+
+    /// Encodes this lexicon into the versioned `TLX1` binary format byte-compatible
+    /// with Android `TlmEngine.kt` and `tools/pack_lexicon.py`.
+    public func encodeTlx1(sourceSize: Int, sourceCRC32: UInt32) -> Data {
+        var rows: [(String, Int)] = []
+        rows.reserveCapacity(freq.count)
+        for (w, f) in freq {
+            rows.append((w, f))
+        }
+        rows.sort { a, b in
+            if a.1 != b.1 { return a.1 > b.1 }
+            return a.0.utf16LessThan(b.0)
+        }
+
+        var wordToId: [String: Int] = [:]
+        wordToId.reserveCapacity(rows.count)
+        for (i, row) in rows.enumerated() {
+            wordToId[row.0] = i
+        }
+
+        let initialCapacity = sourceSize > 0 ? max(1024, sourceSize * 2) : 4096
+        var out = Data()
+        out.reserveCapacity(initialCapacity)
+
+        func writeUInt32LE(_ v: UInt32) {
+            out.append(UInt8(v & 0xFF))
+            out.append(UInt8((v >> 8) & 0xFF))
+            out.append(UInt8((v >> 16) & 0xFF))
+            out.append(UInt8((v >> 24) & 0xFF))
+        }
+
+        func writeVarInt(_ v0: Int) {
+            precondition(v0 >= 0, "Negative varint value: \(v0)")
+            var v = UInt(v0)
+            while v >= 0x80 {
+                out.append(UInt8((v & 0x7F) | 0x80))
+                v >>= 7
+            }
+            out.append(UInt8(v))
+        }
+
+        func writeUTF8(_ s: String) {
+            let utf8 = s.utf8
+            writeVarInt(utf8.count)
+            out.append(contentsOf: utf8)
+        }
+
+        // Header: magic "TLX1" + sourceSize + sourceCRC32
+        out.append(UInt8(ascii: "T"))
+        out.append(UInt8(ascii: "L"))
+        out.append(UInt8(ascii: "X"))
+        out.append(UInt8(ascii: "1"))
+        writeUInt32LE(UInt32(truncatingIfNeeded: sourceSize))
+        writeUInt32LE(sourceCRC32)
+
+        // Word table (sorted by -freq, word)
+        writeVarInt(rows.count)
+        if !rows.isEmpty {
+            var prevFreq = rows[0].1
+            writeVarInt(prevFreq)
+            for i in 0..<rows.count {
+                let (w, f) = rows[i]
+                writeUTF8(w)
+                if i > 0 {
+                    writeVarInt(prevFreq - f)
+                    prevFreq = f
+                }
+            }
+        }
+
+        // full + sortedKeys
+        let sortedFullKeys = sortedKeys
+        var sameAsFullKeys: Set<String> = []
+        sameAsFullKeys.reserveCapacity(sortedFullKeys.count)
+        for k in sortedFullKeys {
+            if !k.utf8.contains(UInt8(ascii: "n")), nn[k] == full[k] {
+                sameAsFullKeys.insert(k)
+            }
+        }
+        writeVarInt(sortedFullKeys.count)
+        writeVarInt(nn.count)
+        for k in sortedFullKeys {
+            writeUTF8(k)
+            let words = full[k] ?? []
+            let same = sameAsFullKeys.contains(k)
+            writeVarInt((words.count << 1) | (same ? 1 : 0))
+            var prev = 0
+            for w in words {
+                let wid = wordToId[w]!
+                writeVarInt(wid - prev)
+                prev = wid
+            }
+        }
+
+        // Remaining nn entries not identical to full[k]
+        let extraNnKeys = nn.keys.filter { !sameAsFullKeys.contains($0) }.sorted { $0.utf16LessThan($1) }
+        writeVarInt(extraNnKeys.count)
+        for k in extraNnKeys {
+            writeUTF8(k)
+            let words = nn[k] ?? []
+            writeVarInt(words.count)
+            var prev = 0
+            for w in words {
+                let wid = wordToId[w]!
+                writeVarInt(wid - prev)
+                prev = wid
+            }
+        }
+
+        // snap entries ordered by ascending wordId
+        var snapEntries: [(String, Int)] = []
+        snapEntries.reserveCapacity(snap.count)
+        for (k, w) in snap {
+            snapEntries.append((k, wordToId[w]!))
+        }
+        snapEntries.sort { $0.1 < $1.1 }
+        writeVarInt(snapEntries.count)
+        var prevWid = -1
+        for (k, wid) in snapEntries {
+            writeVarInt(wid - prevWid - 1)
+            prevWid = wid
+            if k == rows[wid].0 {
+                writeVarInt(0)
+            } else {
+                writeUTF8(k)
+            }
+        }
+
+        // Footer CRC32 over all preceding bytes
+        var crc = TlmCRC32()
+        crc.update(out)
+        writeUInt32LE(crc.value)
+        return out
+    }
+
+    private static func readUInt32LE(_ base: UnsafePointer<UInt8>, at offset: Int) -> UInt32 {
+        UInt32(base[offset])
+            | (UInt32(base[offset + 1]) << 8)
+            | (UInt32(base[offset + 2]) << 16)
+            | (UInt32(base[offset + 3]) << 24)
     }
 
     public func frequency(of word: String) -> Int? {

@@ -994,7 +994,7 @@ final class TlmSeq2Seq {
 }
 
 /// Pure-Swift Stage-1 seq2seq neural backend (port of `KtNeural`).
-public final class SwiftNeural: TlmNeuralProtocol {
+public final class SwiftNeural: TlmNeuralProtocol, @unchecked Sendable {
     private let net: TlmSeq2Seq
     private let s2i: [String: Int]
     private let tgt: [String]
@@ -1245,7 +1245,7 @@ public final class SwiftNeural: TlmNeuralProtocol {
 }
 
 /// Stage 2: 3-layer bidirectional context scorer over an 11-word window (port of `KtCtx`).
-public final class SwiftCtx: TlmCtxScorerProtocol {
+public final class SwiftCtx: TlmCtxScorerProtocol, @unchecked Sendable {
     public let vocab: [String: Int]
     private let w: TlmWeights
     private let emb: TlmTensor
