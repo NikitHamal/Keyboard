@@ -303,62 +303,9 @@ class ImeRuntime private constructor(
         }
     }
 
-    @Volatile
-    private var handwritingRecognizer: np.com.nepalikeyboard.handwriting.HandwritingRecognizer? = null
-    private val handwritingLock = Any()
-
-    /** True when the on-demand Devanagari handwriting ONNX model is cached on disk. */
-    fun isHandwritingModelReady(): Boolean =
-        np.com.nepalikeyboard.handwriting.HandwritingModelStore.isModelReady(context)
-
-    /** Size in bytes of the downloaded handwriting model on disk (0 if not downloaded). */
-    fun downloadedHandwritingModelSizeBytes(): Long =
-        np.com.nepalikeyboard.handwriting.HandwritingModelStore.downloadedModelSizeBytes(context)
-
-    /** Size in bytes of any paused/partial `.tmp` handwriting model download on disk. */
-    fun partialHandwritingDownloadBytes(): Long =
-        np.com.nepalikeyboard.handwriting.HandwritingModelStore.partialDownloadBytes(context)
-
-    /** Observes the persistent WorkManager download progress for the handwriting model. */
-    fun observeHandwritingDownload(): kotlinx.coroutines.flow.Flow<np.com.nepalikeyboard.asr.ModelDownloadProgress> =
-        np.com.nepalikeyboard.handwriting.HandwritingModelDownloadWorker.observeProgress(context)
-
-    /** Enqueues (or keeps) the unique WorkManager job to download the handwriting model. */
-    fun startHandwritingModelDownload(wifiOnly: Boolean = settings.current.voiceDownloadWifiOnly) {
-        np.com.nepalikeyboard.handwriting.HandwritingModelDownloadWorker.enqueue(context, wifiOnly = wifiOnly)
-    }
-
-    /** Explicitly cancels the unique WorkManager handwriting model download job. */
-    fun cancelHandwritingModelDownload() {
-        np.com.nepalikeyboard.handwriting.HandwritingModelDownloadWorker.cancel(context)
-    }
-
-    /** Cancels any active download, releases the ONNX session, and deletes handwriting model files. */
+    /** Deletes any legacy downloaded handwriting model files left on disk from earlier versions. */
     fun deleteHandwritingModel() {
-        cancelHandwritingModelDownload()
-        releaseHandwritingRecognizer()
-        np.com.nepalikeyboard.handwriting.HandwritingModelStore.deleteDownloadedModel(context)
-    }
-
-    /**
-     * Loads the on-device Devanagari handwriting recognizer once, off the main thread.
-     * Uses the zero-native-memory stroke matcher (ONNX Runtime was removed to eliminate 32-bit SIGBUS crashes).
-     */
-    fun getOrLoadHandwritingRecognizer(): np.com.nepalikeyboard.handwriting.HandwritingRecognizer? {
-        handwritingRecognizer?.let { return it }
-        return synchronized(handwritingLock) {
-            handwritingRecognizer ?: np.com.nepalikeyboard.handwriting.FallbackHandwritingRecognizer().also { loaded ->
-                handwritingRecognizer = loaded
-            }
-        }
-    }
-
-    /** Releases the handwriting ONNX session to reclaim native memory when the panel closes. */
-    fun releaseHandwritingRecognizer() {
-        synchronized(handwritingLock) {
-            handwritingRecognizer?.close()
-            handwritingRecognizer = null
-        }
+        runCatching { java.io.File(context.filesDir, "handwriting").deleteRecursively() }
     }
 
     companion object {
