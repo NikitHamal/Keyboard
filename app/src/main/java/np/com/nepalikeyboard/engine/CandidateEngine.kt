@@ -37,6 +37,7 @@ class CandidateEngine(
     private val learning: LearningRepository,
     private val lexiconProvider: () -> Lexicon?,
     private val tlmProvider: () -> HybridEngine? = { null },
+    private val englishLexiconProvider: () -> EnglishLexicon? = { null },
     private val callback: Callback,
 ) {
 
@@ -56,6 +57,14 @@ class CandidateEngine(
             val submittedAt: Long = System.nanoTime(),
         ) : Request
 
+        data class English(
+            val generation: Long,
+            val buffer: String,
+            val previousWord: String?,
+            val leftContext: String = "",
+            val smartUtilitiesEnabled: Boolean = true,
+        ) : Request
+
         data class Prediction(
             val generation: Long,
             val previousWord: String?,
@@ -63,6 +72,7 @@ class CandidateEngine(
             val devanagariDigits: Boolean = false,
             val leftContext: String = "",
             val smartUtilitiesEnabled: Boolean = true,
+            val englishMode: Boolean = false,
         ) : Request
     }
 
@@ -87,6 +97,7 @@ class CandidateEngine(
                 try {
                     when (request) {
                         is Request.Roman -> processRoman(request)
+                        is Request.English -> processEnglish(request)
                         is Request.Prediction -> if (latestGeneration.get() == request.generation) {
                             post(request.generation, handlePrediction(request), predictionOnly = true, isFinal = true)
                         }
@@ -186,6 +197,33 @@ class CandidateEngine(
         )
     }
 
+    private fun processEnglish(request: Request.English) {
+        if (latestGeneration.get() != request.generation) return
+        val candidates = handleEnglish(request)
+        publish(request.generation, candidates, isFinal = true)
+        post(request.generation, candidates, predictionOnly = false, isFinal = true)
+    }
+
+    /** Queues work for an English buffer (offline English lexicon + personal shortcuts). Never blocks. */
+    fun submitEnglish(
+        generation: Long,
+        buffer: String,
+        previousWord: String?,
+        leftContext: String = "",
+        smartUtilitiesEnabled: Boolean = true,
+    ) {
+        latestGeneration.set(generation)
+        requests.trySend(
+            Request.English(
+                generation = generation,
+                buffer = buffer,
+                previousWord = previousWord,
+                leftContext = leftContext,
+                smartUtilitiesEnabled = smartUtilitiesEnabled,
+            ),
+        )
+    }
+
     /** Queues next-word prediction work for an empty composition. */
     fun submitPrediction(
         generation: Long,
@@ -194,6 +232,7 @@ class CandidateEngine(
         devanagariDigits: Boolean = false,
         leftContext: String = "",
         smartUtilitiesEnabled: Boolean = true,
+        englishMode: Boolean = false,
     ) {
         latestGeneration.set(generation)
         np.com.nepalikeyboard.tlm.TlmTuning.setGeneration(generation)
@@ -205,6 +244,7 @@ class CandidateEngine(
                 devanagariDigits = devanagariDigits,
                 leftContext = leftContext,
                 smartUtilitiesEnabled = smartUtilitiesEnabled,
+                englishMode = englishMode,
             ),
         )
     }
@@ -355,6 +395,27 @@ class CandidateEngine(
         )
     }
 
+    private fun handleEnglish(request: Request.English): List<Candidate> {
+        val buffer = request.buffer
+        if (buffer.isEmpty()) return emptyList()
+        val utilityCandidates = if (request.smartUtilitiesEnabled) {
+            UtilityEngine.match(
+                buffer = buffer,
+                leftContext = request.leftContext,
+                devanagariDigits = false,
+            )
+        } else {
+            emptyList()
+        }
+        val base = buildEnglishCandidates(
+            buffer = buffer,
+            previousWord = request.previousWord,
+            lexicon = englishLexiconProvider(),
+            learning = learning,
+        )
+        return mergeUtilityCandidates(base, utilityCandidates)
+    }
+
     private fun handlePrediction(request: Request.Prediction): List<Candidate> {
         val utilityCandidates = if (request.smartUtilitiesEnabled) {
             UtilityEngine.match(
@@ -365,8 +426,46 @@ class CandidateEngine(
         } else {
             emptyList()
         }
-        val base = computePredictions(request)
+        val base = if (request.englishMode) {
+            computeEnglishPredictions(request)
+        } else {
+            computePredictions(request)
+        }
         return mergeUtilityCandidates(base, utilityCandidates)
+    }
+
+    private fun computeEnglishPredictions(request: Request.Prediction): List<Candidate> {
+        val prefix = request.devanagariPrefix
+        if (!prefix.isNullOrEmpty()) {
+            return buildEnglishCandidates(
+                buffer = prefix,
+                previousWord = request.previousWord,
+                lexicon = englishLexiconProvider(),
+                learning = learning,
+            )
+        }
+        val previous = request.previousWord ?: return emptyList()
+        val lexicon = englishLexiconProvider()
+        val result = ArrayList<Candidate>(MAX_CANDIDATES)
+        val seen = HashSet<String>(MAX_CANDIDATES * 2)
+        val successors = learning.nextWords(previous, LIMIT) +
+            if (previous != previous.lowercase()) learning.nextWords(previous.lowercase(), LIMIT) else emptyList()
+        for (word in successors) {
+            if (word.word.any { np.com.nepalikeyboard.engine.unicode.Devanagari.isDevanagariBlock(it) }) continue
+            if (!seen.add(word.word.lowercase())) continue
+            result += Candidate(
+                text = word.word,
+                kind = CandidateKind.PREDICTION,
+                score = scoreOf(
+                    frequency = lexicon?.frequencyOf(word.word) ?: 0,
+                    bigram = word.hits * LEARNED_BIGRAM_WEIGHT,
+                    boost = learning.personalBoost(word.word),
+                    exactKey = false,
+                ),
+            )
+        }
+        result.sortWith(BY_SCORE_DESCENDING)
+        return if (result.size > MAX_CANDIDATES) ArrayList(result.subList(0, MAX_CANDIDATES)) else result
     }
 
     private fun computePredictions(request: Request.Prediction): List<Candidate> {
@@ -484,8 +583,133 @@ class CandidateEngine(
         private const val LEARNED_BIGRAM_WEIGHT = 35
         private const val LITERAL_TRANSLITERATION_SCORE = Int.MAX_VALUE - 1
         private const val OVERRIDE_SCORE = 10_001
+        private const val PERSONAL_EXACT_SHORTCUT_SCORE = 1_000_000
+        private const val PERSONAL_PREFIX_SHORTCUT_SCORE = 500_000
+        private const val ENGLISH_CORRECTION_BASE_BONUS = 15_000
 
         private val BY_SCORE_DESCENDING = Comparator<Candidate> { a, b -> b.score.compareTo(a.score) }
+
+        /**
+         * Pure offline English candidate builder combining:
+         *  1. literal input pinned in slot 0;
+         *  2. matching [np.com.nepalikeyboard.data.PersonalWord] shortcuts ahead of dictionary completions;
+         *  3. [EnglishLexicon] prefix completions with learned unigram/bigram boosts and case preservation;
+         *  4. bounded edit-distance spelling corrections (1–2 edits including adjacent transpositions) for unknown words.
+         */
+        internal fun buildEnglishCandidates(
+            buffer: String,
+            previousWord: String?,
+            lexicon: EnglishLexicon?,
+            learning: LearningRepository,
+            personalWords: List<np.com.nepalikeyboard.data.PersonalWord> = learning.personalState.value,
+            maxCandidates: Int = MAX_CANDIDATES,
+        ): List<Candidate> {
+            if (buffer.isEmpty()) return emptyList()
+            val lowercase = EnglishLexicon.asciiLowercase(buffer)
+            val result = ArrayList<Candidate>(maxCandidates)
+            val seen = HashSet<String>(maxCandidates * 2)
+
+            // (1) Literal buffer always leads the strip.
+            result += Candidate(text = buffer, kind = CandidateKind.LITERAL, score = Int.MAX_VALUE)
+            seen.add(buffer.lowercase())
+
+            val ranked = ArrayList<Candidate>(maxCandidates * 2)
+            var hasExactPersonalWord = false
+
+            // (2) Personal shortcuts / dictionary entries rank ahead of general dictionary completions.
+            for (word in personalWords) {
+                val romanKey = word.roman.trim()
+                val romanLower = EnglishLexicon.asciiLowercase(romanKey)
+                val wordLower = EnglishLexicon.asciiLowercase(word.word)
+                if (wordLower == lowercase) hasExactPersonalWord = true
+
+                val exactShortcut = romanLower.isNotEmpty() && romanLower == lowercase
+                val prefixShortcut = romanLower.isNotEmpty() && romanLower.startsWith(lowercase)
+                val prefixWord = !word.word.any { np.com.nepalikeyboard.engine.unicode.Devanagari.isDevanagariBlock(it) } &&
+                    wordLower.startsWith(lowercase)
+
+                if (!exactShortcut && !prefixShortcut && !prefixWord) continue
+                if (word.word.equals(buffer, ignoreCase = true)) continue
+                if (!seen.add(wordLower)) continue
+
+                val baseScore = when {
+                    exactShortcut -> PERSONAL_EXACT_SHORTCUT_SCORE
+                    prefixShortcut -> PERSONAL_PREFIX_SHORTCUT_SCORE
+                    else -> PERSONAL_PREFIX_SHORTCUT_SCORE - 50_000
+                }
+                ranked += Candidate(
+                    text = word.word,
+                    hint = romanKey.takeIf { it.isNotEmpty() },
+                    kind = CandidateKind.PERSONAL,
+                    score = baseScore + word.hits * 100 + learning.personalBoost(word.word),
+                )
+            }
+
+            if (lexicon != null) {
+                val isKnown = hasExactPersonalWord || lexicon.isKnownWord(lowercase)
+
+                // (3) Bounded edit-distance corrections for unknown words (1–2 edits + transpositions).
+                if (!isKnown && lowercase.length >= 2) {
+                    for (correction in lexicon.fuzzyCorrections(lowercase, maxDistance = 2, limit = LIMIT)) {
+                        val cased = EnglishLexicon.applyCase(buffer, correction.word)
+                        if (cased.equals(buffer, ignoreCase = true)) continue
+                        if (!seen.add(correction.word)) continue
+                        val learnedBoost = maxOf(
+                            learning.personalBoost(cased),
+                            learning.personalBoost(correction.word),
+                        )
+                        val learnedBigram = englishBigramScore(learning, previousWord, cased, correction.word)
+                        ranked += Candidate(
+                            text = cased,
+                            kind = CandidateKind.LEXICAL,
+                            score = ENGLISH_CORRECTION_BASE_BONUS + correction.score + learnedBoost + learnedBigram,
+                        )
+                    }
+                }
+
+                // (4) Frequency-ranked prefix completions from CompactTrie.
+                for (entry in lexicon.prefixCompletions(lowercase, LIMIT)) {
+                    val cased = EnglishLexicon.applyCase(buffer, entry.word)
+                    if (cased.equals(buffer, ignoreCase = true)) continue
+                    if (!seen.add(entry.word)) continue
+                    val learnedBoost = maxOf(
+                        learning.personalBoost(cased),
+                        learning.personalBoost(entry.word),
+                    )
+                    val learnedBigram = englishBigramScore(learning, previousWord, cased, entry.word)
+                    val freqScore = if (entry.frequency <= 0) 0 else (Math.log(entry.frequency.toDouble() + 1.0) * FREQUENCY_SCALE).toInt()
+                    ranked += Candidate(
+                        text = cased,
+                        kind = CandidateKind.LEXICAL,
+                        score = freqScore + learnedBoost + learnedBigram,
+                    )
+                }
+            }
+
+            ranked.sortWith(BY_SCORE_DESCENDING)
+            for (candidate in ranked) {
+                if (result.size >= maxCandidates) break
+                result += candidate
+            }
+            return result
+        }
+
+        private fun englishBigramScore(
+            learning: LearningRepository,
+            previousWord: String?,
+            casedCandidate: String,
+            lowerCandidate: String,
+        ): Int {
+            if (previousWord.isNullOrEmpty()) return 0
+            val prevLower = EnglishLexicon.asciiLowercase(previousWord)
+            val hits = maxOf(
+                learning.bigramScore(previousWord, casedCandidate),
+                learning.bigramScore(previousWord, lowerCandidate),
+                learning.bigramScore(prevLower, lowerCandidate),
+                learning.bigramScore(prevLower, casedCandidate),
+            )
+            return hits * LEARNED_BIGRAM_WEIGHT
+        }
 
         internal fun buildTlmCandidates(
             buffer: String,
