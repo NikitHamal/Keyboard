@@ -20,8 +20,25 @@
 	<string>1.0</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>np.com.nepalikeyboard.ios</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>nepalikeyboard</string>
+			</array>
+		</dict>
+	</array>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Nepali Keyboard uses the microphone for on-device Nepali voice dictation.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Nepali Keyboard uses speech recognition to transcribe your Nepali voice dictation into text.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

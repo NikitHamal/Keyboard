@@ -249,12 +249,16 @@ final class KeyboardExtensionViewModel: ObservableObject {
     @Published var transientCancelToken: UInt64 = 0
     @Published var recentEmojis: [String] = []
     @Published var selectedEmojiCategory: EmojiCategory = .smileys
+    @Published var hasFullAccess: Bool = false
+    @Published var pendingDictationTranscript: DictationPendingTranscript? = nil
+    @Published var showDictationSetupHint: Bool = false
 
     private let composer = RomanComposer()
     private let ergonomics = InputErgonomicsController()
     private let inference: TlmInferenceActor
     private let englishChecker = EnglishTextCheckerEngine()
     private let preferences: KeyboardPreferences
+    private let dictationStore = DictationHandoffStore()
     private let haptics: KeyboardHaptics
     private var trackpadStepper = TrackpadCursorStepper(pointsPerCharacter: 10.0)
     private let activeTask: TaskBox
@@ -350,6 +354,58 @@ final class KeyboardExtensionViewModel: ObservableObject {
 
     func closeSettings() {
         isSettingsOpen = false
+    }
+
+    func refreshPendingDictation() {
+        let pending = dictationStore.pendingTranscript()
+        if pendingDictationTranscript != pending {
+            pendingDictationTranscript = pending
+        }
+        if pending != nil {
+            showDictationSetupHint = false
+        }
+    }
+
+    func handleMicrophoneTap() {
+        haptics.keyPressed()
+        if isSettingsOpen {
+            isSettingsOpen = false
+        }
+        guard hasFullAccess else {
+            showDictationSetupHint = true
+            return
+        }
+        if composer.isComposing && controller != nil {
+            commitCurrent(trailing: "")
+        }
+        showDictationSetupHint = false
+        dictationStore.markDictationRequested()
+        let launched = controller?.openHostApp(url: DictationHandoffStore.dictateURL) ?? false
+        if !launched {
+            showDictationSetupHint = true
+        }
+    }
+
+    func insertPendingDictation() {
+        haptics.keyPressed()
+        let consumed = dictationStore.consumePendingTranscript() ?? pendingDictationTranscript
+        pendingDictationTranscript = nil
+        showDictationSetupHint = false
+        guard let payload = consumed else { return }
+        if composer.isComposing && controller != nil {
+            commitCurrent(trailing: "")
+        }
+        ignoreNextTextChange = true
+        proxySink.insertText(payload.text)
+    }
+
+    func dismissPendingDictation() {
+        dictationStore.clearPendingTranscript()
+        pendingDictationTranscript = nil
+    }
+
+    func dismissDictationSetupHint() {
+        showDictationSetupHint = false
     }
 
     func reloadPreferences(hasFullAccess: Bool? = nil) {
@@ -967,6 +1023,8 @@ public final class KeyboardViewController: UIInputViewController {
         super.viewDidLoad()
         viewModel = KeyboardExtensionViewModel(controller: self, activeTask: activeTaskBox, loadTask: loadTaskBox)
         viewModel.showGlobeKey = needsInputModeSwitchKey
+        viewModel.hasFullAccess = hasFullAccess
+        viewModel.refreshPendingDictation()
 
         let rootView = KeyboardRootView(viewModel: viewModel)
         let host = UIHostingController(rootView: rootView)
@@ -988,7 +1046,9 @@ public final class KeyboardViewController: UIInputViewController {
     public override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         viewModel?.showGlobeKey = needsInputModeSwitchKey
+        viewModel?.hasFullAccess = hasFullAccess
         viewModel?.reloadPreferences(hasFullAccess: hasFullAccess)
+        viewModel?.refreshPendingDictation()
         viewModel?.handleViewWillAppear(profile: InputFieldProfile(traits: textDocumentProxy))
         viewModel?.prepareHaptics()
     }
@@ -1001,8 +1061,28 @@ public final class KeyboardViewController: UIInputViewController {
     public override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
         viewModel?.showGlobeKey = needsInputModeSwitchKey
+        viewModel?.hasFullAccess = hasFullAccess
         viewModel?.reloadPreferences(hasFullAccess: hasFullAccess)
+        viewModel?.refreshPendingDictation()
         viewModel?.handleExternalTextChange(profile: InputFieldProfile(traits: textDocumentProxy))
+    }
+
+    @discardableResult
+    func openHostApp(url: URL) -> Bool {
+        let selector = NSSelectorFromString("openURL:")
+        var responder: UIResponder? = self
+        while let current = responder {
+            if current.responds(to: selector) {
+                _ = current.perform(selector, with: url)
+                return true
+            }
+            responder = current.next
+        }
+        if let context = extensionContext {
+            context.open(url, completionHandler: nil)
+            return true
+        }
+        return false
     }
 
     func attachGlobeTarget(to button: UIButton) {
