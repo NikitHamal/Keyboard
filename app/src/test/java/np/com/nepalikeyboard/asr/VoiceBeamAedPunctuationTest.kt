@@ -167,6 +167,308 @@ class VoiceBeamAedPunctuationTest {
     }
 
     @Test
+    fun streamingCtcDecoder_prefixTrieMatchesReferenceBeamSearchWithRepeatsAndTies() {
+        val pieces = listOf("<blank>", "\u2581a", "\u2581b", "\u2581c", "\u2581d", "\u2581e", "\u2581f")
+        val v = pieces.size
+
+        // Case 1: Repeat-token collapses (a, a) and post-blank repeat extensions (a, blank, a)
+        // plus competing branches that merge onto existing trie nodes.
+        val repeatProbs = arrayOf(
+            floatArrayOf(0.15f, 0.55f, 0.20f, 0.05f, 0.03f, 0.01f, 0.01f),
+            floatArrayOf(0.10f, 0.60f, 0.18f, 0.06f, 0.03f, 0.02f, 0.01f),
+            floatArrayOf(0.65f, 0.15f, 0.10f, 0.04f, 0.03f, 0.02f, 0.01f),
+            floatArrayOf(0.12f, 0.58f, 0.15f, 0.07f, 0.04f, 0.02f, 0.02f),
+            floatArrayOf(0.15f, 0.50f, 0.20f, 0.07f, 0.04f, 0.02f, 0.02f),
+            floatArrayOf(0.20f, 0.15f, 0.45f, 0.10f, 0.05f, 0.03f, 0.02f),
+            floatArrayOf(0.60f, 0.10f, 0.15f, 0.07f, 0.04f, 0.02f, 0.02f),
+            floatArrayOf(0.10f, 0.12f, 0.55f, 0.12f, 0.06f, 0.03f, 0.02f),
+        )
+        assertMatchesReferenceBeamSearch(pieces, repeatProbs, nbest = 8, beamWidth = 16)
+
+        // Case 2: Exact score ties (symmetric probabilities across competing tokens).
+        val tieProbs = arrayOf(
+            floatArrayOf(0.30f, 0.25f, 0.25f, 0.10f, 0.10f, 0.0f + 1e-6f, 0.0f + 1e-6f),
+            floatArrayOf(0.40f, 0.20f, 0.20f, 0.10f, 0.10f, 0.0f + 1e-6f, 0.0f + 1e-6f),
+            floatArrayOf(0.25f, 0.25f, 0.25f, 0.125f, 0.125f, 0.0f + 1e-6f, 0.0f + 1e-6f),
+            floatArrayOf(0.35f, 0.20f, 0.20f, 0.125f, 0.125f, 0.0f + 1e-6f, 0.0f + 1e-6f),
+        )
+        assertMatchesReferenceBeamSearch(pieces, tieProbs, nbest = 8, beamWidth = 16)
+
+        // Case 3: Longer multi-frame sequence (60 frames, 32-token vocab) exercising pruning,
+        // repeated beamSearch() calls, and reset() reuse.
+        val largePieces = List(32) { idx -> if (idx == 0) "<blank>" else "\u2581w$idx" }
+        val rng = java.util.Random(12345L)
+        val longProbs = Array(60) { t ->
+            FloatArray(largePieces.size) { tok ->
+                if (tok == 0) {
+                    if (t % 3 == 0) 0.55f else 0.20f
+                } else {
+                    val base = 1 + (t / 4) % 16
+                    val dist = kotlin.math.abs(tok - base)
+                    when {
+                        dist == 0 -> 0.35f + rng.nextFloat() * 0.05f
+                        dist == 1 -> 0.18f + rng.nextFloat() * 0.04f
+                        dist <= 4 -> 0.05f + rng.nextFloat() * 0.02f
+                        else -> 0.002f + rng.nextFloat() * 0.001f
+                    }
+                }
+            }
+        }
+        val actual = assertMatchesReferenceBeamSearch(largePieces, longProbs, nbest = 8, beamWidth = 16)
+
+        // Verify repeated beamSearch() without reset() is deterministic and reset() clears state.
+        val decoder = StreamingCtcDecoder(pieces = largePieces, blankId = 0)
+        val logp = FloatArray(longProbs.size * largePieces.size)
+        for (t in longProbs.indices) {
+            for (tok in largePieces.indices) {
+                logp[t * largePieces.size + tok] = ln(longProbs[t][tok].toDouble()).toFloat()
+            }
+        }
+        decoder.decodeLogProbs(logp, longProbs.size)
+        val firstRun = decoder.beamSearch(nbest = 8, beamWidth = 16)
+        val secondRun = decoder.beamSearch(nbest = 8, beamWidth = 16)
+        assertEquals(actual, firstRun)
+        assertEquals(firstRun, secondRun)
+
+        decoder.reset()
+        assertTrue(decoder.beamSearch(nbest = 8).isEmpty())
+        assertEquals("", decoder.currentText())
+
+        // Reuse decoder after reset() on a fresh short utterance.
+        val shortLogp = FloatArray(repeatProbs.size * v)
+        for (t in repeatProbs.indices) {
+            for (tok in 0 until v) {
+                shortLogp[t * v + tok] = ln(repeatProbs[t][tok].toDouble()).toFloat()
+            }
+        }
+        val reusedDecoder = StreamingCtcDecoder(pieces = pieces, blankId = 0)
+        reusedDecoder.decodeLogProbs(shortLogp, repeatProbs.size)
+        val expectedAfterReset = reusedDecoder.beamSearch(nbest = 8, beamWidth = 16)
+        reusedDecoder.reset()
+        reusedDecoder.decodeLogProbs(shortLogp, repeatProbs.size)
+        assertEquals(expectedAfterReset, reusedDecoder.beamSearch(nbest = 8, beamWidth = 16))
+    }
+
+    @Test
+    fun streamingCtcDecoder_beamSearchScalesLinearlyFrom500To2000Frames() {
+        val vocabSize = 512
+        val pieces = List(vocabSize) { idx -> if (idx == 0) "<blank>" else "\u2581t$idx" }
+
+        fun buildLongDecoder(frames: Int): StreamingCtcDecoder {
+            val decoder = StreamingCtcDecoder(pieces = pieces, blankId = 0)
+            val rng = java.util.Random(42L)
+            val logProbs = FloatArray(frames * vocabSize) { -12.0f }
+            var activeBase = 1
+            for (t in 0 until frames) {
+                val row = t * vocabSize
+                val isBurst = (t % 3 != 0)
+                if (t % 4 == 0) {
+                    activeBase = 1 + rng.nextInt(vocabSize - 20)
+                }
+                if (isBurst) {
+                    logProbs[row] = -1.2f + (rng.nextFloat() - 0.5f) * 0.4f
+                    for (k in 0 until 12) {
+                        logProbs[row + activeBase + k] = -1.5f - k * 0.25f + (rng.nextFloat() - 0.5f) * 0.3f
+                    }
+                } else {
+                    logProbs[row] = -0.25f
+                    for (k in 0 until 12) {
+                        logProbs[row + activeBase + k] = -2.5f - k * 0.3f + (rng.nextFloat() - 0.5f) * 0.2f
+                    }
+                }
+            }
+            decoder.decodeLogProbs(logProbs, frames)
+            return decoder
+        }
+
+        val decoder500 = buildLongDecoder(500)
+        val decoder2000 = buildLongDecoder(2000)
+
+        // Warmup JIT
+        repeat(2) {
+            decoder500.beamSearch(nbest = 8)
+            decoder2000.beamSearch(nbest = 8)
+        }
+
+        fun measureMedianNs(decoder: StreamingCtcDecoder): Pair<Long, List<CtcHypothesis>> {
+            val times = LongArray(5)
+            var result: List<CtcHypothesis> = emptyList()
+            for (i in times.indices) {
+                val t0 = System.nanoTime()
+                result = decoder.beamSearch(nbest = 8)
+                times[i] = System.nanoTime() - t0
+            }
+            times.sort()
+            return times[times.size / 2] to result
+        }
+
+        val (median500Ns, hyps500) = measureMedianNs(decoder500)
+        val (median2000Ns, hyps2000) = measureMedianNs(decoder2000)
+
+        assertEquals(8, hyps500.size)
+        assertEquals(8, hyps2000.size)
+        for (i in 1 until hyps2000.size) {
+            assertTrue(hyps2000[i - 1].ctcScore >= hyps2000[i].ctcScore)
+        }
+        assertTrue(hyps2000[0].tokenIds.size > hyps500[0].tokenIds.size)
+
+        val median500Ms = median500Ns / 1_000_000.0
+        val median2000Ms = median2000Ns / 1_000_000.0
+        val ratio = median2000Ns.toDouble() / median500Ns.coerceAtLeast(1L).toDouble()
+
+        // 4x frame count should scale linearly (~4x), far below quadratic (~16x), and stay fast.
+        assertTrue(
+            "Expected 2000-frame beamSearch to stay under 500ms, got %.2f ms".format(median2000Ms),
+            median2000Ms < 500.0,
+        )
+        assertTrue(
+            "Expected linear scaling from 500 (%.2f ms) to 2000 (%.2f ms) frames, ratio=%.2f".format(
+                median500Ms,
+                median2000Ms,
+                ratio,
+            ),
+            ratio < 8.0,
+        )
+    }
+
+    private fun assertMatchesReferenceBeamSearch(
+        pieces: List<String>,
+        probs: Array<FloatArray>,
+        nbest: Int,
+        beamWidth: Int,
+    ): List<CtcHypothesis> {
+        val v = pieces.size
+        val logp = FloatArray(probs.size * v)
+        for (t in probs.indices) {
+            for (tok in 0 until v) {
+                logp[t * v + tok] = ln(probs[t][tok].toDouble()).toFloat()
+            }
+        }
+        val decoder = StreamingCtcDecoder(pieces = pieces, blankId = 0)
+        decoder.decodeLogProbs(logp, probs.size)
+        val actual = decoder.beamSearch(nbest = nbest, beamWidth = beamWidth)
+        val expected = referenceBeamSearch(
+            pieces = pieces,
+            logProbs = logp,
+            frames = probs.size,
+            blankId = 0,
+            nbest = nbest,
+            beamWidth = beamWidth,
+        )
+
+        assertEquals(expected.size, actual.size)
+
+        // Compare sorted by descending quantized score, then lexicographic tokenIds so exact score ties
+        // match regardless of hash iteration order.
+        val tieComparator = Comparator<CtcHypothesis> { a, b ->
+            val scoreCmp = b.ctcScore.compareTo(a.ctcScore)
+            if (scoreCmp != 0) return@Comparator scoreCmp
+            val minLen = minOf(a.tokenIds.size, b.tokenIds.size)
+            for (i in 0 until minLen) {
+                val c = a.tokenIds[i].compareTo(b.tokenIds[i])
+                if (c != 0) return@Comparator c
+            }
+            a.tokenIds.size.compareTo(b.tokenIds.size)
+        }
+        val sortedExpected = expected.sortedWith(tieComparator)
+        val sortedActual = actual.sortedWith(tieComparator)
+
+        for (i in sortedExpected.indices) {
+            assertEquals("Hypothesis $i tokenIds mismatch", sortedExpected[i].tokenIds, sortedActual[i].tokenIds)
+            assertEquals("Hypothesis $i rawText mismatch", sortedExpected[i].rawText, sortedActual[i].rawText)
+            assertEquals("Hypothesis $i text mismatch", sortedExpected[i].text, sortedActual[i].text)
+            assertEquals("Hypothesis $i ctcScore mismatch", sortedExpected[i].ctcScore, sortedActual[i].ctcScore, 1e-5f)
+        }
+        for (i in 1 until actual.size) {
+            assertTrue(actual[i - 1].ctcScore >= actual[i].ctcScore)
+        }
+        return actual
+    }
+
+    private fun referenceBeamSearch(
+        pieces: List<String>,
+        logProbs: FloatArray,
+        frames: Int,
+        blankId: Int,
+        nbest: Int,
+        beamWidth: Int,
+        frameTopK: Int = 12,
+    ): List<CtcHypothesis> {
+        data class RefScores(
+            var pBlank: Double = Double.NEGATIVE_INFINITY,
+            var pNonBlank: Double = Double.NEGATIVE_INFINITY,
+        ) {
+            fun total(): Double = StreamingCtcDecoder.logSumExp(pBlank, pNonBlank)
+        }
+
+        val vocabSize = pieces.size
+        val effectiveBeamWidth = maxOf(beamWidth, nbest)
+        var beam = HashMap<List<Int>, RefScores>()
+        beam[emptyList()] = RefScores(pBlank = 0.0, pNonBlank = Double.NEGATIVE_INFINITY)
+
+        val maxK = minOf(frameTopK, vocabSize)
+        for (t in 0 until frames) {
+            val rowOffset = t * vocabSize
+            val blankLogP = logProbs[rowOffset + blankId].toDouble()
+            val topTokens = (0 until vocabSize)
+                .filter { it != blankId }
+                .sortedByDescending { logProbs[rowOffset + it] }
+                .take(maxK)
+
+            val nextBeam = HashMap<List<Int>, RefScores>()
+            for ((prefix, scores) in beam) {
+                val totalP = scores.total()
+                val sameBlank = nextBeam.getOrPut(prefix) { RefScores() }
+                sameBlank.pBlank = StreamingCtcDecoder.logSumExp(sameBlank.pBlank, totalP + blankLogP)
+
+                for (tok in topTokens) {
+                    val tokLogP = logProbs[rowOffset + tok].toDouble()
+                    if (prefix.isNotEmpty() && prefix.last() == tok) {
+                        if (scores.pNonBlank > Double.NEGATIVE_INFINITY) {
+                            val sameNb = nextBeam.getOrPut(prefix) { RefScores() }
+                            sameNb.pNonBlank = StreamingCtcDecoder.logSumExp(sameNb.pNonBlank, scores.pNonBlank + tokLogP)
+                        }
+                        if (scores.pBlank > Double.NEGATIVE_INFINITY) {
+                            val ext = prefix + tok
+                            val extScores = nextBeam.getOrPut(ext) { RefScores() }
+                            extScores.pNonBlank = StreamingCtcDecoder.logSumExp(extScores.pNonBlank, scores.pBlank + tokLogP)
+                        }
+                    } else {
+                        val ext = prefix + tok
+                        val extScores = nextBeam.getOrPut(ext) { RefScores() }
+                        extScores.pNonBlank = StreamingCtcDecoder.logSumExp(extScores.pNonBlank, totalP + tokLogP)
+                    }
+                }
+            }
+
+            beam = if (nextBeam.size <= effectiveBeamWidth) {
+                nextBeam
+            } else {
+                val pruned = HashMap<List<Int>, RefScores>()
+                nextBeam.entries
+                    .sortedByDescending { it.value.total() }
+                    .take(effectiveBeamWidth)
+                    .forEach { (k, v) -> pruned[k] = v }
+                pruned
+            }
+        }
+
+        return beam.entries
+            .sortedByDescending { it.value.total() }
+            .take(nbest)
+            .map { (tokens, scores) ->
+                val raw = StreamingCtcDecoder.piecesToText(tokens, pieces)
+                val post = BoundaryPostprocessor.postprocess(raw, CompiledBoundaryRules.EMPTY)
+                CtcHypothesis(
+                    tokenIds = tokens,
+                    rawText = raw,
+                    text = post,
+                    ctcScore = scores.total().toFloat(),
+                )
+            }
+    }
+
+    @Test
     fun spokenPunctuationMapper_mapsNepaliAndEnglishCommandsWithCleanSpacing() {
         assertEquals("नमस्ते।", SpokenPunctuationMapper.apply("नमस्ते पूर्णविराम"))
         assertEquals("नमस्ते।", SpokenPunctuationMapper.apply("नमस्ते पूर्ण विराम"))
