@@ -44,6 +44,10 @@ struct KeyboardRootView: View {
 
     private static let keyGridHeight: CGFloat = 214
 
+    private var emojiPanelHeight: CGFloat {
+        isCompactHeight ? 160 : Self.keyGridHeight
+    }
+
     var body: some View {
         let palette = viewModel.theme.palette(for: colorScheme)
         VStack(spacing: 0) {
@@ -53,8 +57,42 @@ struct KeyboardRootView: View {
             } else {
                 candidateStrip(palette: palette)
                     .zIndex(1)
-                keyGrid(palette: palette)
+                if viewModel.page == .emoji {
+                    EmojiKeyboardView(
+                        selectedCategory: viewModel.selectedEmojiCategory,
+                        recentEmojis: viewModel.recentEmojis,
+                        palette: palette,
+                        panelHeight: emojiPanelHeight,
+                        isCompactHeight: isCompactHeight,
+                        onSelectCategory: { category in
+                            viewModel.selectEmojiCategory(category)
+                        },
+                        onSelectEmoji: { emoji in
+                            viewModel.handleKey(.insertEmoji(emoji))
+                        },
+                        onReturnToLetters: {
+                            viewModel.triggerKeyPressHaptic()
+                            viewModel.handleKey(.switchPage(.qwerty))
+                        },
+                        onBackspacePressDown: {
+                            viewModel.beginBackspacePress()
+                        },
+                        onBackspacePressEnd: {
+                            viewModel.endBackspacePress()
+                        },
+                        onBackspaceTap: {
+                            viewModel.triggerKeyPressHaptic()
+                            viewModel.handleKey(.backspace)
+                        },
+                        onSkinToneOverlayOpen: {
+                            viewModel.triggerKeyPressHaptic()
+                        }
+                    )
                     .zIndex(2)
+                } else {
+                    keyGrid(palette: palette)
+                        .zIndex(2)
+                }
             }
         }
         .background(palette.background)
@@ -64,8 +102,19 @@ struct KeyboardRootView: View {
     }
 
     private func candidateStrip(palette: KeyboardTheme.Palette) -> some View {
-        HStack(spacing: 0) {
-            ScrollView(.horizontal, showsIndicators: false) {
+        let isEmojiActive = viewModel.page == .emoji
+        return HStack(spacing: 0) {
+            if isEmojiActive {
+                Text(viewModel.selectedEmojiCategory.displayName)
+                    .font(.system(size: isCompactHeight ? 14 : 15, weight: .semibold))
+                    .foregroundStyle(palette.keyText)
+                    .lineLimit(1)
+                    .padding(.leading, 12)
+                    .padding(.trailing, 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(height: stripHeight)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     if viewModel.isSecureTextEntry || viewModel.chips.isEmpty {
                         if !viewModel.isRomanizedNepali {
@@ -139,7 +188,27 @@ struct KeyboardRootView: View {
                 .padding(.leading, 8)
                 .padding(.trailing, 4)
                 .frame(height: stripHeight)
+                }
             }
+
+            Button {
+                viewModel.handleKey(.toggleEmoji)
+            } label: {
+                Image(systemName: "face.smiling")
+                    .font(.system(size: 17, weight: isEmojiActive ? .semibold : .medium))
+                    .foregroundStyle(isEmojiActive ? palette.primaryChipBackground : palette.subtleText)
+                    .frame(width: 32, height: isCompactHeight ? 26 : 30)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(isEmojiActive ? palette.primaryChipBackground.opacity(0.18) : Color.clear)
+                    )
+                    .frame(width: 38, height: stripHeight)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Emoji keyboard")
+            .accessibilityValueIfPresent(isEmojiActive ? "Selected" : nil)
+            .accessibilityHint(isEmojiActive ? "Switch to letters" : "Switch to emoji")
 
             Button {
                 viewModel.toggleSettings()
@@ -147,7 +216,7 @@ struct KeyboardRootView: View {
                 Image(systemName: "gearshape")
                     .font(.system(size: 17, weight: .medium))
                     .foregroundStyle(palette.subtleText)
-                    .frame(width: 40, height: stripHeight)
+                    .frame(width: 38, height: stripHeight)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
