@@ -29,6 +29,22 @@
     <string name="key_write_tools">Writing tools</string>
     <string name="key_handwriting">Handwriting</string>
     <string name="key_voice">Voice typing</string>
+    <string name="key_text_editing">Text editing</string>
+
+    <string name="text_edit_title">Text editing</string>
+    <string name="text_edit_select">Select</string>
+    <string name="text_edit_select_all">Select all</string>
+    <string name="text_edit_home">Home</string>
+    <string name="text_edit_end">End</string>
+    <string name="text_edit_cut">Cut</string>
+    <string name="text_edit_copy">Copy</string>
+    <string name="text_edit_paste">Paste</string>
+    <string name="text_edit_move_up">Move cursor up</string>
+    <string name="text_edit_move_down">Move cursor down</string>
+    <string name="text_edit_move_left">Move cursor left</string>
+    <string name="text_edit_move_right">Move cursor right</string>
+    <string name="text_edit_home_desc">Move cursor to start of line</string>
+    <string name="text_edit_end_desc">Move cursor to end of line</string>
 
     <string name="handwriting_title">Handwriting</string>
     <string name="handwriting_status_download_needed">Model not downloaded</string>

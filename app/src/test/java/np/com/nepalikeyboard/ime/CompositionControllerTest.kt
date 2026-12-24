@@ -411,6 +411,101 @@ class CompositionControllerTest {
         assertFalse(controller.hasRomanInput)
     }
 
+    @Test
+    fun moveCursorDirection_dispatchesDpadEventsWithOptionalShiftMeta() {
+        val ic = FakeInputConnection(initialText = "नमस्ते\nनेपाल", caret = 3)
+        val dispatched = mutableListOf<CompositionController.KeyEventSpec>()
+        val controller = CompositionController(
+            host = FakeImeHost(ic),
+            uptimeMillis = { 1234L },
+            keyEventDispatcher = { _, spec ->
+                dispatched += spec
+                true
+            },
+        )
+
+        assertTrue(controller.moveCursorDirection(ic, CursorDirection.UP, extendSelection = false))
+        assertTrue(controller.moveCursorDirection(ic, CursorDirection.RIGHT, extendSelection = true))
+        assertTrue(controller.moveCursorDirection(ic, CursorDirection.DOWN, extendSelection = false))
+        assertTrue(controller.moveCursorDirection(ic, CursorDirection.LEFT, extendSelection = true))
+
+        assertEquals(
+            listOf(
+                CompositionController.KeyEventSpec(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_UP, 0, 1234L),
+                CompositionController.KeyEventSpec(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_UP, 0, 1234L),
+                CompositionController.KeyEventSpec(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.META_SHIFT_ON, 1234L),
+                CompositionController.KeyEventSpec(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.META_SHIFT_ON, 1234L),
+                CompositionController.KeyEventSpec(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_DOWN, 0, 1234L),
+                CompositionController.KeyEventSpec(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_DOWN, 0, 1234L),
+                CompositionController.KeyEventSpec(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.META_SHIFT_ON, 1234L),
+                CompositionController.KeyEventSpec(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.META_SHIFT_ON, 1234L),
+            ),
+            dispatched,
+        )
+    }
+
+    @Test
+    fun moveCursorToLineBoundary_dispatchesHomeAndEndWithOptionalShiftMeta() {
+        val ic = FakeInputConnection(initialText = "नमस्ते नेपाल", caret = 5)
+        val dispatched = mutableListOf<CompositionController.KeyEventSpec>()
+        val controller = CompositionController(
+            host = FakeImeHost(ic),
+            uptimeMillis = { 5678L },
+            keyEventDispatcher = { _, spec ->
+                dispatched += spec
+                true
+            },
+        )
+
+        assertTrue(controller.moveCursorToLineBoundary(ic, toStart = true, extendSelection = false))
+        assertTrue(controller.moveCursorToLineBoundary(ic, toStart = false, extendSelection = true))
+
+        assertEquals(
+            listOf(
+                CompositionController.KeyEventSpec(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MOVE_HOME, 0, 5678L),
+                CompositionController.KeyEventSpec(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MOVE_HOME, 0, 5678L),
+                CompositionController.KeyEventSpec(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MOVE_END, KeyEvent.META_SHIFT_ON, 5678L),
+                CompositionController.KeyEventSpec(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MOVE_END, KeyEvent.META_SHIFT_ON, 5678L),
+            ),
+            dispatched,
+        )
+    }
+
+    @Test
+    fun contextMenuHelpers_dispatchSelectAllCutCopyPasteAndFallbackWhenRejected() {
+        val ic = FakeInputConnection(
+            initialText = "नमस्ते नेपाल",
+            selectionStart = 0,
+            selectionEnd = 6,
+            acceptContextMenuActions = true,
+        )
+        val controller = CompositionController(FakeImeHost(ic))
+
+        assertTrue(controller.performSelectAll(ic))
+        assertTrue(controller.performCopy(ic))
+        assertTrue(controller.performCut(ic))
+        assertTrue(controller.performPaste(ic))
+
+        assertEquals(
+            listOf(
+                android.R.id.selectAll,
+                android.R.id.copy,
+                android.R.id.cut,
+                android.R.id.paste,
+            ),
+            ic.contextMenuCalls,
+        )
+
+        // When performContextMenuAction returns false for selectAll, fallback selects full document.
+        val fallbackIc = FakeInputConnection(
+            initialText = "hello world",
+            caret = 3,
+            acceptContextMenuActions = false,
+        )
+        assertTrue(controller.performSelectAll(fallbackIc))
+        assertEquals(listOf(0 to "hello world".length), fallbackIc.selectionCalls)
+    }
+
     private class FakeImeHost(
         override val inputConnection: InputConnection?,
         override val editorDescriptor: EditorDescriptor = EditorDescriptor.Text,
@@ -432,6 +527,7 @@ class CompositionControllerTest {
         private val hideTextBeforeCursor: Boolean = false,
         private val rejectDeleteSurroundingText: Boolean = false,
         private val acceptSendKeyEvent: Boolean = false,
+        private val acceptContextMenuActions: Boolean = false,
     ) : InputConnection {
 
         private val buffer = StringBuilder(initialText)
@@ -441,6 +537,7 @@ class CompositionControllerTest {
             private set
 
         val selectionCalls = mutableListOf<Pair<Int, Int>>()
+        val contextMenuCalls = mutableListOf<Int>()
         var sentKeyEventCount = 0
         var batchBeginCount = 0
         var batchEndCount = 0
@@ -542,7 +639,10 @@ class CompositionControllerTest {
         override fun commitCompletion(text: CompletionInfo?): Boolean = false
         override fun commitCorrection(correctionInfo: CorrectionInfo?): Boolean = false
         override fun performEditorAction(editorAction: Int): Boolean = false
-        override fun performContextMenuAction(id: Int): Boolean = false
+        override fun performContextMenuAction(id: Int): Boolean {
+            contextMenuCalls += id
+            return acceptContextMenuActions
+        }
         override fun sendKeyEvent(event: KeyEvent?): Boolean {
             if (!acceptSendKeyEvent || event == null) return false
             sentKeyEventCount++

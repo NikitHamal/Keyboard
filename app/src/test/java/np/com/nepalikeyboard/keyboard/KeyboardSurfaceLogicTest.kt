@@ -156,6 +156,7 @@ class KeyboardSurfaceLogicTest {
     fun moreMenuActions_matchesOneHandedState() {
         assertEquals(
             listOf(
+                MoreMenuAction.TEXT_EDITING,
                 MoreMenuAction.ENABLE_ONE_HANDED,
                 MoreMenuAction.OPEN_SETTINGS,
                 MoreMenuAction.HIDE_KEYBOARD,
@@ -164,6 +165,7 @@ class KeyboardSurfaceLogicTest {
         )
         assertEquals(
             listOf(
+                MoreMenuAction.TEXT_EDITING,
                 MoreMenuAction.EXPAND_KEYBOARD,
                 MoreMenuAction.SWITCH_ONE_HANDED_SIDE,
                 MoreMenuAction.OPEN_SETTINGS,
@@ -173,6 +175,7 @@ class KeyboardSurfaceLogicTest {
         )
         assertEquals(
             listOf(
+                MoreMenuAction.TEXT_EDITING,
                 MoreMenuAction.EXPAND_KEYBOARD,
                 MoreMenuAction.SWITCH_ONE_HANDED_SIDE,
                 MoreMenuAction.OPEN_SETTINGS,
