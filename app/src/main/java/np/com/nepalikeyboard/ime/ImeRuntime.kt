@@ -12,6 +12,7 @@ import np.com.nepalikeyboard.data.ClipboardRepository
 import np.com.nepalikeyboard.data.EmojiHistoryRepository
 import np.com.nepalikeyboard.data.LearningRepository
 import np.com.nepalikeyboard.data.SettingsRepository
+import np.com.nepalikeyboard.engine.EnglishLexicon
 import np.com.nepalikeyboard.engine.Lexicon
 import np.com.nepalikeyboard.tlm.HybridEngine
 import np.com.nepalikeyboard.tlm.TextTools
@@ -92,6 +93,45 @@ class ImeRuntime private constructor(
                 _lexiconReady.value = false
             } finally {
                 loading = false
+            }
+        }
+    }
+
+    @Volatile
+    var englishLexicon: EnglishLexicon? = null
+        private set
+
+    private val _englishLexiconReady = MutableStateFlow(false)
+    val englishLexiconReady: StateFlow<Boolean> = _englishLexiconReady.asStateFlow()
+
+    @Volatile
+    private var englishLexiconLoading = false
+
+    /**
+     * Starts the one-time offline English lexicon parse off the main thread.
+     * Safe to call from every keystroke; the guard is a volatile read.
+     */
+    fun ensureEnglishLexicon() {
+        if (englishLexicon != null || englishLexiconLoading) return
+        synchronized(loadingLock) {
+            if (englishLexicon != null || englishLexiconLoading) return
+            englishLexiconLoading = true
+        }
+        scope.launch {
+            val started = android.os.SystemClock.elapsedRealtime()
+            try {
+                val loaded = EnglishLexicon.load(context)
+                englishLexicon = loaded
+                _englishLexiconReady.value = true
+                KeyboardLog.d(
+                    "English lexicon loaded: ${loaded.size} words in " +
+                        "${android.os.SystemClock.elapsedRealtime() - started} ms",
+                )
+            } catch (error: Exception) {
+                KeyboardLog.e("English lexicon load failed", error)
+                _englishLexiconReady.value = false
+            } finally {
+                englishLexiconLoading = false
             }
         }
     }

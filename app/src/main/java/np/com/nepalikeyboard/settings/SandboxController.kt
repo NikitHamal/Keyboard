@@ -84,6 +84,7 @@ class SandboxController(
         learning = runtime.learning,
         lexiconProvider = { runtime.lexicon },
         tlmProvider = { runtime.tlm },
+        englishLexiconProvider = { runtime.englishLexicon },
         callback = this,
     )
 
@@ -143,6 +144,7 @@ class SandboxController(
 
     init {
         runtime.ensureLexicon()
+        runtime.ensureEnglishLexicon()
         mode = when (snapshot.defaultLayout) {
             np.com.nepalikeyboard.data.LayoutPreference.ROMAN -> KeyboardMode.ROMAN
             np.com.nepalikeyboard.data.LayoutPreference.NATIVE -> KeyboardMode.NATIVE
