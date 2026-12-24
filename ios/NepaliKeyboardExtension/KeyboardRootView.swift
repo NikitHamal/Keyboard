@@ -286,6 +286,27 @@ struct KeyboardRootView: View {
                         .fill(palette.keyFace)
                 )
 
+                Toggle(
+                    isOn: Binding(
+                        get: { viewModel.devanagariNumerals },
+                        set: { viewModel.setDevanagariNumerals($0) }
+                    )
+                ) {
+                    (Text("Devanagari numerals ")
+                        .foregroundColor(palette.keyText)
+                     + Text("(१, २, ३ instead of 1, 2, 3)")
+                        .foregroundColor(palette.subtleText))
+                        .font(.footnote)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .tint(palette.primaryChipBackground)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(palette.keyFace)
+                )
+
                 HStack(spacing: 4) {
                     Image(systemName: "checkmark.circle")
                         .font(.caption2)
@@ -310,7 +331,8 @@ struct KeyboardRootView: View {
             isTemporaryEnglish: viewModel.isTemporaryEnglish,
             showGlobeKey: viewModel.showGlobeKey,
             returnKey: viewModel.returnKeyDescriptor,
-            keyboardType: viewModel.keyboardType
+            keyboardType: viewModel.keyboardType,
+            devanagariNumerals: viewModel.devanagariNumerals
         )
         let totalGridHeight = CGFloat(rows.count) * keyHeight
             + CGFloat(max(0, rows.count - 1)) * rowSpacing
@@ -327,10 +349,18 @@ struct KeyboardRootView: View {
                     let totalWeight = row.keys.reduce(CGFloat(0)) { $0 + $1.weight }
                     let totalSpacing = keySpacing * CGFloat(max(0, row.keys.count - 1))
                     let usableWidth = max(0, rowWidth - totalSpacing)
+                    let positionedKeys = Self.layoutRowKeys(
+                        row.keys,
+                        horizontalInset: horizontalInset,
+                        usableWidth: usableWidth,
+                        totalWeight: totalWeight,
+                        keySpacing: keySpacing
+                    )
 
                     HStack(spacing: keySpacing) {
-                        ForEach(Array(row.keys.enumerated()), id: \.element.id) { keyIndex, key in
-                            let keyWidth = totalWeight > 0 ? usableWidth * (key.weight / totalWeight) : 0
+                        ForEach(positionedKeys, id: \.key.id) { item in
+                            let key = item.key
+                            let keyWidth = item.width
                             if key.action == .nextKeyboard {
                                 GlobeKeyView(
                                     palette: palette,
@@ -369,7 +399,7 @@ struct KeyboardRootView: View {
                                 )
                             } else {
                                 let calloutAlignment = Self.calloutAlignment(
-                                    forIndex: keyIndex,
+                                    forIndex: item.index,
                                     count: row.keys.count,
                                     hasInset: row.hasHalfKeyInset
                                 )
@@ -378,8 +408,11 @@ struct KeyboardRootView: View {
                                     palette: palette,
                                     width: keyWidth,
                                     height: keyHeight,
+                                    keyMinX: item.minX,
+                                    containerWidth: totalWidth,
                                     isCompactHeight: isCompactHeight,
                                     calloutAlignment: calloutAlignment,
+                                    cancelToken: viewModel.transientCancelToken,
                                     onPressChange: { pressed in
                                         if pressed {
                                             pressedKeyID = key.id
@@ -403,6 +436,15 @@ struct KeyboardRootView: View {
                                     },
                                     onTrigger: {
                                         viewModel.handleKey(key.action)
+                                    },
+                                    onAlternateTrayOpen: {
+                                        viewModel.triggerAlternateTrayHaptic()
+                                    },
+                                    onAlternateSelectionChange: {
+                                        viewModel.triggerAlternateSelectionHaptic()
+                                    },
+                                    onSelectAlternate: { alternate in
+                                        viewModel.handleKey(.character(alternate))
                                     }
                                 )
                                 .zIndex(pressedKeyID == key.id ? 100 : 0)
@@ -419,6 +461,31 @@ struct KeyboardRootView: View {
         .padding(.horizontal, gridHorizontalPadding)
         .padding(.top, gridTopPadding)
         .padding(.bottom, gridBottomPadding)
+    }
+
+    private struct PositionedKey {
+        let key: KeyboardKeyDef
+        let index: Int
+        let width: CGFloat
+        let minX: CGFloat
+    }
+
+    private static func layoutRowKeys(
+        _ keys: [KeyboardKeyDef],
+        horizontalInset: CGFloat,
+        usableWidth: CGFloat,
+        totalWeight: CGFloat,
+        keySpacing: CGFloat
+    ) -> [PositionedKey] {
+        var result: [PositionedKey] = []
+        result.reserveCapacity(keys.count)
+        var currentX = horizontalInset
+        for (index, key) in keys.enumerated() {
+            let keyWidth = totalWeight > 0 ? usableWidth * (key.weight / totalWeight) : 0
+            result.append(PositionedKey(key: key, index: index, width: keyWidth, minX: currentX))
+            currentX += keyWidth + keySpacing
+        }
+        return result
     }
 
     private static func calloutAlignment(forIndex index: Int, count: Int, hasInset: Bool) -> Alignment {
@@ -438,15 +505,27 @@ private struct KeyCapView: View {
     let palette: KeyboardTheme.Palette
     let width: CGFloat
     let height: CGFloat
+    let keyMinX: CGFloat
+    let containerWidth: CGFloat
     let isCompactHeight: Bool
     let calloutAlignment: Alignment
+    let cancelToken: UInt64
     let onPressChange: (Bool) -> Void
     let onPressDown: () -> Void
     let onPressEnd: () -> Void
     let onTrigger: () -> Void
+    let onAlternateTrayOpen: () -> Void
+    let onAlternateSelectionChange: () -> Void
+    let onSelectAlternate: (String) -> Void
 
     @State private var isPressed = false
     @State private var didExitBounds = false
+    @State private var isTrayOpen = false
+    @State private var selectedAlternateIndex = 0
+    @State private var hasSlidInTray = false
+    @State private var lastLocationX: CGFloat = 0
+    @State private var trayActivationX: CGFloat = 0
+    @State private var holdTask: Task<Void, Never>?
 
     private var backgroundColor: Color {
         if key.isProminentAction {
@@ -491,6 +570,15 @@ private struct KeyCapView: View {
     var body: some View {
         let calloutHeight: CGFloat = isCompactHeight ? 36 : 48
         let calloutWidth: CGFloat = max(width + (isCompactHeight ? 10 : 14), isCompactHeight ? 38 : 44)
+        let trayHeight: CGFloat = isCompactHeight ? 34 : 44
+        let trayGeometry = AlternateTrayGeometry(
+            keyMinX: keyMinX,
+            keyWidth: width,
+            containerWidth: containerWidth,
+            cellCount: max(1, key.alternates.count),
+            idealCellWidth: isCompactHeight ? 36 : 42,
+            horizontalPadding: 4
+        )
 
         ZStack {
             RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -513,7 +601,7 @@ private struct KeyCapView: View {
         .frame(width: width, height: height)
         .contentShape(Rectangle())
         .overlay(alignment: calloutAlignment) {
-            if isPressed && key.showsCallout {
+            if isPressed && !isTrayOpen && key.showsCallout {
                 Text(key.label)
                     .font(.system(size: isCompactHeight ? 24 : 30, weight: .regular))
                     .foregroundStyle(palette.keyText)
@@ -531,9 +619,57 @@ private struct KeyCapView: View {
                     .allowsHitTesting(false)
             }
         }
+        .overlay(alignment: .topLeading) {
+            if isTrayOpen && !key.alternates.isEmpty {
+                HStack(spacing: 0) {
+                    ForEach(Array(key.alternates.enumerated()), id: \.offset) { index, alternate in
+                        let isSelected = index == selectedAlternateIndex
+                        Text(alternate)
+                            .font(.system(size: isCompactHeight ? 16 : 20, weight: isSelected ? .semibold : .regular))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .foregroundStyle(isSelected ? palette.primaryChipText : palette.keyText)
+                            .frame(width: trayGeometry.cellWidth, height: trayHeight - 6)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(isSelected ? palette.primaryChipBackground : Color.clear)
+                            )
+                    }
+                }
+                .padding(.horizontal, trayGeometry.horizontalPadding)
+                .frame(width: trayGeometry.trayWidth, height: trayHeight)
+                .background(
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(palette.calloutBackground)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .stroke(palette.calloutBorder, lineWidth: 1)
+                        )
+                        .shadow(color: palette.keyShadow, radius: 5, x: 0, y: 2)
+                )
+                .offset(x: trayGeometry.localOffsetX, y: -(trayHeight + 4))
+                .allowsHitTesting(false)
+            }
+        }
         .gesture(
-            DragGesture(minimumDistance: 0)
+            DragGesture(minimumDistance: 0, coordinateSpace: .local)
                 .onChanged { value in
+                    lastLocationX = value.location.x
+
+                    if isTrayOpen {
+                        if !hasSlidInTray && abs(value.location.x - trayActivationX) > 6 {
+                            hasSlidInTray = true
+                        }
+                        if hasSlidInTray {
+                            let nextIndex = trayGeometry.selectedIndex(forLocalX: value.location.x)
+                            if nextIndex != selectedAlternateIndex {
+                                selectedAlternateIndex = nextIndex
+                                onAlternateSelectionChange()
+                            }
+                        }
+                        return
+                    }
+
                     let slop: CGFloat = 12
                     let isInside = value.location.x >= -slop
                         && value.location.x <= width + slop
@@ -544,7 +680,11 @@ private struct KeyCapView: View {
                         isPressed = true
                         onPressChange(true)
                         onPressDown()
+                        if !key.alternates.isEmpty {
+                            startHoldTimer()
+                        }
                     } else if isPressed && !isInside {
+                        cancelHoldTimer()
                         isPressed = false
                         didExitBounds = true
                         onPressChange(false)
@@ -552,6 +692,24 @@ private struct KeyCapView: View {
                     }
                 }
                 .onEnded { _ in
+                    cancelHoldTimer()
+                    if isTrayOpen {
+                        let committed: String? = key.alternates.isEmpty
+                            ? nil
+                            : key.alternates[min(max(0, selectedAlternateIndex), key.alternates.count - 1)]
+                        isTrayOpen = false
+                        isPressed = false
+                        didExitBounds = false
+                        hasSlidInTray = false
+                        selectedAlternateIndex = 0
+                        onPressChange(false)
+                        onPressEnd()
+                        if let committed {
+                            onSelectAlternate(committed)
+                        }
+                        return
+                    }
+
                     let wasPressed = isPressed
                     let shouldTrigger = isPressed && !didExitBounds && key.action != .backspace
                     isPressed = false
@@ -565,13 +723,14 @@ private struct KeyCapView: View {
                     }
                 }
         )
+        .onChange(of: cancelToken) { _ in
+            cancelTransientState()
+        }
+        .onChange(of: key.id) { _ in
+            cancelTransientState()
+        }
         .onDisappear {
-            if isPressed {
-                isPressed = false
-                onPressChange(false)
-                onPressEnd()
-            }
-            didExitBounds = false
+            cancelTransientState()
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(key.accessibilityLabel)
@@ -579,6 +738,45 @@ private struct KeyCapView: View {
         .accessibilityAddTraits(.isKeyboardKey)
         .accessibilityAction {
             onTrigger()
+        }
+        .accessibilityActions {
+            ForEach(key.alternates, id: \.self) { alternate in
+                Button(KeyboardLayoutCatalog.spokenLabel(for: alternate)) {
+                    onSelectAlternate(alternate)
+                }
+            }
+        }
+    }
+
+    private func startHoldTimer() {
+        cancelHoldTimer()
+        holdTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled, isPressed, !didExitBounds, !isTrayOpen, !key.alternates.isEmpty else { return }
+            isTrayOpen = true
+            selectedAlternateIndex = 0
+            hasSlidInTray = false
+            trayActivationX = lastLocationX
+            onAlternateTrayOpen()
+        }
+    }
+
+    private func cancelHoldTimer() {
+        holdTask?.cancel()
+        holdTask = nil
+    }
+
+    private func cancelTransientState() {
+        cancelHoldTimer()
+        let wasActive = isPressed || isTrayOpen
+        isTrayOpen = false
+        isPressed = false
+        didExitBounds = false
+        hasSlidInTray = false
+        selectedAlternateIndex = 0
+        if wasActive {
+            onPressChange(false)
+            onPressEnd()
         }
     }
 }

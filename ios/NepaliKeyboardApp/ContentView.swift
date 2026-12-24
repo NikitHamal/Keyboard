@@ -122,7 +122,7 @@ struct ContentView: View {
                     .background(Capsule().fill(Color.teal.opacity(0.15)))
             }
 
-            Text("Theme, Padayog, Chat Slang, and Haptic Feedback are saved locally inside the keyboard extension so Allow Full Access stays OFF.")
+            Text("Theme, Padayog, Chat Slang, Numerals, and Haptic Feedback are saved locally inside the keyboard extension so Allow Full Access stays OFF.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
 

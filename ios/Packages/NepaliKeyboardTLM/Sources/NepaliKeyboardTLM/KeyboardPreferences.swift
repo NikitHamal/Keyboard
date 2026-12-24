@@ -25,6 +25,7 @@ public final class KeyboardPreferences: ObservableObject {
     public static let padayogKey = "nepali_keyboard_join_padayog"
     public static let chatKeepKey = "nepali_keyboard_chat_keep"
     public static let hapticsKey = "nepali_keyboard_haptics"
+    public static let devanagariNumeralsKey = "nepali_keyboard_devanagari_numerals"
 
     /// Resolves the `UserDefaults` backing store for the current Full Access state.
     /// When `hasFullAccess` is `false`, always returns `UserDefaults.standard` (the extension's
@@ -72,6 +73,13 @@ public final class KeyboardPreferences: ObservableObject {
         }
     }
 
+    @Published public var devanagariNumerals: Bool {
+        didSet {
+            guard !isReloading else { return }
+            defaults.set(devanagariNumerals, forKey: Self.devanagariNumeralsKey)
+        }
+    }
+
     private init(defaults: UserDefaults, usesExplicitDefaults: Bool) {
         self.defaults = defaults
         self.usesExplicitDefaults = usesExplicitDefaults
@@ -79,6 +87,7 @@ public final class KeyboardPreferences: ObservableObject {
         self.joinPadayog = Self.readJoinPadayog(from: defaults)
         self.chatKeepEnabled = Self.readChatKeepEnabled(from: defaults)
         self.hapticsEnabled = Self.readHapticsEnabled(from: defaults)
+        self.devanagariNumerals = Self.readDevanagariNumerals(from: defaults)
     }
 
     public convenience init(defaults: UserDefaults) {
@@ -100,6 +109,7 @@ public final class KeyboardPreferences: ObservableObject {
         let nextJoinPadayog = Self.readJoinPadayog(from: defaults)
         let nextChatKeepEnabled = Self.readChatKeepEnabled(from: defaults)
         let nextHapticsEnabled = Self.readHapticsEnabled(from: defaults)
+        let nextDevanagariNumerals = Self.readDevanagariNumerals(from: defaults)
         isReloading = true
         defer { isReloading = false }
         if theme != nextTheme {
@@ -113,6 +123,9 @@ public final class KeyboardPreferences: ObservableObject {
         }
         if hapticsEnabled != nextHapticsEnabled {
             hapticsEnabled = nextHapticsEnabled
+        }
+        if devanagariNumerals != nextDevanagariNumerals {
+            devanagariNumerals = nextDevanagariNumerals
         }
     }
 
@@ -139,5 +152,12 @@ public final class KeyboardPreferences: ObservableObject {
             return defaults.bool(forKey: hapticsKey)
         }
         return true
+    }
+
+    private static func readDevanagariNumerals(from defaults: UserDefaults) -> Bool {
+        if defaults.object(forKey: devanagariNumeralsKey) != nil {
+            return defaults.bool(forKey: devanagariNumeralsKey)
+        }
+        return false
     }
 }
