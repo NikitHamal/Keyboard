@@ -837,7 +837,7 @@ final class TlmParityTests: XCTestCase {
             ("newroad", "न्युरोड"),
         ]
         for (roman, expected) in directCases {
-            XCTAssertEqual(try engine.transliterate(roman), expected, "Unexpected transliteration for '\(roman)'")
+            XCTAssertEqual(try engine.transliterate(roman, byakaran: false), expected, "Unexpected transliteration for '\(roman)'")
         }
     }
 
