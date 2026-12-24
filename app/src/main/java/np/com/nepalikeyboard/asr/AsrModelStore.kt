@@ -65,6 +65,12 @@ object AsrModelStore {
         fileName: String = AED_FILE,
     ): File = File(modelDir(context, version), fileName)
 
+    fun tempAedFile(
+        context: Context,
+        version: String = MODEL_VERSION,
+        fileName: String = AED_FILE,
+    ): File = File(modelDir(context, version), "$fileName.tmp")
+
     fun aedReadyMarker(context: Context, version: String = MODEL_VERSION): File =
         File(modelDir(context, version), ".aed.ready")
 
@@ -129,6 +135,27 @@ object AsrModelStore {
         return isAedBundledInAssets(context, fileName)
     }
 
+    /** Size in bytes of the completed downloaded AED rescorer on disk, or 0 if not downloaded. */
+    fun downloadedAedSizeBytes(
+        context: Context,
+        version: String = MODEL_VERSION,
+        fileName: String = AED_FILE,
+    ): Long {
+        val cached = aedFile(context, version, fileName)
+        val marker = aedReadyMarker(context, version)
+        return if (cached.isFile && marker.isFile && cached.length() > 0L) cached.length() else 0L
+    }
+
+    /** Size in bytes of an in-progress/paused `.tmp` AED download file, or 0 if none exists. */
+    fun partialAedDownloadBytes(
+        context: Context,
+        version: String = MODEL_VERSION,
+        fileName: String = AED_FILE,
+    ): Long {
+        val tmp = tempAedFile(context, version, fileName)
+        return if (tmp.isFile && tmp.length() > 0L) tmp.length() else 0L
+    }
+
     /** Removes any downloaded or partial model files (including legacy ONNX cache) from internal storage. */
     fun deleteDownloadedModel(context: Context, version: String = MODEL_VERSION) {
         runCatching { modelDir(context, version).deleteRecursively() }
@@ -137,14 +164,22 @@ object AsrModelStore {
         }
     }
 
-    /** Removes only the cached AED rescorer file and its ready marker from internal storage. */
+    /** Removes only the cached AED rescorer file, its partial temp file, and its ready marker from internal storage. */
     fun deleteDownloadedAed(
         context: Context,
         version: String = MODEL_VERSION,
         fileName: String = AED_FILE,
     ) {
-        runCatching { aedFile(context, version, fileName).delete() }
-        runCatching { aedReadyMarker(context, version).delete() }
+        deleteDownloadedAedInDir(modelDir(context, version), fileName)
+    }
+
+    internal fun deleteDownloadedAedInDir(
+        dir: File,
+        fileName: String = AED_FILE,
+    ) {
+        runCatching { File(dir, fileName).delete() }
+        runCatching { File(dir, "$fileName.tmp").delete() }
+        runCatching { File(dir, ".aed.ready").delete() }
     }
 
     /**

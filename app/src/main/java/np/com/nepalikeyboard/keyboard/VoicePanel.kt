@@ -166,27 +166,6 @@ fun VoicePanel(
                     textStyle = latinStyle(12.sp, FontWeight.SemiBold),
                 )
             }
-            val showAedChip = !voice.aedRescorerReady &&
-                (voice.status == VoiceStatus.LISTENING || voice.status == VoiceStatus.IDLE)
-            if (showAedChip) {
-                PanelActionChip(
-                    label = if (voice.aedDownloading) {
-                        stringResource(R.string.voice_aed_downloading)
-                    } else {
-                        stringResource(R.string.voice_aed_download_chip)
-                    },
-                    tokens = tokens,
-                    onClick = {
-                        if (!voice.aedDownloading) {
-                            sink.onVoiceAedDownloadRequested()
-                        }
-                    },
-                    primary = false,
-                    height = tokens.toolbarHeight - 6.dp,
-                    horizontalPadding = 14.dp,
-                    textStyle = latinStyle(12.sp, FontWeight.SemiBold),
-                )
-            }
             PanelActionChip(
                 label = stringResource(R.string.key_letters),
                 tokens = tokens,

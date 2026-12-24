@@ -56,6 +56,8 @@ internal class VoiceTypingManager(
     private val isEnglishKeepEnabled: () -> Boolean = { true },
     private val englishKeepPostprocessor: AsrEnglishKeepPostprocessor = AsrEnglishKeepPostprocessor.DEFAULT,
     private val onFinalTranscriptWithOriginal: ((text: String, originalDevanagariText: String, englishKeepCount: Int) -> Unit)? = null,
+    private val onSessionStarted: () -> Unit = {},
+    private val onSessionEnded: () -> Unit = {},
 ) {
     private sealed interface LoopEvent {
         class Audio(
@@ -112,7 +114,6 @@ internal class VoiceTypingManager(
                 errorCode = null,
                 systemFallbackAvailable = systemFallbackAvailable,
                 aedRescorerReady = isAedReady(),
-                aedDownloading = currentState.aedDownloading,
                 keepEnglishEnabled = isEnglishKeepEnabled(),
                 lastEnglishRevert = null,
             ),
@@ -148,51 +149,56 @@ internal class VoiceTypingManager(
                 return@launch
             }
 
-            val recorder = createRecorder()
-            activeRecorder.getAndSet(recorder)?.stop()
-            val started = recorder.start(
-                object : VoiceAudioCapture.Listener {
-                    override fun onAudioChunk(pcm: FloatArray, length: Int, meterLevel: Float, db: Double) {
-                        // Copy slice so the audio thread can immediately reuse its read buffer.
-                        val copy = pcm.copyOf(length)
-                        channel.trySend(LoopEvent.Audio(copy, length, meterLevel, db))
-                    }
-
-                    override fun onError(errorCode: VoiceErrorCode, detail: String?, cause: Throwable?) {
-                        KeyboardLog.w("VoiceAudioRecorder error: $errorCode${detail?.let { " ($it)" } ?: ""}")
-                        scope.launch {
-                            if (runGen != generation.get()) return@launch
-                            stopInternal(commitFinal = false, nextStatus = VoiceStatus.ERROR, systemFallbackAvailable = systemFallbackAvailable)
-                            emit(
-                                currentState.copy(
-                                    status = VoiceStatus.ERROR,
-                                    meterLevel = 0f,
-                                    isSpeaking = false,
-                                    errorCode = errorCode,
-                                ),
-                            )
+            onSessionStarted()
+            try {
+                val recorder = createRecorder()
+                activeRecorder.getAndSet(recorder)?.stop()
+                val started = recorder.start(
+                    object : VoiceAudioCapture.Listener {
+                        override fun onAudioChunk(pcm: FloatArray, length: Int, meterLevel: Float, db: Double) {
+                            // Copy slice so the audio thread can immediately reuse its read buffer.
+                            val copy = pcm.copyOf(length)
+                            channel.trySend(LoopEvent.Audio(copy, length, meterLevel, db))
                         }
-                    }
-                },
-            )
 
-            if (!started) {
-                activeRecorder.compareAndSet(recorder, null)
-                return@launch
-            }
+                        override fun onError(errorCode: VoiceErrorCode, detail: String?, cause: Throwable?) {
+                            KeyboardLog.w("VoiceAudioRecorder error: $errorCode${detail?.let { " ($it)" } ?: ""}")
+                            scope.launch {
+                                if (runGen != generation.get()) return@launch
+                                stopInternal(commitFinal = false, nextStatus = VoiceStatus.ERROR, systemFallbackAvailable = systemFallbackAvailable)
+                                emit(
+                                    currentState.copy(
+                                        status = VoiceStatus.ERROR,
+                                        meterLevel = 0f,
+                                        isSpeaking = false,
+                                        errorCode = errorCode,
+                                    ),
+                                )
+                            }
+                        }
+                    },
+                )
 
-            emit(
-                currentState.copy(
-                    status = VoiceStatus.LISTENING,
-                    meterLevel = 0f,
-                    isSpeaking = false,
-                    errorCode = null,
-                    aedRescorerReady = engine.hasAedRescorer || isAedReady(),
-                ),
-            )
+                if (!started) {
+                    activeRecorder.compareAndSet(recorder, null)
+                    return@launch
+                }
 
-            withContext(inferDispatcher) {
-                runStreamingLoop(engine, channel, runGen)
+                emit(
+                    currentState.copy(
+                        status = VoiceStatus.LISTENING,
+                        meterLevel = 0f,
+                        isSpeaking = false,
+                        errorCode = null,
+                        aedRescorerReady = engine.hasAedRescorer || isAedReady(),
+                    ),
+                )
+
+                withContext(inferDispatcher) {
+                    runStreamingLoop(engine, channel, runGen)
+                }
+            } finally {
+                onSessionEnded()
             }
         }
     }
@@ -206,18 +212,6 @@ internal class VoiceTypingManager(
         if (currentState.status == VoiceStatus.LISTENING) {
             audioChannel?.trySend(LoopEvent.FlushUtterance(trailingPunctuation))
         }
-    }
-
-    /**
-     * Updates optional AED rescorer availability / download state shown in the VoicePanel.
-     */
-    fun setAedStatus(ready: Boolean, downloading: Boolean) {
-        emit(
-            currentState.copy(
-                aedRescorerReady = ready,
-                aedDownloading = downloading,
-            ),
-        )
     }
 
     /**
@@ -594,7 +588,6 @@ internal class VoiceTypingManager(
                 errorCode = null,
                 systemFallbackAvailable = systemFallbackAvailable,
                 aedRescorerReady = isAedReady(),
-                aedDownloading = currentState.aedDownloading,
                 keepEnglishEnabled = isEnglishKeepEnabled(),
                 lastEnglishRevert = null,
             ),

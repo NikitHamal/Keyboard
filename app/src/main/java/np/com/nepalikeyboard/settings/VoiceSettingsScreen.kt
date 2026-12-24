@@ -69,14 +69,23 @@ fun VoiceSettingsScreen(
 
     val downloadFlow = remember(runtime) { runtime.observeVoiceDownload() }
     val progress by downloadFlow.collectAsStateWithLifecycle(initialValue = ModelDownloadProgress())
+    val aedDownloadFlow = remember(runtime) { runtime.observeAedDownload() }
+    val aedProgress by aedDownloadFlow.collectAsStateWithLifecycle(
+        initialValue = ModelDownloadProgress(totalBytes = AsrModelStore.AED_SIZE_BYTES),
+    )
 
     var refreshTick by remember { mutableIntStateOf(0) }
     var modelReady by remember { mutableStateOf(false) }
     var modelSizeBytes by remember { mutableLongStateOf(0L) }
     var partialBytes by remember { mutableLongStateOf(0L) }
+    var aedReady by remember { mutableStateOf(false) }
+    var aedSizeBytes by remember { mutableLongStateOf(0L) }
+    var aedPartialBytes by remember { mutableLongStateOf(0L) }
     var micAllowed by remember { mutableStateOf(VoicePermissionActivity.hasRecordAudioPermission(context)) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var confirmDeleteAed by remember { mutableStateOf(false) }
     var deletedNotice by remember { mutableStateOf(false) }
+    var aedDeletedNotice by remember { mutableStateOf(false) }
 
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
@@ -102,9 +111,25 @@ fun VoiceSettingsScreen(
         partialBytes = partial
     }
 
+    LaunchedEffect(aedProgress.phase, refreshTick) {
+        val (ready, size, partial) = withContext(Dispatchers.IO) {
+            Triple(
+                runtime.isAedRescorerReady(),
+                runtime.downloadedAedModelSizeBytes(),
+                runtime.partialAedDownloadBytes(),
+            )
+        }
+        aedReady = ready
+        aedSizeBytes = size
+        aedPartialBytes = partial
+    }
+
     val isDownloading = progress.isActive
     val canDelete = !isDownloading && (modelSizeBytes > 0L || partialBytes > 0L)
     val expectedSizeLabel = formatMb(AsrModelStore.MODEL_SIZE_BYTES)
+    val isAedDownloading = aedProgress.isActive
+    val canDeleteAed = !isAedDownloading && (aedSizeBytes > 0L || aedPartialBytes > 0L)
+    val expectedAedSizeLabel = formatMb(AsrModelStore.AED_SIZE_BYTES)
 
     SettingsList(modifier) {
         Spacer(Modifier.height(8.dp))
@@ -248,6 +273,201 @@ fun VoiceSettingsScreen(
                         )
                     }
                 }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        // Accuracy boost card: optional offline rescorer pack (~4.8 MB)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(colors.surfaceContainerLow)
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = stringResource(R.string.voice_accuracy_card_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.onSurface,
+                )
+                Text(
+                    text = stringResource(R.string.voice_accuracy_card_subtitle, expectedAedSizeLabel),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+
+            when {
+                isAedDownloading -> {
+                    val downloadedLabel = formatMb(aedProgress.downloadedBytes)
+                    val totalLabel = formatMb(
+                        aedProgress.totalBytes.takeIf { it > 0L } ?: AsrModelStore.AED_SIZE_BYTES,
+                    )
+                    val statusLine = if (
+                        aedProgress.phase == ModelDownloadPhase.ENQUEUED && snapshot.voiceDownloadWifiOnly
+                    ) {
+                        stringResource(
+                            R.string.voice_accuracy_status_waiting_wifi,
+                            downloadedLabel,
+                            totalLabel,
+                        )
+                    } else {
+                        stringResource(
+                            R.string.voice_accuracy_downloading_progress,
+                            downloadedLabel,
+                            totalLabel,
+                        )
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = statusLine,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onSurface,
+                        )
+                        LinearProgressIndicator(
+                            progress = { aedProgress.fraction.coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(4.dp)),
+                            color = colors.primary,
+                            trackColor = colors.secondaryContainer,
+                        )
+                        Text(
+                            text = stringResource(R.string.voice_model_background_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { runtime.cancelAedModelDownload() },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(999.dp),
+                    ) {
+                        Text(stringResource(R.string.voice_cancel_download))
+                    }
+                }
+
+                aedReady -> {
+                    val sizeText = formatMb(
+                        aedSizeBytes.takeIf { it > 0L } ?: AsrModelStore.AED_SIZE_BYTES,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = colors.primary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Text(
+                            text = stringResource(R.string.voice_model_status_ready, sizeText),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onSurface,
+                        )
+                    }
+                    if (canDeleteAed) {
+                        OutlinedButton(
+                            onClick = { confirmDeleteAed = true },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, colors.outlineVariant),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.voice_accuracy_delete_action),
+                                color = colors.error,
+                            )
+                        }
+                    }
+                }
+
+                aedProgress.phase == ModelDownloadPhase.FAILED -> {
+                    Text(
+                        text = aedProgress.errorMessage ?: stringResource(R.string.voice_accuracy_error_default),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.error,
+                    )
+                    Button(
+                        onClick = {
+                            aedDeletedNotice = false
+                            runtime.startAedModelDownload(wifiOnly = snapshot.voiceDownloadWifiOnly)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(999.dp),
+                    ) {
+                        Text(stringResource(R.string.voice_model_retry_action))
+                    }
+                    if (canDeleteAed) {
+                        OutlinedButton(
+                            onClick = { confirmDeleteAed = true },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, colors.outlineVariant),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.voice_accuracy_delete_action),
+                                color = colors.error,
+                            )
+                        }
+                    }
+                }
+
+                else -> {
+                    val statusText = if (aedPartialBytes > 0L) {
+                        stringResource(R.string.voice_model_status_partial, formatMb(aedPartialBytes))
+                    } else {
+                        stringResource(R.string.voice_model_status_not_downloaded)
+                    }
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.onSurfaceVariant,
+                    )
+                    Button(
+                        onClick = {
+                            aedDeletedNotice = false
+                            runtime.startAedModelDownload(wifiOnly = snapshot.voiceDownloadWifiOnly)
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(999.dp),
+                    ) {
+                        Text(
+                            stringResource(
+                                if (aedPartialBytes > 0L) {
+                                    R.string.voice_model_resume_action
+                                } else {
+                                    R.string.voice_accuracy_download_action
+                                },
+                            ),
+                        )
+                    }
+                    if (canDeleteAed) {
+                        OutlinedButton(
+                            onClick = { confirmDeleteAed = true },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(1.dp, colors.outlineVariant),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.voice_accuracy_delete_action),
+                                color = colors.error,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (aedDeletedNotice && !aedReady && !isAedDownloading) {
+                Text(
+                    text = stringResource(R.string.voice_accuracy_deleted),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.primary,
+                )
             }
         }
 
@@ -412,6 +632,20 @@ fun VoiceSettingsScreen(
                 runtime.deleteVoiceModel()
                 confirmDelete = false
                 deletedNotice = true
+                refreshTick++
+            },
+        )
+    }
+
+    if (confirmDeleteAed) {
+        ConfirmErase(
+            title = stringResource(R.string.voice_accuracy_delete_action),
+            message = stringResource(R.string.voice_accuracy_delete_confirm),
+            onCancel = { confirmDeleteAed = false },
+            onConfirm = {
+                runtime.deleteAedModel()
+                confirmDeleteAed = false
+                aedDeletedNotice = true
                 refreshTick++
             },
         )
