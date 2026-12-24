@@ -274,5 +274,40 @@ class SlangAndTieredKeepTest {
         assertEquals("4k", engine.transliterate("4k"))
         assertEquals("mp3", engine.transliterate("mp3"))
     }
+
+    @Test
+    fun run4NepaliBrandsAcronymsSlangAndDirectMappings() {
+        val (engine, direct) = buildEngine()
+        val run4Base = listOf(
+            "onlinekhabar", "imepay", "fonepay", "connectips", "meroshare", "vianet",
+            "cgnet", "dishhome", "indrive", "foodmandu", "hamropatro", "pathao",
+            "nettv", "nepse", "npl", "odi", "t20", "kyc", "ronb", "fsu", "csit",
+            "rsp", "mbbs", "ctevt", "pm", "mbps", "gbps", "volte",
+        )
+        val run4Chat = listOf(
+            "scam", "fs", "bf", "gf", "yt", "tho", "insta", "ik", "atp", "tbh",
+            "imo", "fyi", "smh", "pov", "sus", "stfu", "vat", "hadnt", "kinda",
+            "dunno", "yall", "lets", "arent", "havent", "hasnt", "whats", "theyre",
+        )
+
+        for (tok in run4Base + run4Chat) {
+            assertTrue("Expected $tok to stay Latin when chatKeepEnabled=true", engine.keepsLatin(tok))
+            assertEquals(tok, engine.transliterate(tok))
+        }
+        assertEquals("लोकसेवा", direct["loksewa"]?.firstOrNull())
+        assertEquals("न्युरोड", direct["newroad"]?.firstOrNull())
+        assertEquals("लोकसेवा", engine.transliterate("loksewa"))
+        assertEquals("न्युरोड", engine.transliterate("newroad"))
+
+        engine.chatKeepEnabled = false
+        for (tok in run4Base) {
+            assertTrue("Expected base token $tok to stay Latin when chatKeepEnabled=false", engine.keepsLatin(tok))
+            assertEquals(tok, engine.transliterate(tok))
+        }
+        for (tok in run4Chat) {
+            assertFalse("Expected chat token $tok to transliterate when chatKeepEnabled=false", engine.keepsLatin(tok))
+        }
+        assertEquals("भात", engine.transliterate("vat"))
+    }
 }
 

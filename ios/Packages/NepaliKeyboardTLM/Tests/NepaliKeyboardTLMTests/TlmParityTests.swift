@@ -150,7 +150,7 @@ final class TlmParityTests: XCTestCase {
         let loadResult = try TlmLoader.load(from: dir)
         let engine = loadResult.engine
         XCTAssertNotNil(engine.prefixes, "Prefix table should load cleanly: \(loadResult.notes)")
-        XCTAssertEqual(engine.prefixes?.count, 4437)
+        XCTAssertEqual(engine.prefixes?.count, 4532)
 
         // Fingerprint & checksum validation
         var prefixBytes = try Data(contentsOf: dir.appendingPathComponent("prefixes.bin"))
@@ -775,7 +775,10 @@ final class TlmParityTests: XCTestCase {
         let engine = try TlmLoader.load(from: dir).engine
         XCTAssertTrue(engine.chatKeepEnabled, "chatKeepEnabled should default to true")
 
-        let chatTokens = ["bro", "lol", "esewa", "lowk", "coz", "idc", "omfg"]
+        let chatTokens = [
+            "bro", "lol", "esewa", "lowk", "coz", "idc", "omfg",
+            "scam", "tbh", "imo", "sus", "vat", "kinda", "dunno", "lets", "whats", "theyre",
+        ]
         for tok in chatTokens {
             XCTAssertTrue(engine.keepsLatin(tok), "Expected chat token '\(tok)' to remain Latin by default")
             XCTAssertEqual(try engine.transliterate(tok), tok)
@@ -788,8 +791,10 @@ final class TlmParityTests: XCTestCase {
             XCTAssertFalse(engine.keepsLatin(tok), "Expected chat token '\(tok)' to transliterate when chatKeepEnabled is false")
             XCTAssertNotEqual(try engine.transliterate(tok), tok)
         }
-        XCTAssertTrue(engine.keepsLatin("pdf"))
-        XCTAssertTrue(engine.keepsLatin("can't"))
+        XCTAssertEqual(try engine.transliterate("vat"), "भात")
+        for baseTok in ["pdf", "can't", "onlinekhabar", "imepay", "vianet", "nepse", "kyc", "fsu", "csit", "rsp", "t20"] {
+            XCTAssertTrue(engine.keepsLatin(baseTok), "Expected base keep token '\(baseTok)' to stay Latin when chatKeepEnabled is false")
+        }
 
         // Re-enabling restores Latin keep behavior
         engine.chatKeepEnabled = true
@@ -802,7 +807,9 @@ final class TlmParityTests: XCTestCase {
         XCTAssertFalse(disabledEngine.chatKeepEnabled)
         XCTAssertFalse(disabledEngine.keepsLatin("bro"))
         XCTAssertFalse(disabledEngine.keepsLatin("esewa"))
+        XCTAssertFalse(disabledEngine.keepsLatin("vat"))
         XCTAssertTrue(disabledEngine.keepsLatin("github"))
+        XCTAssertTrue(disabledEngine.keepsLatin("onlinekhabar"))
 
         // Actor-level toggle updates keepsLatin dynamically
         let actor = TlmInferenceActor(chatKeepEnabled: true)
@@ -816,7 +823,7 @@ final class TlmParityTests: XCTestCase {
         let keptAfterEnable = await actor.keepsLatin("lowk")
         XCTAssertTrue(keptAfterEnable)
 
-        // Verify newly synced direct_ne.tsv entries from transliterationlm@7607c7a8
+        // Verify synced direct_ne.tsv entries (including Run 4 loksewa/newroad)
         let directCases: [(String, String)] = [
             ("bhanichey", "भनिछे"),
             ("gardiyo", "गरिदियो"),
@@ -825,6 +832,8 @@ final class TlmParityTests: XCTestCase {
             ("teini", "त्यही नि"),
             ("thieyo", "थियो"),
             ("tiyoo", "थियो"),
+            ("loksewa", "लोकसेवा"),
+            ("newroad", "न्युरोड"),
         ]
         for (roman, expected) in directCases {
             XCTAssertEqual(try engine.transliterate(roman), expected, "Unexpected transliteration for '\(roman)'")
