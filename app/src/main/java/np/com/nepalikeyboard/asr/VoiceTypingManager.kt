@@ -55,6 +55,7 @@ internal class VoiceTypingManager(
     private val isAedReady: () -> Boolean = { false },
     private val isEnglishKeepEnabled: () -> Boolean = { true },
     private val englishKeepPostprocessor: AsrEnglishKeepPostprocessor = AsrEnglishKeepPostprocessor.DEFAULT,
+    private val englishKeepPostprocessorProvider: () -> AsrEnglishKeepPostprocessor = { englishKeepPostprocessor },
     private val onFinalTranscriptWithOriginal: ((text: String, originalDevanagariText: String, englishKeepCount: Int) -> Unit)? = null,
 ) {
     private sealed interface LoopEvent {
@@ -252,7 +253,7 @@ internal class VoiceTypingManager(
         } else if (currentState.status != VoiceStatus.PROCESSING && currentState.partialText.isNotBlank()) {
             val devaText = SpokenPunctuationMapper.apply(currentState.partialText.trim())
             val keep = if (isEnglishKeepEnabled() && devaText.isNotEmpty()) {
-                englishKeepPostprocessor.apply(devaText)
+                englishKeepPostprocessorProvider().apply(devaText)
             } else {
                 null
             }
@@ -604,7 +605,7 @@ internal class VoiceTypingManager(
     private fun applyEnglishKeepIfNeeded(result: StreamChunkResult): StreamChunkResult {
         if (!isEnglishKeepEnabled() || result.text.isBlank()) return result
         if (result.englishKeepCount > 0 || result.originalDevanagariText != result.text) return result
-        val keep = englishKeepPostprocessor.apply(result.text)
+        val keep = englishKeepPostprocessorProvider().apply(result.text)
         if (!keep.hasReplacements) return result
         return result.copy(
             text = keep.text,
