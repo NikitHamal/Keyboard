@@ -35,6 +35,9 @@ jobs:
       - name: Run NepaliKeyboardTLM Swift Package tests
         run: swift test -c release --package-path ios/Packages/NepaliKeyboardTLM
 
+      - name: Run KeyboardShared Swift Package tests
+        run: swift test --package-path ios
+
   ios-xcode-build:
     name: Xcode build (Host App + Keyboard Extension)
     runs-on: macos-15
