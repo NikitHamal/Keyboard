@@ -13,6 +13,8 @@
 //       * x86 AVX2 / AVX-512: 1x4 and 2x4 madd_epi16 & FMA microkernels
 //       * Portable scalar fallback
 
+#include "gguf_common.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -36,271 +38,35 @@
 
 namespace tlm_gguf {
 
-constexpr uint32_t GGUF_MAGIC = 0x46554747u; // "GGUF"
-constexpr uint32_t GGML_TYPE_F32 = 0;
-constexpr uint32_t GGML_TYPE_I8 = 24;
+using gguf_common::GGUF_MAGIC;
+using gguf_common::GGML_TYPE_F32;
+using gguf_common::GGML_TYPE_F16;
+using gguf_common::GGML_TYPE_I8;
 
-constexpr uint32_t GGUF_TYPE_UINT32 = 4;
-constexpr uint32_t GGUF_TYPE_INT32 = 5;
-constexpr uint32_t GGUF_TYPE_FLOAT32 = 6;
-constexpr uint32_t GGUF_TYPE_STRING = 8;
+using gguf_common::GGUF_TYPE_UINT32;
+using gguf_common::GGUF_TYPE_INT32;
+using gguf_common::GGUF_TYPE_FLOAT32;
+using gguf_common::GGUF_TYPE_STRING;
 
 // ============================================================================
-// Bounds-checked GGUF v3 parser (zero-copy into owned backing buffer)
+// Bounds-checked GGUF v3 parser (shared via gguf_common.hpp)
 // ============================================================================
-struct GGUFTensorInfo {
-    std::string name;
-    std::vector<uint64_t> ne; // GGML order: ne[0] = innermost
-    uint32_t type = 0;
-    uint64_t offset = 0;
-    const uint8_t* data = nullptr;
-    size_t nbytes = 0;
-
-    size_t numel() const {
-        size_t n = 1;
-        for (uint64_t d : ne) n *= static_cast<size_t>(d);
-        return n;
-    }
-};
-
-struct AlignedByteBuffer {
-    uint8_t* ptr = nullptr;
-    size_t len = 0;
-
-    AlignedByteBuffer() = default;
-    ~AlignedByteBuffer() { reset(); }
-    AlignedByteBuffer(const AlignedByteBuffer&) = delete;
-    AlignedByteBuffer& operator=(const AlignedByteBuffer&) = delete;
-    AlignedByteBuffer(AlignedByteBuffer&& o) noexcept : ptr(o.ptr), len(o.len) {
-        o.ptr = nullptr;
-        o.len = 0;
-    }
-    AlignedByteBuffer& operator=(AlignedByteBuffer&& o) noexcept {
-        if (this != &o) {
-            reset();
-            ptr = o.ptr;
-            len = o.len;
-            o.ptr = nullptr;
-            o.len = 0;
-        }
-        return *this;
-    }
-
-    void reset() {
-        if (ptr) {
-            std::free(ptr);
-            ptr = nullptr;
-            len = 0;
-        }
-    }
-
-    bool assign(const uint8_t* src, size_t n) {
-        reset();
-        if (n == 0) return true;
-        void* p = nullptr;
-        if (posix_memalign(&p, 32, n) != 0 || !p) return false;
-        ptr = static_cast<uint8_t*>(p);
-        len = n;
-        std::memcpy(ptr, src, n);
-        return true;
-    }
-
-    const uint8_t* data() const { return ptr; }
-    size_t size() const { return len; }
-};
-
-struct GGUFFile {
-    AlignedByteBuffer owned_buf;
-    std::unordered_map<std::string, uint32_t> kv_u32;
-    std::unordered_map<std::string, int32_t> kv_i32;
-    std::unordered_map<std::string, float> kv_f32;
-    std::unordered_map<std::string, std::string> kv_str;
-    std::unordered_map<std::string, GGUFTensorInfo> tensors;
-
-    bool parse_copy(const uint8_t* buf, size_t len, std::string& err) {
-        if (!owned_buf.assign(buf, len)) {
-            err = "out of memory allocating GGUF buffer";
-            return false;
-        }
-        return parse_in_place(owned_buf.data(), owned_buf.size(), err);
-    }
-
-    bool parse_move(std::vector<uint8_t>&& buf, std::string& err) {
-        return parse_copy(buf.data(), buf.size(), err);
-    }
-
-    uint32_t get_u32(const std::string& k, uint32_t def = 0) const {
-        auto it = kv_u32.find(k);
-        return it != kv_u32.end() ? it->second : def;
-    }
-
-    std::string get_str(const std::string& k, const std::string& def = "") const {
-        auto it = kv_str.find(k);
-        return it != kv_str.end() ? it->second : def;
-    }
-
-    const GGUFTensorInfo* find(const std::string& name) const {
-        auto it = tensors.find(name);
-        return it != tensors.end() ? &it->second : nullptr;
-    }
-
-private:
-    static bool rd_u32(const uint8_t* b, size_t len, size_t& pos, uint32_t& out) {
-        if (pos + 4 > len) return false;
-        std::memcpy(&out, b + pos, 4);
-        pos += 4;
-        return true;
-    }
-    static bool rd_i32(const uint8_t* b, size_t len, size_t& pos, int32_t& out) {
-        if (pos + 4 > len) return false;
-        std::memcpy(&out, b + pos, 4);
-        pos += 4;
-        return true;
-    }
-    static bool rd_f32(const uint8_t* b, size_t len, size_t& pos, float& out) {
-        if (pos + 4 > len) return false;
-        std::memcpy(&out, b + pos, 4);
-        pos += 4;
-        return true;
-    }
-    static bool rd_u64(const uint8_t* b, size_t len, size_t& pos, uint64_t& out) {
-        if (pos + 8 > len) return false;
-        std::memcpy(&out, b + pos, 8);
-        pos += 8;
-        return true;
-    }
-    static bool rd_str(const uint8_t* b, size_t len, size_t& pos, std::string& out) {
-        uint64_t n = 0;
-        if (!rd_u64(b, len, pos, n)) return false;
-        if (n > len - pos) return false;
-        out.assign(reinterpret_cast<const char*>(b + pos), static_cast<size_t>(n));
-        pos += static_cast<size_t>(n);
-        return true;
-    }
-
-    bool parse_in_place(const uint8_t* b, size_t len, std::string& err) {
-        if (!b || len < 24) { err = "buffer too small for GGUF header"; return false; }
-        size_t pos = 0;
-        uint32_t magic = 0, version = 0;
-        uint64_t n_tensors = 0, n_kv = 0;
-        if (!rd_u32(b, len, pos, magic) || !rd_u32(b, len, pos, version) ||
-            !rd_u64(b, len, pos, n_tensors) || !rd_u64(b, len, pos, n_kv)) {
-            err = "truncated GGUF header"; return false;
-        }
-        if (magic != GGUF_MAGIC) { err = "invalid GGUF magic"; return false; }
-        if (version != 3) { err = "unsupported GGUF version"; return false; }
-        if (n_tensors > 10000 || n_kv > 10000) { err = "excessive GGUF counts"; return false; }
-
-        for (uint64_t i = 0; i < n_kv; ++i) {
-            std::string key;
-            uint32_t vtype = 0;
-            if (!rd_str(b, len, pos, key) || !rd_u32(b, len, pos, vtype)) {
-                err = "truncated GGUF KV"; return false;
-            }
-            if (vtype == GGUF_TYPE_UINT32) {
-                uint32_t v = 0;
-                if (!rd_u32(b, len, pos, v)) { err = "truncated u32 KV"; return false; }
-                kv_u32[key] = v;
-            } else if (vtype == GGUF_TYPE_INT32) {
-                int32_t v = 0;
-                if (!rd_i32(b, len, pos, v)) { err = "truncated i32 KV"; return false; }
-                kv_i32[key] = v;
-            } else if (vtype == GGUF_TYPE_FLOAT32) {
-                float v = 0;
-                if (!rd_f32(b, len, pos, v)) { err = "truncated f32 KV"; return false; }
-                kv_f32[key] = v;
-            } else if (vtype == GGUF_TYPE_STRING) {
-                std::string v;
-                if (!rd_str(b, len, pos, v)) { err = "truncated str KV"; return false; }
-                kv_str[key] = std::move(v);
-            } else {
-                err = "unsupported GGUF KV type " + std::to_string(vtype); return false;
-            }
-        }
-
-        std::vector<GGUFTensorInfo> list;
-        list.reserve(static_cast<size_t>(n_tensors));
-        for (uint64_t i = 0; i < n_tensors; ++i) {
-            GGUFTensorInfo ti;
-            uint32_t nd = 0;
-            if (!rd_str(b, len, pos, ti.name) || !rd_u32(b, len, pos, nd) || nd > 4) {
-                err = "truncated tensor info"; return false;
-            }
-            ti.ne.resize(nd);
-            for (uint32_t d = 0; d < nd; ++d) {
-                if (!rd_u64(b, len, pos, ti.ne[d])) { err = "truncated tensor dim"; return false; }
-            }
-            if (!rd_u32(b, len, pos, ti.type) || !rd_u64(b, len, pos, ti.offset)) {
-                err = "truncated tensor type/offset"; return false;
-            }
-            size_t esz = (ti.type == GGML_TYPE_F32) ? 4 : (ti.type == GGML_TYPE_I8 ? 1 : 0);
-            if (esz == 0) { err = "unsupported GGML type " + std::to_string(ti.type); return false; }
-            ti.nbytes = ti.numel() * esz;
-            list.push_back(std::move(ti));
-        }
-
-        const size_t align = 32;
-        size_t data_start = (pos + align - 1) & ~(align - 1);
-        if (data_start > len) { err = "truncated GGUF data alignment"; return false; }
-
-        for (auto& ti : list) {
-            if (ti.offset > len - data_start || ti.nbytes > len - data_start - ti.offset) {
-                err = "tensor out of bounds: " + ti.name; return false;
-            }
-            ti.data = b + data_start + ti.offset;
-            tensors[ti.name] = std::move(ti);
-        }
-        return true;
-    }
-};
+using GGUFTensorInfo = gguf_common::TensorInfo;
+using gguf_common::TensorInfo;
+using gguf_common::AlignedByteBuffer;
+using gguf_common::GGUFFile;
 
 // ============================================================================
 // Tensor views (LinearI8, LayerNorm)
 // ============================================================================
-struct LinearI8 {
-    const int8_t* w = nullptr;    // [N, K] row-major (when is_f32 == false)
-    const float* wf = nullptr;    // [N, K] row-major (when is_f32 == true)
+struct LinearI8 : gguf_common::LinearI8Core {
     const float* bias = nullptr;  // [N]
-    float scale = 1.0f;
-    int N = 0;
-    int K = 0;
-    bool is_f32 = false;
-    std::vector<int32_t> row_sum; // sum_k w[n, k] for u8 zero-point correction
 
     bool load(const GGUFFile& g, const std::string& prefix, std::string& err) {
-        const auto* tw = g.find(prefix + ".weight");
-        const auto* tb = g.find(prefix + ".bias");
-        if (!tw || !tb || tw->ne.size() != 2 || tb->type != GGML_TYPE_F32) {
-            err = "missing/invalid linear tensor(s) for " + prefix;
+        if (!load_core(g, prefix, 0, 0, /*require_bias=*/true, /*allow_f32=*/true, err)) {
             return false;
         }
-        K = static_cast<int>(tw->ne[0]);
-        N = static_cast<int>(tw->ne[1]);
-        if (static_cast<int>(tb->numel()) != N) {
-            err = "bias size mismatch for " + prefix;
-            return false;
-        }
-        bias = reinterpret_cast<const float*>(tb->data);
-        if (tw->type == GGML_TYPE_F32) {
-            is_f32 = true;
-            wf = reinterpret_cast<const float*>(tw->data);
-            return true;
-        }
-        const auto* ts = g.find(prefix + ".scale");
-        if (tw->type != GGML_TYPE_I8 || !ts || ts->type != GGML_TYPE_F32) {
-            err = "invalid i8 linear tensor/scale for " + prefix;
-            return false;
-        }
-        is_f32 = false;
-        w = reinterpret_cast<const int8_t*>(tw->data);
-        std::memcpy(&scale, ts->data, 4);
-        row_sum.resize(N);
-        for (int n = 0; n < N; ++n) {
-            const int8_t* row = w + static_cast<size_t>(n) * K;
-            int32_t s = 0;
-            for (int k = 0; k < K; ++k) s += static_cast<int32_t>(row[k]);
-            row_sum[n] = s;
-        }
+        bias = b;
         return true;
     }
 };
@@ -346,8 +112,8 @@ struct LayerNorm {
             err = "LayerNorm dim mismatch for " + prefix;
             return false;
         }
-        weight = reinterpret_cast<const float*>(tw->data);
-        bias = reinterpret_cast<const float*>(tb->data);
+        weight = reinterpret_cast<const float*>(tw->ptr);
+        bias = reinterpret_cast<const float*>(tb->ptr);
         D = expected_d;
         return true;
     }
@@ -525,10 +291,7 @@ struct QuantRows {
 // SIMD i16(0..255) x i8 & f32 dot-product microkernels (1x4, 2x4, 4x2, 1x1)
 // ============================================================================
 #if defined(TLM_USE_WASM_SIMD)
-inline int32_t hsum_i32x4(v128_t v) {
-    return wasm_i32x4_extract_lane(v, 0) + wasm_i32x4_extract_lane(v, 1) +
-           wasm_i32x4_extract_lane(v, 2) + wasm_i32x4_extract_lane(v, 3);
-}
+using gguf_common::hsum_i32x4;
 
 inline float hsum_f32x4(v128_t v) {
     return wasm_f32x4_extract_lane(v, 0) + wasm_f32x4_extract_lane(v, 1) +
@@ -837,23 +600,8 @@ inline void dot_f32_2x4(
 }
 
 #elif defined(TLM_USE_AVX2) || defined(TLM_USE_AVX512)
-inline int32_t hsum_epi32_256(__m256i v) {
-    __m128i lo = _mm256_castsi256_si128(v);
-    __m128i hi = _mm256_extracti128_si256(v, 1);
-    __m128i s = _mm_add_epi32(lo, hi);
-    s = _mm_add_epi32(s, _mm_shuffle_epi32(s, 0x4E));
-    s = _mm_add_epi32(s, _mm_shuffle_epi32(s, 0xB1));
-    return _mm_cvtsi128_si32(s);
-}
-
-inline float hsum_ps_256(__m256 acc) {
-    __m128 lo = _mm256_castps256_ps128(acc);
-    __m128 hi = _mm256_extractf128_ps(acc, 1);
-    __m128 s = _mm_add_ps(lo, hi);
-    s = _mm_add_ps(s, _mm_movehl_ps(s, s));
-    s = _mm_add_ss(s, _mm_shuffle_ps(s, s, 1));
-    return _mm_cvtss_f32(s);
-}
+using gguf_common::hsum_epi32_256;
+using gguf_common::hsum_ps_256;
 
 inline void dot_i16_i8_1x4(
     const int16_t* a,
@@ -2137,7 +1885,7 @@ private:
         auto get_f32 = [&](const std::string& nm, const float*& ptr) -> bool {
             const auto* t = gguf.find(nm);
             if (!t || t->type != GGML_TYPE_F32) { err = "missing f32 tensor " + nm; return false; }
-            ptr = reinterpret_cast<const float*>(t->data);
+            ptr = reinterpret_cast<const float*>(t->ptr);
             return true;
         };
         if (!get_f32("se.weight", se) || !get_f32("sp.weight", sp) ||
@@ -2312,10 +2060,10 @@ private:
             err = "missing/invalid ctx embedding tensors";
             return false;
         }
-        emb_q = reinterpret_cast<const int8_t*>(teq->data);
-        emb_s = reinterpret_cast<const float*>(tes->data);
-        pos = reinterpret_cast<const float*>(tpos->data);
-        cbias = reinterpret_cast<const float*>(tcb->data);
+        emb_q = reinterpret_cast<const int8_t*>(teq->ptr);
+        emb_s = reinterpret_cast<const float*>(tes->ptr);
+        pos = reinterpret_cast<const float*>(tpos->ptr);
+        cbias = reinterpret_cast<const float*>(tcb->ptr);
 
         if (!ln.load(gguf, "ln", D, err) || !proj.load(gguf, "proj", err)) return false;
         blocks.resize(n_layers);

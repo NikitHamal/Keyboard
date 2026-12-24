@@ -19,16 +19,20 @@ struct ContentView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    privacyBanner
-                    voiceDictationCard
-                    setupGuideCard
-                    typingSandboxCard
+            ScrollViewReader { scrollProxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        privacyBanner
+                        voiceDictationCard
+                        setupGuideCard
+                        keyboardSettingsCard(scrollProxy: scrollProxy)
+                        typingSandboxCard
+                            .id("typingSandbox")
+                    }
+                    .padding(16)
                 }
-                .padding(16)
+                .scrollDismissesKeyboard(.interactively)
             }
-            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Nepali Keyboard")
             .sheet(isPresented: $isDictationPresented) {
                 DictationView(autoStart: autoStartDictation)
@@ -140,17 +144,43 @@ struct ContentView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(.teal)
+        }
+        .padding(14)
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+    }
 
-            Divider()
-
-            HStack(alignment: .center, spacing: 8) {
-                Image(systemName: "gearshape")
+    private func keyboardSettingsCard(scrollProxy: ScrollViewProxy) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "gearshape.fill")
                     .font(.subheadline)
                     .foregroundStyle(.teal)
-                Text("Tap the gear icon on the keyboard strip to change Theme, Padayog & Chat Slang.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Text("Keyboard Settings")
+                    .font(.headline)
+                Spacer()
+                Text("Full Access OFF")
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .foregroundStyle(.teal)
+                    .background(Capsule().fill(Color.teal.opacity(0.15)))
             }
+
+            Text("Theme, Padayog, Chat Slang, and Haptic Feedback are saved locally inside the keyboard extension so Allow Full Access stays OFF.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+
+            Button {
+                withAnimation {
+                    scrollProxy.scrollTo("typingSandbox", anchor: .center)
+                }
+                isSandboxFocused = true
+            } label: {
+                Label("Open Keyboard & Gear Panel", systemImage: "keyboard")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .tint(.teal)
         }
         .padding(14)
         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
@@ -213,8 +243,16 @@ struct ContentView: View {
                 .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 10))
                 .overlay(
                     RoundedRectangle(cornerRadius: 10)
-                        .stroke(isSandboxFocused ? Color.teal : Color(.separator), lineWidth: 1)
+                        .stroke(isSandboxFocused ? Color.teal : Color(.separator), lineWidth: isSandboxFocused ? 2 : 1)
                 )
+            HStack(alignment: .center, spacing: 6) {
+                Image(systemName: "gearshape")
+                    .font(.caption)
+                    .foregroundStyle(.teal)
+                Text("Tap the gear icon on the keyboard strip to customize Theme, Padayog, Chat Slang & Haptics.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         .padding(14)
         .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))

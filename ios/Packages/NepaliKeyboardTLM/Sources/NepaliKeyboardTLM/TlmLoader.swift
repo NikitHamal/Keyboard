@@ -14,7 +14,7 @@ public enum TlmLoaderError: Error, CustomStringConvertible {
     }
 }
 
-/// Loads `HybridEngine` from packed assets (`s2s.tlmw`, `ctx.tlmw`, `prefixes.bin`, `lex_ne.tlx`, `lex_ne.tsv`, `direct_ne.tsv`, `config.json`, `vocab.json`, `ctx_vocab.txt`).
+/// Loads `HybridEngine` from packed assets (`s2s.q8_0.gguf`/`s2s.tlmw`, `ctx.q8_0.gguf`/`ctx.tlmw`, `prefixes.bin`, `lex_ne.tlx`, `lex_ne.tsv`, `direct_ne.tsv`, `config.json`, `vocab.json`, `ctx_vocab.txt`).
 /// Binary weight, lexicon, and prefix files are memory-mapped with `.mappedIfSafe` to stay well within iOS keyboard extension RAM limits.
 public enum TlmLoader {
     public struct LoadResult {
@@ -61,8 +61,26 @@ public enum TlmLoader {
         var notes: [String] = []
         var fingerprint = TlmPrefixTable.Fingerprint()
 
+        func readFirstAvailable(_ names: [String]) throws -> Data {
+            var lastError: Error?
+            for name in names {
+                do {
+                    return try readData(name)
+                } catch {
+                    lastError = error
+                }
+            }
+            throw lastError ?? TlmLoaderError.missingAsset(names.first ?? "")
+        }
+
         func modelFile(_ name: String) throws -> Data {
             let d = try readData(name)
+            fingerprint.add(d)
+            return d
+        }
+
+        func modelFileFirstAvailable(_ names: [String]) throws -> Data {
+            let d = try readFirstAvailable(names)
             fingerprint.add(d)
             return d
         }
@@ -87,7 +105,7 @@ public enum TlmLoader {
             throw TlmLoaderError.missingField("cfg/vocab dimensions")
         }
 
-        let s2sData = try modelFile("s2s.tlmw")
+        let s2sData = try modelFileFirstAvailable(["s2s.q8_0.gguf", "s2s.tlmw"])
         let neural = try SwiftNeural(
             data: s2sData,
             vocabSrc: srcVocab,
@@ -156,7 +174,7 @@ public enum TlmLoader {
             while words.last?.isEmpty == true {
                 words.removeLast()
             }
-            let ctxData = try readData("ctx.tlmw")
+            let ctxData = try readFirstAvailable(["ctx.q8_0.gguf", "ctx.tlmw"])
             let ctxHeads = (cfg["ctx_heads"] as? Int) ?? 4
             ctx = try SwiftCtx(data: ctxData, words: words, heads: ctxHeads)
         }

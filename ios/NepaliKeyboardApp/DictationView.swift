@@ -35,7 +35,7 @@ final class DictationSessionController: ObservableObject {
 
     init(
         handoffStore: DictationHandoffStore = DictationHandoffStore(),
-        preferences: KeyboardPreferences = KeyboardPreferences()
+        preferences: KeyboardPreferences = KeyboardPreferences(hasFullAccess: true)
     ) {
         self.handoffStore = handoffStore
         self.preferences = preferences
