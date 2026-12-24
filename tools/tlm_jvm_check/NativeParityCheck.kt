@@ -49,7 +49,7 @@ fun main() {
     val cfg = JSONObject(String(read("config.json"), Charsets.UTF_8))
     val vocab = JSONObject(String(read("vocab.json"), Charsets.UTF_8))
     val m = cfg.getJSONObject("cfg")
-    val s2sBytes = if (File(dir, "s2s.q8_0.gguf").isFile) read("s2s.q8_0.gguf") else read("s2s.tlmw")
+    val s2sBytes = read("s2s.q8_0.gguf")
     val srcVocab = vocab.getJSONArray("src").strings()
     val tgtVocab = vocab.getJSONArray("tgt").strings()
     val maxSrc = cfg.getInt("max_src")
