@@ -184,7 +184,7 @@ fun main() {
         check(TlmLoader.notes.isEmpty()) { "Unexpected notes after cache recovery: ${TlmLoader.notes}" }
 
         // 6. Suggestion parity between TLX cache-hit and TSV fallback engines.
-        for (word in listOf("namaste", "kathmandu", "nepal", "ghar", "pani", "sanga", "prabidhiharu", "aauchhu")) {
+        for (word in listOf("namaste", "kathmandu", "nepal", "ghar", "pani", "sanga", "prabidhiharu", "aauchhu", "taw", "mamu", "chodihaleu", "rajniti", "vhanne")) {
             for (left in listOf("", "म ", "मेरो ", "घर ")) {
                 val a = engHit.suggest(left, word)
                 val b = engMiss.suggest(left, word)
@@ -193,6 +193,12 @@ fun main() {
                 check(a.words == c.words && a.joins.contentEquals(c.joins)) { "Corrupt fallback mismatch for $left$word" }
             }
         }
+        check(altRoman("vhanne") == "bhanne") { "Expected altRoman(\"vhanne\") == \"bhanne\", got ${altRoman("vhanne")}" }
+        check(altRoman("van") == "van") { "Expected altRoman(\"van\") == \"van\", got ${altRoman("van")}" }
+        check("taw" in engHit.definitive && engHit.candidates("taw", n = 4).firstOrNull() == "त") { "taw lock check failed" }
+        check("मामु" in engHit.candidates("mamu", n = 8)) { "mamu candidate check failed" }
+        check("छोडिहाल्यौ" in engHit.candidates("chodihaleu", n = 8)) { "chodihaleu candidate check failed" }
+        check("राजनीति" in engHit.candidates("rajniti", n = 8)) { "rajniti candidate check failed" }
 
         println(
             "LexiconCheck passed: ${fromTlx.freq.size} words, ${fromTlx.full.size} full, " +

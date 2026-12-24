@@ -609,6 +609,7 @@ private val PARA_RE = Regex("^paraa?$")
 private val NORM_RUN_RE = Regex("([a-zA-Z])\\1{2,}")
 private val ALT_YE_RE = Regex("^ye(?=[a-z]{2})")
 private val ALT_TE_RE = Regex("^te(?=[sht])")
+private val ALT_VH_RE = Regex("vh?")
 private val ALT_IRAKHE_RE = Regex("irakhe")
 private val ALT_EY_RE = Regex("([bcdfghjklmnpqrstvwxz])ey(?=$|[bcdfghjklmnpqrstvwxz])")
 private val ALT_CONS_W_RE = Regex("([bcdfghjklmnpqrstvxz])w$")
@@ -642,7 +643,7 @@ fun altRoman(w: String): String {
     var a = w
     if ('6' in a && a.any { it in 'a'..'z' }) a = ALT_SIX_RE.replace(a, "chh")
     if (a.length >= 4) {
-        a = ALT_IRAKHE_RE.replace(ALT_TE_RE.replace(ALT_YE_RE.replace(a, "ya"), "tya").replace("v", "bh"), "irahe").replace("eo", "yo")
+        a = ALT_IRAKHE_RE.replace(ALT_VH_RE.replace(ALT_TE_RE.replace(ALT_YE_RE.replace(a, "ya"), "tya"), "bh"), "irahe").replace("eo", "yo")
     }
     if (a.length >= 3) {
         a = ALT_EY_RE.replace(a, "$1e")

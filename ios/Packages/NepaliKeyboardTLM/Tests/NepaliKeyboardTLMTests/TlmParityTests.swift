@@ -835,6 +835,12 @@ final class TlmParityTests: XCTestCase {
         XCTAssertEqual(altRoman("batw"), "bata")
         XCTAssertEqual(altRoman("garerw"), "garera")
         XCTAssertEqual(altRoman("vayerw"), "bhayera")
+        XCTAssertEqual(altRoman("vhanne"), "bhanne")
+        XCTAssertEqual(altRoman("vhayo"), "bhayo")
+        XCTAssertEqual(altRoman("van"), "van")
+        XCTAssertEqual(altRoman("via"), "via")
+        XCTAssertEqual(altRoman("vet"), "vet")
+        XCTAssertEqual(altRoman("vip"), "vip")
         XCTAssertEqual(altRoman("new"), "new")
         XCTAssertEqual(altRoman("www"), "www")
         XCTAssertEqual(altRoman("btw"), "btw")
@@ -843,5 +849,30 @@ final class TlmParityTests: XCTestCase {
         XCTAssertEqual(altRoman("4jana"), "charjana")
         XCTAssertEqual(altRoman("4k"), "4k")
         XCTAssertEqual(altRoman("mp3"), "mp3")
+    }
+
+    func testRun4DirectVariantsAndTawLock() throws {
+        let engine = try TlmLoader.load(fromDirectory: assetDir(), full: false)
+        let directCases: [(String, String)] = [
+            ("taw", "त"),
+            ("vay", "भए"),
+            ("vae", "भए"),
+            ("mamu", "मामु"),
+            ("manxaina", "मन छैन"),
+            ("chodihaleu", "छोडिहाल्यौ"),
+            ("uthaisena", "उठाइनस्"),
+            ("rajniti", "राजनीति"),
+            ("bewastha", "व्यवस्था"),
+            ("gardinu", "गरिदिनु"),
+            ("vhanne", "भन्ने"),
+            ("vayeni", "भए नि"),
+            ("denxu", "दिन्छु"),
+        ]
+        XCTAssertTrue(engine.definitive.contains("taw"), "taw must be locked in definitive set")
+        for (roman, expected) in directCases {
+            let cands = try engine.candidates(roman, n: 8)
+            XCTAssertTrue(cands.contains(expected), "Expected '\(expected)' in candidates for '\(roman)', got \(cands)")
+        }
+        XCTAssertEqual(try engine.transliterate("taw"), "त")
     }
 }
