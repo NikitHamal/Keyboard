@@ -13,6 +13,7 @@
 		A10000010000000000000004 /* NepaliKeyboardExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = B20000010000000000000002 /* NepaliKeyboardExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		A20000010000000000000001 /* KeyboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000006 /* KeyboardViewController.swift */; };
 		A20000010000000000000002 /* KeyboardRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000007 /* KeyboardRootView.swift */; };
+		A20000010000000000000007 /* EmojiKeyboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000012 /* EmojiKeyboardView.swift */; };
 		A20000010000000000000003 /* KeyboardSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000004 /* KeyboardSettings.swift */; };
 		A20000010000000000000004 /* KeyboardLayoutModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000005 /* KeyboardLayoutModel.swift */; };
 		A20000010000000000000006 /* InputFieldProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000011 /* InputFieldProfile.swift */; };
@@ -63,6 +64,7 @@
 		B10000010000000000000009 /* NepaliKeyboardApp.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = NepaliKeyboardApp.entitlements; sourceTree = "<group>"; };
 		B10000010000000000000010 /* NepaliKeyboardExtension.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = NepaliKeyboardExtension.entitlements; sourceTree = "<group>"; };
 		B10000010000000000000011 /* InputFieldProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputFieldProfile.swift; sourceTree = "<group>"; };
+		B10000010000000000000012 /* EmojiKeyboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmojiKeyboardView.swift; sourceTree = "<group>"; };
 		B20000010000000000000001 /* NepaliKeyboardApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = NepaliKeyboardApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B20000010000000000000002 /* NepaliKeyboardExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = NepaliKeyboardExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		B30000010000000000000001 /* s2s.tlmw */ = {isa = PBXFileReference; lastKnownFileType = file; name = s2s.tlmw; path = ../app/src/main/assets/tlm/s2s.tlmw; sourceTree = "<group>"; };
@@ -121,6 +123,7 @@
 			children = (
 				B10000010000000000000006 /* KeyboardViewController.swift */,
 				B10000010000000000000007 /* KeyboardRootView.swift */,
+				B10000010000000000000012 /* EmojiKeyboardView.swift */,
 				B10000010000000000000008 /* Info.plist */,
 				B10000010000000000000010 /* NepaliKeyboardExtension.entitlements */,
 			);
@@ -303,6 +306,7 @@
 			files = (
 				A20000010000000000000001 /* KeyboardViewController.swift in Sources */,
 				A20000010000000000000002 /* KeyboardRootView.swift in Sources */,
+				A20000010000000000000007 /* EmojiKeyboardView.swift in Sources */,
 				A20000010000000000000003 /* KeyboardSettings.swift in Sources */,
 				A20000010000000000000004 /* KeyboardLayoutModel.swift in Sources */,
 				A20000010000000000000006 /* InputFieldProfile.swift in Sources */,

@@ -121,6 +121,8 @@ public final class KeyboardPreferences: ObservableObject {
     public static let themeKey = "nepali_keyboard_theme"
     public static let padayogKey = "nepali_keyboard_join_padayog"
     public static let chatKeepKey = "nepali_keyboard_chat_keep"
+    public static let recentEmojisKey = "nepali_keyboard_recent_emojis"
+    public static let maxRecentEmojis = 32
 
     public static func sharedDefaults() -> UserDefaults {
         UserDefaults(suiteName: appGroupIdentifier) ?? .standard
@@ -150,17 +152,38 @@ public final class KeyboardPreferences: ObservableObject {
         }
     }
 
+    @Published public var recentEmojis: [String] {
+        didSet {
+            guard !isReloading else { return }
+            defaults.set(recentEmojis, forKey: Self.recentEmojisKey)
+        }
+    }
+
     public init(defaults: UserDefaults = KeyboardPreferences.sharedDefaults()) {
         self.defaults = defaults
         self.theme = Self.readTheme(from: defaults)
         self.joinPadayog = Self.readJoinPadayog(from: defaults)
         self.chatKeepEnabled = Self.readChatKeepEnabled(from: defaults)
+        self.recentEmojis = Self.readRecentEmojis(from: defaults)
+    }
+
+    public func recordRecentEmoji(_ emoji: String) {
+        guard !emoji.isEmpty else { return }
+        var updated = recentEmojis.filter { $0 != emoji && !$0.isEmpty }
+        updated.insert(emoji, at: 0)
+        if updated.count > Self.maxRecentEmojis {
+            updated.removeLast(updated.count - Self.maxRecentEmojis)
+        }
+        if recentEmojis != updated {
+            recentEmojis = updated
+        }
     }
 
     public func reload() {
         let nextTheme = Self.readTheme(from: defaults)
         let nextJoinPadayog = Self.readJoinPadayog(from: defaults)
         let nextChatKeepEnabled = Self.readChatKeepEnabled(from: defaults)
+        let nextRecentEmojis = Self.readRecentEmojis(from: defaults)
         isReloading = true
         defer { isReloading = false }
         if theme != nextTheme {
@@ -171,6 +194,9 @@ public final class KeyboardPreferences: ObservableObject {
         }
         if chatKeepEnabled != nextChatKeepEnabled {
             chatKeepEnabled = nextChatKeepEnabled
+        }
+        if recentEmojis != nextRecentEmojis {
+            recentEmojis = nextRecentEmojis
         }
     }
 
@@ -190,5 +216,20 @@ public final class KeyboardPreferences: ObservableObject {
             return defaults.bool(forKey: chatKeepKey)
         }
         return true
+    }
+
+    private static func readRecentEmojis(from defaults: UserDefaults) -> [String] {
+        guard let stored = defaults.stringArray(forKey: recentEmojisKey) else {
+            return []
+        }
+        var seen: Set<String> = []
+        var result: [String] = []
+        for emoji in stored where !emoji.isEmpty && seen.insert(emoji).inserted {
+            result.append(emoji)
+            if result.count >= maxRecentEmojis {
+                break
+            }
+        }
+        return result
     }
 }
