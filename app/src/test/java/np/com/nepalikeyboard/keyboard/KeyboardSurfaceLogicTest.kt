@@ -181,4 +181,124 @@ class KeyboardSurfaceLogicTest {
             moreMenuActions(np.com.nepalikeyboard.data.OneHandedSide.RIGHT),
         )
     }
+
+    @Test
+    fun toolbarPlan_prioritizesActionsAndFits48dpSlotsOn360dpViewport() {
+        // Full-width 360dp viewport with 3dp side padding each side -> 354dp inner width -> 7 slots (6 inline + More)
+        val fullWidth = planToolbarActions(
+            availableWidthDp = 354f,
+            slotWidthDp = 48f,
+            isSecure = false,
+            voiceInputAvailable = true,
+        )
+        assertEquals(
+            listOf(
+                ToolbarAction.LANGUAGE,
+                ToolbarAction.EMOJI,
+                ToolbarAction.VOICE,
+                ToolbarAction.CLIPBOARD,
+                ToolbarAction.WRITE,
+                ToolbarAction.HANDWRITING,
+            ),
+            fullWidth.inlineActions,
+        )
+        assertEquals(listOf(ToolbarAction.LAYOUT), fullWidth.overflowActions)
+        assertTrue((fullWidth.inlineActions.size + 1) * 48f <= 354f)
+
+        // With 48dp strip toggle visible -> 306dp remaining -> 6 slots (5 inline + More)
+        val withStripToggle = planToolbarActions(
+            availableWidthDp = 306f,
+            slotWidthDp = 48f,
+            isSecure = false,
+            voiceInputAvailable = true,
+        )
+        assertEquals(
+            listOf(
+                ToolbarAction.LANGUAGE,
+                ToolbarAction.EMOJI,
+                ToolbarAction.VOICE,
+                ToolbarAction.CLIPBOARD,
+                ToolbarAction.WRITE,
+            ),
+            withStripToggle.inlineActions,
+        )
+        assertEquals(
+            listOf(ToolbarAction.HANDWRITING, ToolbarAction.LAYOUT),
+            withStripToggle.overflowActions,
+        )
+        assertTrue((withStripToggle.inlineActions.size + 1) * 48f <= 306f)
+
+        // One-handed mode on 360dp phone (0.8f width -> 288dp, minus 6dp side padding -> 282dp) -> 5 slots (4 inline + More)
+        val oneHandedFraction = oneHandedSafeFraction(widthFraction = 0.8f, maxWidthDp = 360f)
+        val oneHandedInnerWidth = 360f * oneHandedFraction - 6f
+        val oneHanded = planToolbarActions(
+            availableWidthDp = oneHandedInnerWidth,
+            slotWidthDp = 48f,
+            isSecure = false,
+            voiceInputAvailable = true,
+        )
+        assertEquals(4, oneHanded.inlineActions.size)
+        assertEquals(
+            listOf(
+                ToolbarAction.LANGUAGE,
+                ToolbarAction.EMOJI,
+                ToolbarAction.VOICE,
+                ToolbarAction.CLIPBOARD,
+            ),
+            oneHanded.inlineActions,
+        )
+        assertEquals(
+            listOf(ToolbarAction.WRITE, ToolbarAction.HANDWRITING, ToolbarAction.LAYOUT),
+            oneHanded.overflowActions,
+        )
+        assertTrue((oneHanded.inlineActions.size + 1) * 48f <= oneHandedInnerWidth)
+
+        // One-handed mode with strip toggle (282 - 48 = 234dp) -> 4 slots (3 inline + More)
+        val oneHandedWithToggle = planToolbarActions(
+            availableWidthDp = oneHandedInnerWidth - 48f,
+            slotWidthDp = 48f,
+            isSecure = false,
+            voiceInputAvailable = true,
+        )
+        assertEquals(3, oneHandedWithToggle.inlineActions.size)
+        assertTrue((oneHandedWithToggle.inlineActions.size + 1) * 48f <= oneHandedInnerWidth - 48f)
+    }
+
+    @Test
+    fun toolbarPlan_respectsSecureFieldAndMinimumTwoSlots() {
+        val secure = planToolbarActions(
+            availableWidthDp = 354f,
+            slotWidthDp = 48f,
+            isSecure = true,
+            voiceInputAvailable = true,
+        )
+        assertEquals(
+            listOf(
+                ToolbarAction.LANGUAGE,
+                ToolbarAction.EMOJI,
+                ToolbarAction.CLIPBOARD,
+                ToolbarAction.LAYOUT,
+            ),
+            secure.inlineActions,
+        )
+        assertTrue(secure.overflowActions.isEmpty())
+
+        val ultraNarrow = planToolbarActions(
+            availableWidthDp = 60f,
+            slotWidthDp = 48f,
+            isSecure = false,
+            voiceInputAvailable = false,
+        )
+        assertEquals(listOf(ToolbarAction.LANGUAGE), ultraNarrow.inlineActions)
+        assertEquals(
+            listOf(
+                ToolbarAction.EMOJI,
+                ToolbarAction.CLIPBOARD,
+                ToolbarAction.WRITE,
+                ToolbarAction.HANDWRITING,
+                ToolbarAction.LAYOUT,
+            ),
+            ultraNarrow.overflowActions,
+        )
+    }
 }
