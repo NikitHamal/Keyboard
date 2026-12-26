@@ -16,6 +16,7 @@
 #include "gguf_common.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -37,6 +38,15 @@
 #endif
 
 namespace tlm_gguf {
+
+struct CancelToken {
+    const std::atomic<int64_t>* flag = nullptr;
+    int64_t expected_gen = 0;
+
+    inline bool cancelled() const noexcept {
+        return flag != nullptr && flag->load(std::memory_order_acquire) != expected_gen;
+    }
+};
 
 using gguf_common::GGUF_MAGIC;
 using gguf_common::GGML_TYPE_F32;
@@ -1401,7 +1411,12 @@ struct Seq2SeqModel {
         return init_from_gguf(err);
     }
 
-    EncState encode(const int32_t* src_ids, int S) const {
+    EncState encode(const int32_t* src_ids, int S, CancelToken cancel = {}, bool* out_cancelled = nullptr) const {
+        if (out_cancelled) *out_cancelled = false;
+        if (cancel.cancelled()) {
+            if (out_cancelled) *out_cancelled = true;
+            return {};
+        }
         EncState st;
         st.src_ids.assign(src_ids, src_ids + S);
         st.pad_bias.resize(S);
@@ -1430,6 +1445,10 @@ struct Seq2SeqModel {
         }
 
         for (const auto& l : enc) {
+            if (cancel.cancelled()) {
+                if (out_cancelled) *out_cancelled = true;
+                return {};
+            }
             for (int i = 0; i < S; ++i) l.n1.apply(x.data() + static_cast<size_t>(i) * D, y.data() + static_cast<size_t>(i) * D);
             qv.quantize(y.data(), S * D);
             linear_mm_quant(qv, S, l.q, q.data());
@@ -1452,6 +1471,11 @@ struct Seq2SeqModel {
             add_inplace(x.data(), tmp.data(), S * D);
         }
 
+        if (cancel.cancelled()) {
+            if (out_cancelled) *out_cancelled = true;
+            return {};
+        }
+
         st.mem.resize(static_cast<size_t>(S) * D);
         for (int i = 0; i < S; ++i) ne.apply(x.data() + static_cast<size_t>(i) * D, st.mem.data() + static_cast<size_t>(i) * D);
 
@@ -1460,6 +1484,10 @@ struct Seq2SeqModel {
         st.cv.resize(n_dec);
         qv.quantize(st.mem.data(), S * D);
         for (int li = 0; li < n_dec; ++li) {
+            if (cancel.cancelled()) {
+                if (out_cancelled) *out_cancelled = true;
+                return {};
+            }
             st.ck[li].resize(static_cast<size_t>(S) * D);
             st.cv[li].resize(static_cast<size_t>(S) * D);
             linear_mm_quant(qv, S, dec[li].ck, st.ck[li].data());
@@ -1469,7 +1497,7 @@ struct Seq2SeqModel {
     }
 
     // Single-token KV-cached decoder step
-    void step(const EncState& e, DecState& st, int32_t token, int pos, Seq2SeqScratch& r, float* logp_out) const {
+    bool step(const EncState& e, DecState& st, int32_t token, int pos, Seq2SeqScratch& r, float* logp_out, CancelToken cancel = {}) const {
         const int S = static_cast<int>(e.src_ids.size());
         r.ensure(D, ff_dim, std::max(S, pos + 1));
         const float sqrt_d = std::sqrt(static_cast<float>(D));
@@ -1479,6 +1507,7 @@ struct Seq2SeqModel {
         for (int j = 0; j < D; ++j) r.x[j] = tw[j] * sqrt_d + pw[j];
 
         for (int li = 0; li < n_dec; ++li) {
+            if (cancel.cancelled()) return false;
             const auto& l = dec[li];
             l.n1.apply(r.x.data(), r.y.data());
             r.qv.quantize(r.y.data(), D);
@@ -1515,20 +1544,20 @@ struct Seq2SeqModel {
             linear_mv_quant(r.qv, out, logp_out);
         }
         log_softmax_inplace(logp_out, n_tgt);
+        return true;
     }
 
     // Layer-by-layer causal batched decoder for `L` consecutive positions [start_pos .. start_pos + L - 1].
     // Uses per-row dynamic quantization -> 100% bit-identical to calling step() L times,
     // while running all linear layers as 2x4 batched GEMMs.
-    void step_causal_batch(
+    bool step_causal_batch(
         const EncState& e, DecState& st,
         const int32_t* tokens, int start_pos, int L,
-        float* logp_out) const
+        float* logp_out, CancelToken cancel = {}) const
     {
-        if (L <= 0) return;
+        if (L <= 0) return true;
         if (L == 1) {
-            step(e, st, tokens[0], start_pos, score_scratch, logp_out);
-            return;
+            return step(e, st, tokens[0], start_pos, score_scratch, logp_out, cancel);
         }
         const int S = static_cast<int>(e.src_ids.size());
         auto& b = batch_scratch;
@@ -1544,6 +1573,7 @@ struct Seq2SeqModel {
         }
 
         for (int li = 0; li < n_dec; ++li) {
+            if (cancel.cancelled()) return false;
             const auto& l = dec[li];
             for (int p = 0; p < L; ++p) l.n1.apply(b.x.data() + static_cast<size_t>(p) * D, b.y.data() + static_cast<size_t>(p) * D);
             b.qr.quantize_rows(b.y.data(), L, D);
@@ -1584,6 +1614,7 @@ struct Seq2SeqModel {
             add_inplace(b.x.data(), b.tmp.data(), L * D);
         }
 
+        if (cancel.cancelled()) return false;
         for (int p = 0; p < L; ++p) nd.apply(b.x.data() + static_cast<size_t>(p) * D, b.y.data() + static_cast<size_t>(p) * D);
         if (out.is_f32) {
             linear_mm_f32(b.y.data(), L, out, logp_out);
@@ -1594,20 +1625,20 @@ struct Seq2SeqModel {
         for (int p = 0; p < L; ++p) {
             log_softmax_inplace(logp_out + static_cast<size_t>(p) * n_tgt, n_tgt);
         }
+        return true;
     }
 
     // Batched active-beam decoder step at position `pos` across `B` active beams.
     // Uses per-beam dynamic quantization -> 100% bit-identical to B calls to step(),
     // while sharing every weight read across beams via 2x4 SIMD microkernels.
-    void step_beam_batch(
+    bool step_beam_batch(
         const EncState& e, std::vector<DecState>& states,
         const int* beam_idx, const int32_t* tokens, int B, int pos,
-        float* logp_out) const
+        float* logp_out, CancelToken cancel = {}) const
     {
-        if (B <= 0) return;
+        if (B <= 0) return true;
         if (B == 1) {
-            step(e, states[beam_idx[0]], tokens[0], pos, score_scratch, logp_out);
-            return;
+            return step(e, states[beam_idx[0]], tokens[0], pos, score_scratch, logp_out, cancel);
         }
         const int S = static_cast<int>(e.src_ids.size());
         auto& b = batch_scratch;
@@ -1624,6 +1655,7 @@ struct Seq2SeqModel {
 
         const size_t pos_off = static_cast<size_t>(pos) * D;
         for (int li = 0; li < n_dec; ++li) {
+            if (cancel.cancelled()) return false;
             const auto& l = dec[li];
             for (int i = 0; i < B; ++i) l.n1.apply(b.x.data() + static_cast<size_t>(i) * D, b.y.data() + static_cast<size_t>(i) * D);
             b.qr.quantize_rows(b.y.data(), B, D);
@@ -1667,6 +1699,7 @@ struct Seq2SeqModel {
             add_inplace(b.x.data(), b.tmp.data(), B * D);
         }
 
+        if (cancel.cancelled()) return false;
         for (int i = 0; i < B; ++i) nd.apply(b.x.data() + static_cast<size_t>(i) * D, b.y.data() + static_cast<size_t>(i) * D);
         if (out.is_f32) {
             linear_mm_f32(b.y.data(), B, out, logp_out);
@@ -1677,6 +1710,7 @@ struct Seq2SeqModel {
         for (int i = 0; i < B; ++i) {
             log_softmax_inplace(logp_out + static_cast<size_t>(i) * n_tgt, n_tgt);
         }
+        return true;
     }
 
     // Full teacher-forced logp [L, V] for parity verification
@@ -1689,13 +1723,14 @@ struct Seq2SeqModel {
     }
 
     // Zero-copy prefix-sorted KV-cached teacher-forced candidate scoring (flat-packed input)
-    void score_flat(
+    bool score_flat(
         const EncState& e,
         const int32_t* flat_ids, const int32_t* offsets, int M,
-        float* out_scores) const
+        float* out_scores, CancelToken cancel = {}) const
     {
         for (int i = 0; i < M; ++i) out_scores[i] = -1e9f;
-        if (M <= 0) return;
+        if (M <= 0) return true;
+        if (cancel.cancelled()) return false;
 
         std::vector<int> order(M);
         for (int i = 0; i < M; ++i) order[i] = i;
@@ -1721,6 +1756,7 @@ struct Seq2SeqModel {
         int prev_len = 0;
 
         for (int ci : order) {
+            if (cancel.cancelled()) return false;
             const int32_t* t = flat_ids + offsets[ci];
             const int tlen = offsets[ci + 1] - offsets[ci];
             if (tlen < 2 || tlen > max_tgt_pos) continue;
@@ -1732,7 +1768,9 @@ struct Seq2SeqModel {
             }
             const int rem = steps - common;
             if (rem > 0) {
-                step_causal_batch(e, st, t + common, common, rem, score_lp.data() + static_cast<size_t>(common) * n_tgt);
+                if (!step_causal_batch(e, st, t + common, common, rem, score_lp.data() + static_cast<size_t>(common) * n_tgt, cancel)) {
+                    return false;
+                }
             }
             prev_ptr = t;
             prev_len = steps;
@@ -1745,6 +1783,7 @@ struct Seq2SeqModel {
             }
             out_scores[ci] = s;
         }
+        return true;
     }
 
     // Convenience vector wrapper for CLI / tests
@@ -1763,8 +1802,13 @@ struct Seq2SeqModel {
     }
 
     // KV-cached batched beam search (zero per-call KV-pool allocations)
-    std::vector<BeamResult> beam(const EncState& e, int K, int max_steps = 34) const {
+    std::vector<BeamResult> beam(const EncState& e, int K, int max_steps = 34, CancelToken cancel = {}, bool* out_cancelled = nullptr) const {
+        if (out_cancelled) *out_cancelled = false;
         if (K <= 0) return {};
+        if (cancel.cancelled()) {
+            if (out_cancelled) *out_cancelled = true;
+            return {};
+        }
         const int V = n_tgt;
         const int steps = std::min(max_steps, max_tgt_pos - 1);
         auto& bs = beam_scratch;
@@ -1787,6 +1831,10 @@ struct Seq2SeqModel {
         batch_scratch.ensure(K, D, ff_dim, V, std::max(static_cast<int>(e.src_ids.size()), max_tgt_pos));
 
         for (int step_idx = 0; step_idx < steps; ++step_idx) {
+            if (cancel.cancelled()) {
+                if (out_cancelled) *out_cancelled = true;
+                return {};
+            }
             const int pos = static_cast<int>(bs.ys[0].size()) - 1;
             const size_t prefix_floats = static_cast<size_t>(pos + 1) * D;
             cand.clear();
@@ -1804,7 +1852,10 @@ struct Seq2SeqModel {
             }
             const int n_act = static_cast<int>(bs.active.size());
             if (n_act > 0) {
-                step_beam_batch(e, bs.cur, bs.active.data(), bs.active_toks.data(), n_act, pos, batch_scratch.lp.data());
+                if (!step_beam_batch(e, bs.cur, bs.active.data(), bs.active_toks.data(), n_act, pos, batch_scratch.lp.data(), cancel)) {
+                    if (out_cancelled) *out_cancelled = true;
+                    return {};
+                }
                 for (int ai = 0; ai < n_act; ++ai) {
                     const int b = bs.active[ai];
                     const float base_s = bs.sc[b];
@@ -1972,7 +2023,8 @@ struct CtxModel {
         return init_from_gguf(err);
     }
 
-    void score(const int32_t* win, const int32_t* cand, int k_cand, float* logits_out) const {
+    bool score(const int32_t* win, const int32_t* cand, int k_cand, float* logits_out, CancelToken cancel = {}) const {
+        if (cancel.cancelled()) return false;
         const int T = win_len;
         scratch.ensure(T, D, ff_dim);
         auto& x = scratch.x;
@@ -1999,6 +2051,7 @@ struct CtxModel {
         }
 
         for (const auto& b : blocks) {
+            if (cancel.cancelled()) return false;
             for (int t = 0; t < T; ++t) b.ln1.apply(x.data() + static_cast<size_t>(t) * D, y.data() + static_cast<size_t>(t) * D);
             qv.quantize(y.data(), T * D);
             linear_mm_quant(qv, T, b.qkv, qkv.data());
@@ -2024,6 +2077,7 @@ struct CtxModel {
             add_inplace(x.data(), tmp.data(), T * D);
         }
 
+        if (cancel.cancelled()) return false;
         // Center token (index 5 = T/2)
         ln.apply(x.data() + static_cast<size_t>(T / 2) * D, scratch.c_norm.data());
         qv.quantize(scratch.c_norm.data(), D);
@@ -2036,6 +2090,7 @@ struct CtxModel {
             for (int j = 0; j < D; ++j) s += static_cast<float>(eq[j]) * scratch.hh[j];
             logits_out[i] = s * emb_s[id] + cbias[id];
         }
+        return true;
     }
 
 private:
