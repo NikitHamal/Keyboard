@@ -331,11 +331,9 @@ private fun DiagnosticsScreen() {
     }
     SettingsList {
         SettingsSection(stringResource(R.string.engine_title)) {
-            SettingInfoRow(stringResource(R.string.engine_model), stringResource(when {
-                !ready -> R.string.engine_waiting
-                runtime.tlm?.ensemble != null -> R.string.engine_ensemble
-                else -> R.string.engine_pro
-            }))
+            SettingInfoRow(stringResource(R.string.engine_model), stringResource(
+                if (!ready) R.string.engine_waiting else R.string.engine_pro,
+            ))
             SettingInfoRow(stringResource(R.string.nav_dictionary), if (lexReady) stringResource(R.string.engine_count, runtime.lexicon?.size ?: 0, learned)
                 else stringResource(R.string.sandbox_engine_loading))
             SettingInfoRow(stringResource(R.string.engine_speed), latency ?: stringResource(R.string.engine_no_keys))

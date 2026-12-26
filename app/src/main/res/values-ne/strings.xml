@@ -293,7 +293,6 @@
     <string name="engine_title">टाइपिङ इन्जिन</string>
     <string name="engine_model">फोनमै चल्ने इन्जिन</string>
     <string name="engine_waiting">खुल्दैछ…</string>
-    <string name="engine_ensemble">तयार (उन्नत)</string>
     <string name="engine_pro">तयार (सङ्क्षिप्त)</string>
     <string name="engine_count">%1$d निर्मित · %2$d सिकेका</string>
     <string name="engine_speed">सुझाव गति</string>
