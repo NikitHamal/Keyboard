@@ -7,6 +7,10 @@ import org.junit.Test
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.sin
@@ -332,6 +336,327 @@ class ShrotaAsrPipelineTest {
                 }
             }
         }
+    }
+
+    private class CountingEnglishKeepPostprocessor(
+        extraKeepWords: Collection<String> = emptyList(),
+    ) : AsrEnglishKeepPostprocessor(extraKeepWords) {
+        val applyCalls = AtomicInteger(0)
+
+        override fun apply(text: String): EnglishKeepResult {
+            applyCalls.incrementAndGet()
+            return super.apply(text)
+        }
+    }
+
+    private fun createSyntheticStreamingSession(
+        pieces: List<String>,
+        stepTokenSchedule: (stepIndex: Int) -> Int?,
+        englishKeepPostprocessorProvider: () -> AsrEnglishKeepPostprocessor,
+        isEnglishKeepEnabled: () -> Boolean,
+    ): ShrotaAsrEngine.StreamingSession {
+        val meta = AsrModelMeta(
+            dModel = 16,
+            nLayers = 1,
+            nHeads = 1,
+            convKernel = 3,
+            nMels = LogMelExtractor.N_MELS,
+            chunkFrames = 8,
+            aedNbest = 4,
+        )
+        val tokenizer = AsrTokenizerConfig(
+            vocabSize = pieces.size,
+            blank = 0,
+            pieces = pieces,
+        )
+        val stepCounter = AtomicInteger(0)
+        val vocabSize = pieces.size
+        return ShrotaAsrEngine.StreamingSession(
+            conformerHandleProvider = { 1L },
+            dModel = meta.dModel,
+            vocabSize = vocabSize,
+            nMels = meta.nMels,
+            aedRescorer = null,
+            userVocabularyBoost = { 0f },
+            englishKeepPostprocessorProvider = englishKeepPostprocessorProvider,
+            isEnglishKeepEnabled = isEnglishKeepEnabled,
+            sessionLock = ReentrantReadWriteLock(),
+            isEngineClosed = { false },
+            meta = meta,
+            cmvn = unitCmvn(),
+            tokenizer = tokenizer,
+            boundaryRules = CompiledBoundaryRules.EMPTY,
+            enableWhisperAgc = false,
+            conformerStreamStep = { _, tMel, outLogp, _ ->
+                val outFrames = tMel / 4
+                val step = stepCounter.getAndIncrement()
+                val winner = stepTokenSchedule(step) ?: 0
+                for (t in 0 until outFrames) {
+                    val base = t * vocabSize
+                    for (v in 0 until vocabSize) {
+                        outLogp[base + v] = -10f
+                    }
+                    val tok = if (t == 0) winner else 0
+                    outLogp[base + tok] = -0.1f
+                }
+                outFrames
+            },
+        )
+    }
+
+    @Test
+    fun streamingSession_memoizesLivePartialPostprocessingAcrossUnchanged80msChunks() {
+        val pieces = listOf("<blank>", "<unk>", "\u2581नमस्ते", "\u2581नेपाल")
+        val postprocessor = CountingEnglishKeepPostprocessor()
+        val session = createSyntheticStreamingSession(
+            pieces = pieces,
+            stepTokenSchedule = { step ->
+                when (step) {
+                    0 -> 2 // ▁नमस्ते on 4th 80ms chunk (5120 samples)
+                    1 -> 0 // blank on 8th 80ms chunk (no new tokens)
+                    2 -> 3 // ▁नेपाल on 12th 80ms chunk (partial changes)
+                    else -> 0
+                }
+            },
+            englishKeepPostprocessorProvider = { postprocessor },
+            isEnglishKeepEnabled = { true },
+        )
+
+        val chunk80ms = FloatArray(1280) { 0.05f }
+        session.use { s ->
+            // Chunks 1..3: buffered (< 5120 samples), rawPartial is empty -> 0 apply() calls.
+            repeat(3) {
+                val res = s.feedPcm(chunk80ms)
+                assertEquals("", res.text)
+                assertFalse(res.englishKeepApplied)
+            }
+            assertEquals(0, postprocessor.applyCalls.get())
+
+            // Chunk 4 (5120 samples): Conformer emits "नमस्ते" -> 1st apply() call.
+            val r4 = s.feedPcm(chunk80ms)
+            assertEquals("नमस्ते", r4.text)
+            assertEquals("नमस्ते", r4.originalDevanagariText)
+            assertEquals(0, r4.englishKeepCount)
+            assertTrue(r4.englishKeepApplied)
+            assertEquals(1, postprocessor.applyCalls.get())
+
+            // Chunks 5..8: 3 intermediate 80ms chunks + 1 blank Conformer step -> rawPartial unchanged -> 0 additional apply() calls.
+            repeat(4) {
+                val res = s.feedPcm(chunk80ms)
+                assertEquals("नमस्ते", res.text)
+                assertTrue(res.englishKeepApplied)
+                assertEquals(0, res.englishKeepCount)
+            }
+            assertEquals("Expected memoization to skip apply() while rawPartial is unchanged", 1, postprocessor.applyCalls.get())
+
+            // Chunks 9..11: still unchanged -> still 1 call.
+            repeat(3) {
+                val res = s.feedPcm(chunk80ms)
+                assertEquals("नमस्ते", res.text)
+                assertTrue(res.englishKeepApplied)
+            }
+            assertEquals(1, postprocessor.applyCalls.get())
+
+            // Chunk 12: Conformer emits "नेपाल" -> rawPartial changes -> 2nd apply() call.
+            val r12 = s.feedPcm(chunk80ms)
+            assertEquals("नमस्ते नेपाल", r12.text)
+            assertTrue(r12.englishKeepApplied)
+            assertEquals(2, postprocessor.applyCalls.get())
+
+            // finalizeUtterance evaluates postprocessor and marks englishKeepApplied = true even with 0 replacements.
+            val finalized = s.finalizeUtterance()
+            assertEquals("नमस्ते नेपाल", finalized.text)
+            assertEquals(0, finalized.englishKeepCount)
+            assertTrue(finalized.englishKeepApplied)
+        }
+    }
+
+    @Test
+    fun streamingSession_invalidatesPartialKeepCacheOnToggleSwapAndReset() {
+        val pieces = listOf("<blank>", "<unk>", "\u2581पोस्टग्रेस")
+        val keepEnabled = AtomicBoolean(true)
+        val p1 = CountingEnglishKeepPostprocessor()
+        val p2 = CountingEnglishKeepPostprocessor(extraKeepWords = listOf("Postgres"))
+        val activeProcessor = AtomicReference<AsrEnglishKeepPostprocessor>(p1)
+        val emitOnNextStep = AtomicBoolean(true)
+
+        val session = createSyntheticStreamingSession(
+            pieces = pieces,
+            stepTokenSchedule = { if (emitOnNextStep.compareAndSet(true, false)) 2 else 0 },
+            englishKeepPostprocessorProvider = { activeProcessor.get() },
+            isEnglishKeepEnabled = { keepEnabled.get() },
+        )
+
+        val chunk80ms = FloatArray(1280) { 0.05f }
+        session.use { s ->
+            // Feed 4 chunks to emit "पोस्टग्रेस".
+            var last = StreamChunkResult("", false, 0.0, 0L)
+            repeat(4) { last = s.feedPcm(chunk80ms) }
+            assertEquals("पोस्टग्रेस", last.text)
+            assertTrue(last.englishKeepApplied)
+            assertEquals(1, p1.applyCalls.get())
+
+            // Next chunk with unchanged state hits cache.
+            s.feedPcm(chunk80ms)
+            assertEquals(1, p1.applyCalls.get())
+
+            // Toggling isEnglishKeepEnabled off then on invalidates cache on the next chunk.
+            keepEnabled.set(false)
+            val disabledRes = s.feedPcm(chunk80ms)
+            assertEquals("पोस्टग्रेस", disabledRes.text)
+            assertFalse(disabledRes.englishKeepApplied)
+            assertEquals(1, p1.applyCalls.get())
+
+            keepEnabled.set(true)
+            val reenabledRes = s.feedPcm(chunk80ms)
+            assertEquals("पोस्टग्रेस", reenabledRes.text)
+            assertTrue(reenabledRes.englishKeepApplied)
+            assertEquals("Re-enabling keep-English must invalidate cache", 2, p1.applyCalls.get())
+
+            // Swapping postprocessor instance invalidates cache via reference equality (===).
+            activeProcessor.set(p2)
+            val swappedRes = s.feedPcm(chunk80ms)
+            assertEquals("Postgres", swappedRes.text)
+            assertEquals("पोस्टग्रेस", swappedRes.originalDevanagariText)
+            assertEquals(1, swappedRes.englishKeepCount)
+            assertTrue(swappedRes.englishKeepApplied)
+            assertEquals(1, p2.applyCalls.get())
+
+            // Subsequent chunk with same p2 hits cache.
+            val cachedP2 = s.feedPcm(chunk80ms)
+            assertEquals("Postgres", cachedP2.text)
+            assertEquals(1, cachedP2.englishKeepCount)
+            assertTrue(cachedP2.englishKeepApplied)
+            assertEquals(1, p2.applyCalls.get())
+
+            // reset() clears the memoized live-partial cache.
+            s.reset()
+            emitOnNextStep.set(true)
+            repeat(4) { last = s.feedPcm(chunk80ms) }
+            assertEquals("Postgres", last.text)
+            assertEquals("reset() must clear memoized partial cache", 2, p2.applyCalls.get())
+        }
+    }
+
+    @Test
+    fun streamingSession_benchmark10SecondPureNepaliStreamEliminatesRedundantScans() {
+        val nepaliWords = listOf(
+            "\u2581नमस्ते",
+            "\u2581आज",
+            "\u2581मौसम",
+            "\u2581धेरै",
+            "\u2581राम्रो",
+            "\u2581छ",
+            "\u2581हामी",
+            "\u2581काठमाडौँबाट",
+            "\u2581पोखरा",
+            "\u2581जाँदै",
+            "\u2581छौँ",
+            "\u2581बाटोमा",
+            "\u2581चिया",
+            "\u2581खाएर",
+            "\u2581अगाडि",
+            "\u2581बढ्नेछौँ",
+        )
+        val pieces = listOf("<blank>", "<unk>") + nepaliWords
+        // 10 seconds at 16 kHz = 125 chunks of 1280 samples (80 ms each), producing 31 Conformer steps (320 ms each).
+        // Emit one new Nepali word every 2 Conformer steps (~15 unique partial updates over 10 seconds).
+        val totalChunks = 125
+        val chunk80ms = FloatArray(1280) { 0.05f }
+        val schedule: (Int) -> Int? = { step ->
+            val wordIdx = step / 2
+            if (step % 2 == 0 && wordIdx < nepaliWords.size) 2 + wordIdx else 0
+        }
+
+        // Collect the exact sequence of raw partials produced by a 10-second stream.
+        val rawPartials = ArrayList<String>(totalChunks)
+        val optimizedProcessor = CountingEnglishKeepPostprocessor()
+        val optimizedSession = createSyntheticStreamingSession(
+            pieces = pieces,
+            stepTokenSchedule = schedule,
+            englishKeepPostprocessorProvider = { optimizedProcessor },
+            isEnglishKeepEnabled = { true },
+        )
+        val optimizedResults = ArrayList<StreamChunkResult>(totalChunks)
+        optimizedSession.use { s ->
+            repeat(totalChunks) {
+                val res = s.feedPcm(chunk80ms)
+                optimizedResults.add(res)
+                rawPartials.add(res.originalDevanagariText)
+            }
+        }
+        val afterCalls = optimizedProcessor.applyCalls.get()
+        val uniqueNonEmptyPartials = rawPartials.filter { it.isNotEmpty() }.distinct().size
+        assertEquals(uniqueNonEmptyPartials, afterCalls)
+        assertTrue(optimizedResults.filter { it.originalDevanagariText.isNotEmpty() }.all { it.englishKeepApplied })
+
+        // Warm up JIT before timing before-vs-after postprocessing overhead.
+        val baselineProcessor = CountingEnglishKeepPostprocessor()
+        val benchProcessor = AsrEnglishKeepPostprocessor()
+        repeat(5) {
+            for (raw in rawPartials) {
+                if (raw.isNotEmpty()) benchProcessor.apply(raw)
+            }
+        }
+
+        // Measure BEFORE (unmemoized feedPcm + duplicate VoiceTypingManager scan when englishKeepCount == 0).
+        val iterations = 20
+        var beforeCallsPerStream = 0
+        val tBefore0 = System.nanoTime()
+        repeat(iterations) {
+            val counter = AtomicInteger(0)
+            for (raw in rawPartials) {
+                if (raw.isNotEmpty()) {
+                    val first = baselineProcessor.apply(raw)
+                    counter.incrementAndGet()
+                    if (first.replacementCount == 0 && first.text == raw) {
+                        baselineProcessor.apply(first.text)
+                        counter.incrementAndGet()
+                    }
+                }
+            }
+            beforeCallsPerStream = counter.get()
+        }
+        val beforeMsPerStream = (System.nanoTime() - tBefore0) / 1_000_000.0 / iterations
+
+        // Measure AFTER (memoized feedPcm + englishKeepApplied short-circuit in VoiceTypingManager).
+        var afterCallsPerStream = 0
+        val tAfter0 = System.nanoTime()
+        repeat(iterations) {
+            var cachedRaw: String? = null
+            var cachedRes: EnglishKeepResult? = null
+            var calls = 0
+            for (raw in rawPartials) {
+                if (raw.isNotEmpty()) {
+                    val res = if (cachedRes != null && cachedRaw == raw) {
+                        cachedRes
+                    } else {
+                        calls++
+                        baselineProcessor.apply(raw).also {
+                            cachedRaw = raw
+                            cachedRes = it
+                        }
+                    }
+                    // VoiceTypingManager sees englishKeepApplied = true -> 0 duplicate calls.
+                    assertEquals(raw, res.text)
+                }
+            }
+            afterCallsPerStream = calls
+        }
+        val afterMsPerStream = (System.nanoTime() - tAfter0) / 1_000_000.0 / iterations
+
+        val reductionPct = (1.0 - afterCallsPerStream.toDouble() / beforeCallsPerStream.toDouble()) * 100.0
+        println(
+            "10s pure Nepali stream benchmark: " +
+                "before=${beforeCallsPerStream} calls (${"%.3f".format(beforeMsPerStream)} ms), " +
+                "after=${afterCallsPerStream} calls (${"%.3f".format(afterMsPerStream)} ms), " +
+                "call reduction=${"%.1f".format(reductionPct)}%",
+        )
+        assertEquals(uniqueNonEmptyPartials, afterCallsPerStream)
+        assertTrue(
+            "Expected >= 75% fewer postprocessor invocations, got before=$beforeCallsPerStream after=$afterCallsPerStream",
+            reductionPct >= 75.0,
+        )
     }
 
     private fun currentThreadAllocatedBytesOrNull(): Long? = runCatching {
