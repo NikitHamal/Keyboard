@@ -8,6 +8,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequest
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
@@ -144,19 +145,30 @@ class AsrModelDownloadWorker(
         internal fun parseErrorCode(raw: String?): VoiceErrorCode? =
             raw?.let { name -> VoiceErrorCode.entries.firstOrNull { it.name == name } }
 
-        fun enqueue(context: Context, wifiOnly: Boolean) {
+        internal fun buildWorkRequest(wifiOnly: Boolean): OneTimeWorkRequest {
             val networkType = if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(networkType)
                 .build()
-            val request = OneTimeWorkRequestBuilder<AsrModelDownloadWorker>()
+            return OneTimeWorkRequestBuilder<AsrModelDownloadWorker>()
                 .setConstraints(constraints)
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15L, TimeUnit.SECONDS)
                 .build()
+        }
+
+        internal fun resolveWorkPolicy(replaceExisting: Boolean): ExistingWorkPolicy =
+            if (replaceExisting) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
+
+        fun enqueue(
+            context: Context,
+            wifiOnly: Boolean,
+            replaceExisting: Boolean = false,
+        ) {
+            val request = buildWorkRequest(wifiOnly)
             runCatching {
                 WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
                     UNIQUE_WORK_NAME,
-                    ExistingWorkPolicy.KEEP,
+                    resolveWorkPolicy(replaceExisting),
                     request,
                 )
             }.onFailure { error ->

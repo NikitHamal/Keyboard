@@ -1,6 +1,8 @@
 package np.com.nepalikeyboard.asr
 
 import androidx.work.Data
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
 import androidx.work.WorkInfo
 import androidx.work.workDataOf
 import np.com.nepalikeyboard.ime.VoiceErrorCode
@@ -160,6 +162,30 @@ class AsrModelDownloadWorkerTest {
         assertEquals(ModelDownloadPhase.RUNNING, runningProgress.phase)
         assertEquals(10_485_760L, runningProgress.downloadedBytes)
         assertNull(runningProgress.errorCode)
+    }
+
+    @Test
+    fun buildWorkRequest_andResolveWorkPolicy_supportOneTimeMobileDataOverride() {
+        val wifiOnlyRequest = AsrModelDownloadWorker.buildWorkRequest(wifiOnly = true)
+        assertEquals(
+            NetworkType.UNMETERED,
+            wifiOnlyRequest.workSpec.constraints.requiredNetworkType,
+        )
+
+        val mobileDataRequest = AsrModelDownloadWorker.buildWorkRequest(wifiOnly = false)
+        assertEquals(
+            NetworkType.CONNECTED,
+            mobileDataRequest.workSpec.constraints.requiredNetworkType,
+        )
+
+        assertEquals(
+            ExistingWorkPolicy.KEEP,
+            AsrModelDownloadWorker.resolveWorkPolicy(replaceExisting = false),
+        )
+        assertEquals(
+            ExistingWorkPolicy.REPLACE,
+            AsrModelDownloadWorker.resolveWorkPolicy(replaceExisting = true),
+        )
     }
 
     private fun workInfo(

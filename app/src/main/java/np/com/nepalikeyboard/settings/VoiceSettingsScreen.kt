@@ -1,5 +1,6 @@
 package np.com.nepalikeyboard.settings
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -54,6 +55,7 @@ import np.com.nepalikeyboard.asr.ModelDownloadProgress
 import np.com.nepalikeyboard.asr.VoicePermissionActivity
 import np.com.nepalikeyboard.data.SettingsSnapshot
 import np.com.nepalikeyboard.ime.ImeRuntime
+import np.com.nepalikeyboard.ime.VoiceErrorCode
 import np.com.nepalikeyboard.keyboard.voiceErrorMessageRes
 import java.util.Locale
 
@@ -392,7 +394,7 @@ fun VoiceSettingsScreen(
 
                 aedProgress.phase == ModelDownloadPhase.FAILED -> {
                     Text(
-                        text = aedProgress.errorMessage ?: stringResource(R.string.voice_accuracy_error_default),
+                        text = stringResource(resolveAedDownloadErrorMessageRes(aedProgress.errorCode)),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.error,
                     )
@@ -655,6 +657,10 @@ fun VoiceSettingsScreen(
         )
     }
 }
+
+@StringRes
+internal fun resolveAedDownloadErrorMessageRes(errorCode: VoiceErrorCode?): Int =
+    errorCode?.let(::voiceErrorMessageRes) ?: R.string.voice_accuracy_error_default
 
 private fun formatMb(bytes: Long): String {
     val mb = bytes.toDouble() / 1_000_000.0
