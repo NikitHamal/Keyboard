@@ -1048,11 +1048,13 @@ final class TlmParityTests: XCTestCase {
             }
         }
 
-        // 4. Bad magic is rejected
-        XCTAssertThrowsError(try TlmWeights(data: Data("NOPE1234".utf8))) { error in
-            guard case TlmWeightsError.badMagic = error else {
-                XCTFail("Expected badMagic, got \(error)")
-                return
+        // 4. Bad magic (including removed legacy TLW1) is rejected
+        for badMagic in [Data("NOPE1234".utf8), Data("TLW1\u{00}\u{00}\u{00}\u{00}".utf8)] {
+            XCTAssertThrowsError(try TlmWeights(data: badMagic)) { error in
+                guard case TlmWeightsError.badMagic = error else {
+                    XCTFail("Expected badMagic, got \(error)")
+                    return
+                }
             }
         }
 
@@ -1120,7 +1122,7 @@ final class TlmParityTests: XCTestCase {
         }
     }
 
-    func testTlmLoaderFallsBackToTlmwWhenGgufMissing() async throws {
+    func testTlmLoaderThrowsWhenGgufMissing() async throws {
         let dir = Self.assetsDirURL()
         final class LockedLog: @unchecked Sendable {
             private let lock = NSLock()
@@ -1136,28 +1138,29 @@ final class TlmParityTests: XCTestCase {
                 return items
             }
         }
-        let requestedLog = LockedLog()
-        let result = try await TlmLoader.load(readData: { name in
-            requestedLog.append(name)
-            if name == "s2s.q8_0.gguf" || name == "ctx.q8_0.gguf" {
-                throw TlmLoaderError.missingAsset(name)
-            }
-            let mappedName: String
-            switch name {
-            case "s2s.tlmw": mappedName = "s2s.q8_0.gguf"
-            case "ctx.tlmw": mappedName = "ctx.q8_0.gguf"
-            default: mappedName = name
-            }
-            return try Data(contentsOf: dir.appendingPathComponent(mappedName), options: .mappedIfSafe)
-        })
 
-        let requested = requestedLog.snapshot()
-        XCTAssertTrue(requested.contains("s2s.q8_0.gguf"))
-        XCTAssertTrue(requested.contains("s2s.tlmw"))
-        XCTAssertTrue(requested.contains("ctx.q8_0.gguf"))
-        XCTAssertTrue(requested.contains("ctx.tlmw"))
-        XCTAssertNotNil(result.engine.prefixes)
-        XCTAssertEqual(try result.engine.transliterate("ghar ko"), "घरको")
+        for missingFile in ["s2s.q8_0.gguf", "ctx.q8_0.gguf"] {
+            let requestedLog = LockedLog()
+            do {
+                _ = try await TlmLoader.load(readData: { name in
+                    requestedLog.append(name)
+                    if name == missingFile {
+                        throw TlmLoaderError.missingAsset(name)
+                    }
+                    return try Data(contentsOf: dir.appendingPathComponent(name), options: .mappedIfSafe)
+                })
+                XCTFail("Expected TlmLoaderError.missingAsset(\(missingFile)) when \(missingFile) is missing")
+            } catch let error as TlmLoaderError {
+                guard case .missingAsset(let name) = error else {
+                    XCTFail("Expected missingAsset(\(missingFile)), got \(error)")
+                    return
+                }
+                XCTAssertEqual(name, missingFile)
+            }
+            let requested = requestedLog.snapshot()
+            XCTAssertTrue(requested.contains(missingFile))
+            XCTAssertFalse(requested.contains { $0.hasSuffix(".tlmw") })
+        }
     }
 
     private static func referenceAttend(
@@ -1341,9 +1344,7 @@ final class TlmParityTests: XCTestCase {
             let benchDir = URL(fileURLWithPath: benchDirPath, isDirectory: true)
             let cfgData = try Data(contentsOf: benchDir.appendingPathComponent("config.json"))
             let vocabData = try Data(contentsOf: benchDir.appendingPathComponent("vocab.json"))
-            let s2sURL = FileManager.default.fileExists(atPath: benchDir.appendingPathComponent("s2s.q8_0.gguf").path)
-                ? benchDir.appendingPathComponent("s2s.q8_0.gguf")
-                : benchDir.appendingPathComponent("s2s.tlmw")
+            let s2sURL = benchDir.appendingPathComponent("s2s.q8_0.gguf")
             let s2sData = try Data(contentsOf: s2sURL)
             let cfg = try JSONSerialization.jsonObject(with: cfgData) as! [String: Any]
             let vocab = try JSONSerialization.jsonObject(with: vocabData) as! [String: Any]
@@ -1678,5 +1679,49 @@ final class TlmParityTests: XCTestCase {
         XCTAssertEqual(topWords.count, 15)
         XCTAssertEqual(stripScratch.count * MemoryLayout<Float>.size, TlmLin.tileRows * ffA.nIn * MemoryLayout<Float>.size)
         XCTAssertLessThan(stripScratch.count * MemoryLayout<Float>.size, 1024 * 1024)
+    }
+
+    func testExpandedDigit6AndNumeralCounterFiltersAndGuardrails() async throws {
+        XCTAssertEqual(altRoman("hun6"), "hunchha")
+        XCTAssertEqual(altRoman("gar6"), "garchha")
+        XCTAssertEqual(altRoman("par6"), "parchha")
+        XCTAssertEqual(altRoman("lag6"), "lagchha")
+        XCTAssertEqual(altRoman("6n"), "chhan")
+        XCTAssertEqual(altRoman("hun6n"), "hunchhan")
+        XCTAssertEqual(altRoman("v6"), "v6")
+        XCTAssertEqual(altRoman("ipv6"), "ipv6")
+        XCTAssertEqual(altRoman("2wata"), "duiwata")
+        XCTAssertEqual(altRoman("2wota"), "duiwata")
+        XCTAssertEqual(altRoman("2wotai"), "duiwatai")
+        XCTAssertEqual(altRoman("10ta"), "10ta")
+        XCTAssertEqual(altRoman("2din"), "2din")
+        XCTAssertEqual(altRoman("5baje"), "5baje")
+
+        let engine = try await TlmLoader.load(from: Self.assetsDirURL(), usePrefixes: false).engine
+        let positive: [(String, String)] = [
+            ("hun6", "हुन्छ"),
+            ("gar6", "गर्छ"),
+            ("par6", "पर्छ"),
+            ("lag6", "लाग्छ"),
+            ("6n", "छन्"),
+            ("hun6n", "हुन्छन्"),
+            ("2wata", "दुईवटा"),
+            ("2wota", "दुईवटा"),
+            ("10ta", "१०टा"),
+            ("12jana", "१२जना"),
+            ("20wata", "२०वटा"),
+            ("20wota", "२०वटा"),
+            ("2din", "२दिन"),
+            ("5baje", "५बजे"),
+        ]
+        for (roman, expected) in positive {
+            XCTAssertEqual(try engine.transliterate(roman), expected, "Expected \(roman) -> \(expected)")
+        }
+
+        let negative = ["6am", "6AM", "6pm", "v6", "i6", "a6", "ipv6", "mp3", "4k", "50k", "15k", "12months"]
+        for tok in negative {
+            XCTAssertEqual(try engine.transliterate(tok), tok, "Expected \(tok) to remain Latin")
+        }
+        XCTAssertEqual(try engine.transliterate("2026"), "२०२६")
     }
 }

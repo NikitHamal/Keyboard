@@ -121,13 +121,11 @@ object TlmLoader {
 
     /**
      * [read] returns the bytes of a file under `assets/tlm/` (Android assets in the app, plain files in the JVM harness).
-     * [full] also loads any optional ensemble or stem LM from older model configurations.
      * Disable [usePrefixes] when regenerating the table so every score comes from the current model.
      * Optional [readLexiconCache] and [writeLexiconCache] hooks enable on-device `TLX1` caching without blocking startup.
      */
     fun load(
         read: (String) -> ByteArray,
-        full: Boolean = true,
         usePrefixes: Boolean = true,
         readLexiconCache: (() -> ByteArray?)? = null,
         writeLexiconCache: ((ByteArray) -> Unit)? = null,
@@ -240,54 +238,14 @@ object TlmLoader {
             }
         }
         engine.definitive = definitive
-        mainNeural = neural
-        if (full) attachExtras(engine, read)
         // Exercise context scoring and both ranking modes before the first real keystroke.
-        engine.suggest("राम ", "namaste", deep = false)
-        engine.suggest("", "ma", deep = false)
+        engine.suggest("राम ", "namaste")
+        engine.suggest("", "ma")
         return engine
     }
 
-    @Volatile private var mainNeural: KtNeural? = null
-
-    /** Load problems of the optional parts (prefix table, ensemble members, stem LM); empty when everything loaded. */
+    /** Load problems of the optional parts (prefix table, lexicon cache); empty when everything loaded. */
     val notes: MutableList<String> = java.util.Collections.synchronizedList(ArrayList())
-
-    /** Adds the ensemble members listed in config.json (`ensemble`) and the compact LM (`lm_file`). Every part is optional and failure-tolerant. */
-    fun attachExtras(engine: HybridEngine, read: (String) -> ByteArray) {
-        val cfg = JSONObject(read.text("config.json"))
-        val main = mainNeural
-        try {
-            val subs = cfg.optJSONArray("ensemble")?.strings().orEmpty()
-            if (main != null && subs.isNotEmpty()) {
-                val members = ArrayList<KtNeural>()
-                members.add(main)
-                for (sub in subs) {
-                    val sc = JSONObject(read.text("${sub}_config.json"))
-                    val sv = JSONObject(read.text("${sub}_vocab.json"))
-                    val c = sc.getJSONObject("cfg")
-                    members.add(
-                        KtNeural(
-                            read("$sub.q8_0.gguf"), sv.getJSONArray("src").strings(), sv.getJSONArray("tgt").strings(),
-                            sc.getInt("max_src"), c.getInt("d"), c.getInt("h"), c.getInt("enc"), c.getInt("dec"),
-                            lower = sv.getJSONArray("src").length() < 50,
-                        ),
-                    )
-                }
-                engine.ensemble = EnsembleNeural(members)
-            }
-        } catch (t: Throwable) {
-            engine.ensemble = null
-            notes.add("ensemble load failed: $t")
-        }
-        try {
-            val lmFile = cfg.optString("lm_file", "")
-            if (lmFile.isNotEmpty()) engine.lm = CompactLM(read.text(lmFile))
-        } catch (t: Throwable) {
-            engine.lm = null
-            notes.add("stem LM load failed: $t")
-        }
-    }
 
     internal val WARMUP_WORDS = listOf(
         "ma", "ho", "chha", "ra", "ko", "ka", "ki", "le", "lai", "ma", "hami", "timi", "tapai", "k", "ke", "kina", "kasari",
@@ -304,7 +262,7 @@ object TlmLoader {
     /**
      * Populate the in-memory ranking cache and exercise context scoring while the keyboard is idle.
      */
-    fun warmup(engine: HybridEngine, pauseMs: Long = 6L, deepToo: Boolean = true, stop: () -> Boolean = { false }) {
+    fun warmup(engine: HybridEngine, pauseMs: Long = 6L, stop: () -> Boolean = { false }) {
         var left = ""
         for (word in WARMUP_WORDS) {
             if (stop()) return
@@ -318,8 +276,7 @@ object TlmLoader {
                 }
             }
             try {
-                engine.suggest(left, word, 6, true, false)
-                if (deepToo && engine.ensemble != null) engine.suggest(left, word, 6, true, true)
+                engine.suggest(left, word, 6, true)
             } catch (_: Throwable) {
                 // Warm-up is best effort.
             }

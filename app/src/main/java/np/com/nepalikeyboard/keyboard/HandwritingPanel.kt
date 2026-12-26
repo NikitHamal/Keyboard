@@ -1,6 +1,5 @@
 package np.com.nepalikeyboard.keyboard
 
-import androidx.annotation.StringRes
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -55,7 +54,6 @@ import androidx.compose.ui.unit.sp
 import np.com.nepalikeyboard.R
 import np.com.nepalikeyboard.handwriting.InkPoint
 import np.com.nepalikeyboard.handwriting.InkStroke
-import np.com.nepalikeyboard.ime.HandwritingErrorCode
 import np.com.nepalikeyboard.ime.HandwritingStatus
 import np.com.nepalikeyboard.ime.ImeUiState
 import np.com.nepalikeyboard.ime.KeyboardActionSink
@@ -63,12 +61,6 @@ import np.com.nepalikeyboard.ui.theme.KeyboardTokens
 import np.com.nepalikeyboard.ui.theme.LocalKeyboardTokens
 import np.com.nepalikeyboard.ui.theme.devanagariStyle
 import np.com.nepalikeyboard.ui.theme.latinStyle
-
-@StringRes
-internal fun handwritingErrorMessageRes(code: HandwritingErrorCode?): Int = when (code) {
-    HandwritingErrorCode.RECOGNITION_FAILED -> R.string.handwriting_error_recognition
-    null -> R.string.handwriting_status_error
-}
 
 /**
  * In-window offline Devanagari handwriting pad panel.
@@ -133,13 +125,8 @@ fun HandwritingPanel(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            val statusLabel = when (hw.status) {
-                HandwritingStatus.ERROR -> stringResource(R.string.handwriting_status_error)
-                HandwritingStatus.READY, HandwritingStatus.RECOGNIZING, HandwritingStatus.IDLE ->
-                    stringResource(R.string.handwriting_status_ready)
-            }
             Text(
-                text = statusLabel,
+                text = stringResource(R.string.handwriting_status_ready),
                 style = latinStyle(12.sp),
                 color = tokens.iconTint,
                 maxLines = 1,
@@ -157,7 +144,7 @@ fun HandwritingPanel(
             )
         }
 
-        // Main surface: error card OR interactive Devanagari ink canvas
+        // Main surface: interactive Devanagari ink canvas
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -166,152 +153,122 @@ fun HandwritingPanel(
                 .clip(RoundedCornerShape(14.dp))
                 .background(tokens.panelSurface),
         ) {
-            when (hw.status) {
-                HandwritingStatus.ERROR -> {
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Text(
-                            text = stringResource(handwritingErrorMessageRes(hw.errorCode)),
-                            style = latinStyle(13.sp),
-                            color = tokens.iconTint,
-                            textAlign = TextAlign.Center,
-                        )
-                        PanelActionChip(
-                            label = stringResource(R.string.handwriting_clear),
-                            tokens = tokens,
-                            onClick = { sink.onHandwritingClearRequested() },
-                            primary = true,
-                            height = tokens.toolbarHeight - 6.dp,
-                            horizontalPadding = 14.dp,
-                            textStyle = latinStyle(12.sp, FontWeight.SemiBold),
-                        )
+            val canvasDesc = stringResource(R.string.handwriting_canvas_description)
+            val guideColor = tokens.divider.copy(alpha = 0.45f)
+            val inkColor = tokens.keyLabel
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .semantics { contentDescription = canvasDesc }
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            down.consume()
+                            activePoints.clear()
+                            activePoints.add(
+                                InkPoint(down.position.x, down.position.y, down.uptimeMillis),
+                            )
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                if (!change.pressed) {
+                                    change.consume()
+                                    break
+                                }
+                                val pos = change.position
+                                val last = activePoints.lastOrNull()
+                                if (last == null ||
+                                    kotlin.math.abs(pos.x - last.x) + kotlin.math.abs(pos.y - last.y) >= 2.5f
+                                ) {
+                                    activePoints.add(InkPoint(pos.x, pos.y, change.uptimeMillis))
+                                }
+                                change.consume()
+                            }
+                            if (activePoints.isNotEmpty()) {
+                                completedStrokes.add(InkStroke(activePoints.toList()))
+                                activePoints.clear()
+                                sink.onHandwritingStrokesChanged(completedStrokes.toList())
+                            }
+                        }
+                    },
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val dashEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f), 0f)
+                    val shirorekhaY = size.height * 0.30f
+                    val baselineY = size.height * 0.74f
+                    drawLine(
+                        color = guideColor,
+                        start = Offset(16.dp.toPx(), shirorekhaY),
+                        end = Offset(size.width - 16.dp.toPx(), shirorekhaY),
+                        strokeWidth = 1.dp.toPx(),
+                        pathEffect = dashEffect,
+                    )
+                    drawLine(
+                        color = guideColor,
+                        start = Offset(16.dp.toPx(), baselineY),
+                        end = Offset(size.width - 16.dp.toPx(), baselineY),
+                        strokeWidth = 1.dp.toPx(),
+                        pathEffect = dashEffect,
+                    )
+
+                    val strokeStyle = Stroke(
+                        width = 3.5.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round,
+                    )
+
+                    fun drawSmoothPoints(pts: List<InkPoint>) {
+                        if (pts.isEmpty()) return
+                        if (pts.size == 1) {
+                            drawCircle(
+                                color = inkColor,
+                                radius = 2.dp.toPx(),
+                                center = Offset(pts[0].x, pts[0].y),
+                            )
+                            return
+                        }
+                        val path = Path()
+                        path.moveTo(pts[0].x, pts[0].y)
+                        for (i in 1 until pts.size) {
+                            val prev = pts[i - 1]
+                            val curr = pts[i]
+                            val midX = (prev.x + curr.x) * 0.5f
+                            val midY = (prev.y + curr.y) * 0.5f
+                            path.quadraticTo(prev.x, prev.y, midX, midY)
+                        }
+                        val last = pts.last()
+                        path.lineTo(last.x, last.y)
+                        drawPath(path = path, color = inkColor, style = strokeStyle)
+                    }
+
+                    for (s in completedStrokes) {
+                        drawSmoothPoints(s.points)
+                    }
+                    if (activePoints.isNotEmpty()) {
+                        drawSmoothPoints(activePoints)
                     }
                 }
 
-                HandwritingStatus.READY, HandwritingStatus.RECOGNIZING, HandwritingStatus.IDLE -> {
-                    val canvasDesc = stringResource(R.string.handwriting_canvas_description)
-                    val guideColor = tokens.divider.copy(alpha = 0.45f)
-                    val inkColor = tokens.keyLabel
+                if (completedStrokes.isEmpty() && activePoints.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.handwriting_hint_draw),
+                        style = devanagariStyle(14.sp),
+                        color = tokens.iconTint.copy(alpha = 0.7f),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.align(Alignment.Center),
+                    )
+                }
 
-                    Box(
+                if (hw.status == HandwritingStatus.RECOGNIZING) {
+                    CircularProgressIndicator(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .semantics { contentDescription = canvasDesc }
-                            .pointerInput(Unit) {
-                                awaitEachGesture {
-                                    val down = awaitFirstDown(requireUnconsumed = false)
-                                    down.consume()
-                                    activePoints.clear()
-                                    activePoints.add(
-                                        InkPoint(down.position.x, down.position.y, down.uptimeMillis),
-                                    )
-                                    while (true) {
-                                        val event = awaitPointerEvent()
-                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                        if (!change.pressed) {
-                                            change.consume()
-                                            break
-                                        }
-                                        val pos = change.position
-                                        val last = activePoints.lastOrNull()
-                                        if (last == null ||
-                                            kotlin.math.abs(pos.x - last.x) + kotlin.math.abs(pos.y - last.y) >= 2.5f
-                                        ) {
-                                            activePoints.add(InkPoint(pos.x, pos.y, change.uptimeMillis))
-                                        }
-                                        change.consume()
-                                    }
-                                    if (activePoints.isNotEmpty()) {
-                                        completedStrokes.add(InkStroke(activePoints.toList()))
-                                        activePoints.clear()
-                                        sink.onHandwritingStrokesChanged(completedStrokes.toList())
-                                    }
-                                }
-                            },
-                    ) {
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            val dashEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f), 0f)
-                            val shirorekhaY = size.height * 0.30f
-                            val baselineY = size.height * 0.74f
-                            drawLine(
-                                color = guideColor,
-                                start = Offset(16.dp.toPx(), shirorekhaY),
-                                end = Offset(size.width - 16.dp.toPx(), shirorekhaY),
-                                strokeWidth = 1.dp.toPx(),
-                                pathEffect = dashEffect,
-                            )
-                            drawLine(
-                                color = guideColor,
-                                start = Offset(16.dp.toPx(), baselineY),
-                                end = Offset(size.width - 16.dp.toPx(), baselineY),
-                                strokeWidth = 1.dp.toPx(),
-                                pathEffect = dashEffect,
-                            )
-
-                            val strokeStyle = Stroke(
-                                width = 3.5.dp.toPx(),
-                                cap = StrokeCap.Round,
-                                join = StrokeJoin.Round,
-                            )
-
-                            fun drawSmoothPoints(pts: List<InkPoint>) {
-                                if (pts.isEmpty()) return
-                                if (pts.size == 1) {
-                                    drawCircle(
-                                        color = inkColor,
-                                        radius = 2.dp.toPx(),
-                                        center = Offset(pts[0].x, pts[0].y),
-                                    )
-                                    return
-                                }
-                                val path = Path()
-                                path.moveTo(pts[0].x, pts[0].y)
-                                for (i in 1 until pts.size) {
-                                    val prev = pts[i - 1]
-                                    val curr = pts[i]
-                                    val midX = (prev.x + curr.x) * 0.5f
-                                    val midY = (prev.y + curr.y) * 0.5f
-                                    path.quadraticTo(prev.x, prev.y, midX, midY)
-                                }
-                                val last = pts.last()
-                                path.lineTo(last.x, last.y)
-                                drawPath(path = path, color = inkColor, style = strokeStyle)
-                            }
-
-                            for (s in completedStrokes) {
-                                drawSmoothPoints(s.points)
-                            }
-                            if (activePoints.isNotEmpty()) {
-                                drawSmoothPoints(activePoints)
-                            }
-                        }
-
-                        if (completedStrokes.isEmpty() && activePoints.isEmpty()) {
-                            Text(
-                                text = stringResource(R.string.handwriting_hint_draw),
-                                style = devanagariStyle(14.sp),
-                                color = tokens.iconTint.copy(alpha = 0.7f),
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.align(Alignment.Center),
-                            )
-                        }
-
-                        if (hw.status == HandwritingStatus.RECOGNIZING) {
-                            CircularProgressIndicator(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(10.dp)
-                                    .size(16.dp),
-                                strokeWidth = 2.dp,
-                                color = tokens.suggestionChipSelected,
-                            )
-                        }
-                    }
+                            .align(Alignment.TopEnd)
+                            .padding(10.dp)
+                            .size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = tokens.suggestionChipSelected,
+                    )
                 }
             }
         }
