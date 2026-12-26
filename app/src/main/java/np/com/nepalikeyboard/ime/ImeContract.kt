@@ -67,12 +67,6 @@ enum class HandwritingStatus {
     IDLE,
     READY,
     RECOGNIZING,
-    ERROR,
-}
-
-/** Typed error codes for handwriting recognition. */
-enum class HandwritingErrorCode {
-    RECOGNITION_FAILED,
 }
 
 /** UI state rendered by the in-window HandwritingPanel. */
@@ -80,7 +74,6 @@ enum class HandwritingErrorCode {
 data class HandwritingState(
     val status: HandwritingStatus = HandwritingStatus.IDLE,
     val strokeCount: Int = 0,
-    val errorCode: HandwritingErrorCode? = null,
     /** Monotonic counter incremented when the controller requests clearing the canvas. */
     val clearToken: Int = 0,
     /** Monotonic counter incremented when the controller requests popping the last stroke. */
@@ -129,7 +122,6 @@ data class VoiceEnglishRevert(
 data class VoiceTypingState(
     val status: VoiceStatus = VoiceStatus.IDLE,
     val partialText: String = "",
-    val meterLevel: Float = 0f,
     val isSpeaking: Boolean = false,
     val errorCode: VoiceErrorCode? = null,
     val systemFallbackAvailable: Boolean = false,
@@ -328,6 +320,12 @@ interface ImeKeySink {
     /** Swipe-to-delete: [words] word clusters consumed. */
     fun onSwipeDelete(words: Int)
 
+    /** User pressed `?123` and slid past touch slop to temporarily open the symbols layer. */
+    fun onSymbolsSlideStarted() = Unit
+
+    /** User finished a temporary `?123` press-and-slide gesture; return to the letter layer. */
+    fun onSymbolsSlideEnded() = Unit
+
     /** Gesture finished (used to settle preview state). */
     fun onGestureFinished()
 }
@@ -412,6 +410,9 @@ interface KeyboardActionSink : ImeKeySink {
 
     /** Downloads the Shrota Swara Nepali voice model (~30 MB) on demand. */
     fun onVoiceDownloadRequested() = Unit
+
+    /** Replaces a queued Wi-Fi-only model download with a one-time mobile-data download. */
+    fun onVoiceUseMobileDataRequested() = Unit
 
     /** Toggles post-ASR English-keep restoration on/off from inside the voice panel. */
     fun onVoiceKeepEnglishToggled() = Unit

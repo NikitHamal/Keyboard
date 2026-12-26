@@ -83,6 +83,7 @@ internal class KeyboardController(
         lexiconProvider = { runtime.lexicon },
         tlmProvider = { runtime.tlm },
         englishLexiconProvider = { runtime.englishLexicon },
+        emojiRecentsProvider = { runtime.emoji.recents.value },
         callback = this,
     )
 
@@ -130,6 +131,7 @@ internal class KeyboardController(
     private var voice = VoiceTypingState()
     private var closeVoiceOnFinalCommit = false
     private var voiceDownloadProgress = np.com.nepalikeyboard.asr.ModelDownloadProgress()
+    private var voiceDownloadMobileDataOverride = false
     private var pendingVoiceAfterPermissionUntilMs: Long = 0L
     private var voicePermissionPermanentlyDenied: Boolean = false
     private val voiceManager = np.com.nepalikeyboard.asr.VoiceTypingManager(
@@ -155,6 +157,7 @@ internal class KeyboardController(
         onSessionStarted = { runtime.onAsrSessionStarted() },
         onSessionEnded = { runtime.onAsrSessionEnded() },
     )
+    val voiceMeterLevel: StateFlow<Float> = voiceManager.meterLevel
 
     private var handwriting = HandwritingState()
     private val handwritingManager = np.com.nepalikeyboard.handwriting.HandwritingManager(
@@ -284,6 +287,7 @@ internal class KeyboardController(
             refreshCandidates()
         } else if (
             settings.smartUtilitiesEnabled != previous.smartUtilitiesEnabled ||
+            settings.emojiSuggestionsEnabled != previous.emojiSuggestionsEnabled ||
             settings.devanagariNumerals != previous.devanagariNumerals
         ) {
             refreshCandidates()
@@ -293,11 +297,11 @@ internal class KeyboardController(
             // value and the on-screen height in step without waiting for DataStore.
             host.applyKeyboardHeightScale(settings.keyboardHeightScale)
         }
-        if (settings.voiceDownloadWifiOnly != previous.voiceDownloadWifiOnly &&
-            panel == ImePanel.VOICE &&
-            voiceDownloadProgress.isActive
-        ) {
-            applyVoiceDownloadProgress(voiceDownloadProgress)
+        if (settings.voiceDownloadWifiOnly != previous.voiceDownloadWifiOnly) {
+            voiceDownloadMobileDataOverride = false
+            if (panel == ImePanel.VOICE && voiceDownloadProgress.isActive) {
+                applyVoiceDownloadProgress(voiceDownloadProgress)
+            }
         }
         syncClipboardObservation()
         publish(layout = layoutForCurrentState())
@@ -832,6 +836,7 @@ internal class KeyboardController(
             completeSpace(ic, waitMs = SPACE_WAIT_MS)
             return
         }
+        clearSymbolsOnSpace()
         // Double-space punctuation: ". " after an English ASCII letter/digit, or danda + space after Devanagari.
         val before = composer.readTextBefore(ic, 2)
         val doubleSpace = doubleSpacePunctuation(mode, host.editorDescriptor, before)
@@ -1104,6 +1109,7 @@ internal class KeyboardController(
     private fun completeSpace(ic: InputConnection, waitMs: Long) {
         spaceWaitMs = waitMs
         commitRoman(ic, correctedWord = null, addSpaceAfter = true, transliterate = true)
+        clearSymbolsOnSpace()
         updateShiftAfterEdit()
         refreshCandidates()
     }
@@ -1192,6 +1198,28 @@ internal class KeyboardController(
                 replacement = candidate.text,
                 addSpaceAfter = true,
             )
+            lastCommittedWord = null
+            composingPreview = ""
+            justInsertedDanda = false
+            candidates = emptyList()
+            updateShiftAfterEdit()
+            refreshCandidates()
+            return
+        }
+        if (candidate.kind == CandidateKind.EMOJI) {
+            if (composer.hasRomanInput) {
+                composer.commitComposition(ic, candidate.text, addSpaceAfter = true)
+            } else {
+                composer.commitText(
+                    ic = ic,
+                    text = candidate.text,
+                    addSpaceAfter = true,
+                    devanagariDigits = false,
+                )
+            }
+            if (!host.editorDescriptor.sensitive) {
+                runtime.emoji.record(candidate.text)
+            }
             lastCommittedWord = null
             composingPreview = ""
             justInsertedDanda = false
@@ -1308,6 +1336,29 @@ internal class KeyboardController(
         clearWrite()
         publish(layout = layoutForCurrentState())
         refreshCandidates()
+    }
+
+    private fun clearSymbolsOnSpace() {
+        if (showingSymbols) {
+            showingSymbols = false
+            symbolsAlt = false
+        }
+    }
+
+    override fun onSymbolsSlideStarted() {
+        if (!showingSymbols || symbolsAlt) {
+            showingSymbols = true
+            symbolsAlt = false
+            publish(layout = layoutForCurrentState())
+        }
+    }
+
+    override fun onSymbolsSlideEnded() {
+        if (showingSymbols || symbolsAlt) {
+            showingSymbols = false
+            symbolsAlt = false
+            publish(layout = layoutForCurrentState())
+        }
     }
 
     private fun toggleSymbolsPage() {
@@ -1437,6 +1488,7 @@ internal class KeyboardController(
         val request = generation
 
         val utilitiesEnabled = snapshot.smartUtilitiesEnabled && snapshot.showSuggestions && !editor.sensitive
+        val emojiEnabled = snapshot.emojiSuggestionsEnabled && snapshot.showSuggestions && !editor.sensitive
         if (romanComposing) {
             candidatesLoading = true
             val roman = composer.romanText()
@@ -1452,6 +1504,7 @@ internal class KeyboardController(
                     previousWord = contextWordBeforeCaret(),
                     leftContext = leftContext(),
                     smartUtilitiesEnabled = utilitiesEnabled,
+                    emojiSuggestionsEnabled = emojiEnabled,
                     autoCorrectEnabled = snapshot.autoCorrect &&
                         editor.autoCorrectAllowed &&
                         suppressEnglishAutoCorrectForBuffer != roman,
@@ -1464,6 +1517,7 @@ internal class KeyboardController(
                     devanagariDigits = usesDevanagariNumerals(editor),
                     leftContext = leftContext(),
                     smartUtilitiesEnabled = utilitiesEnabled,
+                    emojiSuggestionsEnabled = emojiEnabled,
                 )
             }
             publish()
@@ -1493,6 +1547,7 @@ internal class KeyboardController(
             devanagariDigits = usesDevanagariNumerals(editor),
             leftContext = leftContext(),
             smartUtilitiesEnabled = utilitiesEnabled,
+            emojiSuggestionsEnabled = emojiEnabled,
             englishMode = mode == KeyboardMode.ENGLISH,
         )
         publish()
@@ -1510,12 +1565,21 @@ internal class KeyboardController(
         if (!predictionOnly && composer.hasRomanInput && mode == KeyboardMode.ROMAN && snapshot.autoTransliterate) {
             val roman = composer.romanText()
             val top = if (!keepsLatin(roman)) {
-                resolved.firstOrNull { it.kind != CandidateKind.LITERAL && it.kind != CandidateKind.UTILITY }
-                    ?: resolved.firstOrNull { it.kind != CandidateKind.UTILITY }
+                resolved.firstOrNull {
+                    it.kind != CandidateKind.LITERAL &&
+                        it.kind != CandidateKind.UTILITY &&
+                        it.kind != CandidateKind.EMOJI
+                } ?: resolved.firstOrNull {
+                    it.kind != CandidateKind.UTILITY && it.kind != CandidateKind.EMOJI
+                }
             } else {
-                resolved.firstOrNull { it.kind != CandidateKind.UTILITY }
+                resolved.firstOrNull { it.kind != CandidateKind.UTILITY && it.kind != CandidateKind.EMOJI }
             }
-            if (top != null && top.kind != CandidateKind.PREDICTION && top.kind != CandidateKind.UTILITY) {
+            if (top != null &&
+                top.kind != CandidateKind.PREDICTION &&
+                top.kind != CandidateKind.UTILITY &&
+                top.kind != CandidateKind.EMOJI
+            ) {
                 composingPreview = top.text
             }
         }
@@ -1957,6 +2021,7 @@ internal class KeyboardController(
     override fun onVoiceCancelRequested() {
         closeVoiceOnFinalCommit = false
         pendingVoiceAfterPermissionUntilMs = 0L
+        voiceDownloadMobileDataOverride = false
         if (voice.status == VoiceStatus.DOWNLOADING_MODEL || voiceDownloadProgress.isActive) {
             runtime.cancelVoiceModelDownload()
         }
@@ -1981,6 +2046,16 @@ internal class KeyboardController(
     override fun onVoiceRestartRequested() {
         if (host.editorDescriptor.sensitive) return
         closeVoiceOnFinalCommit = false
+        if (shouldRestartViaDownload(
+                voiceStatus = voice.status,
+                errorCode = voice.errorCode,
+                modelReady = runtime.isAsrModelReady(),
+                downloadActive = voiceDownloadProgress.isActive,
+            )
+        ) {
+            onVoiceDownloadRequested()
+            return
+        }
         panel = ImePanel.VOICE
         publish()
         startBuiltInVoice()
@@ -2013,9 +2088,11 @@ internal class KeyboardController(
         if (host.editorDescriptor.sensitive) return
         val fallbackAvailable = host.hasVoiceInputMethod()
         if (runtime.isAsrModelReady()) {
+            voiceDownloadMobileDataOverride = false
             startBuiltInVoice()
             return
         }
+        voiceDownloadMobileDataOverride = false
         panel = ImePanel.VOICE
         val initialBytes = maxOf(voiceDownloadProgress.downloadedBytes, runtime.partialAsrDownloadBytes())
         val initialProgress = np.com.nepalikeyboard.asr.ModelDownloadProgress(
@@ -2034,6 +2111,32 @@ internal class KeyboardController(
             ),
         )
         runtime.startVoiceModelDownload(wifiOnly = snapshot.voiceDownloadWifiOnly)
+    }
+
+    override fun onVoiceUseMobileDataRequested() {
+        if (host.editorDescriptor.sensitive) return
+        val fallbackAvailable = host.hasVoiceInputMethod()
+        if (runtime.isAsrModelReady()) {
+            voiceDownloadMobileDataOverride = false
+            startBuiltInVoice()
+            return
+        }
+        voiceDownloadMobileDataOverride = true
+        panel = ImePanel.VOICE
+        val initialBytes = maxOf(voiceDownloadProgress.downloadedBytes, runtime.partialAsrDownloadBytes())
+        val initialProgress = np.com.nepalikeyboard.asr.ModelDownloadProgress(
+            phase = np.com.nepalikeyboard.asr.ModelDownloadPhase.ENQUEUED,
+            downloadedBytes = initialBytes,
+            totalBytes = np.com.nepalikeyboard.asr.AsrModelStore.MODEL_SIZE_BYTES,
+        )
+        voiceManager.showDownloadingModel(
+            progress = initialProgress.fraction,
+            downloadedMb = initialProgress.downloadedMb,
+            totalMb = initialProgress.totalMb,
+            systemFallbackAvailable = fallbackAvailable,
+            waitingForWifi = false,
+        )
+        runtime.startVoiceModelDownload(wifiOnly = false, replaceExisting = true)
     }
 
     override fun onVoiceKeepEnglishToggled() {
@@ -2085,9 +2188,18 @@ internal class KeyboardController(
         host.switchToVoiceInputMethod()
     }
 
+    private fun effectiveVoiceDownloadWifiOnly(): Boolean =
+        snapshot.voiceDownloadWifiOnly && !voiceDownloadMobileDataOverride
+
     private fun applyVoiceDownloadProgress(progress: np.com.nepalikeyboard.asr.ModelDownloadProgress) {
         val previous = voiceDownloadProgress
         voiceDownloadProgress = progress
+        if (progress.phase == np.com.nepalikeyboard.asr.ModelDownloadPhase.SUCCEEDED ||
+            progress.phase == np.com.nepalikeyboard.asr.ModelDownloadPhase.FAILED ||
+            progress.phase == np.com.nepalikeyboard.asr.ModelDownloadPhase.IDLE
+        ) {
+            voiceDownloadMobileDataOverride = false
+        }
         if (panel != ImePanel.VOICE) return
         val fallbackAvailable = host.hasVoiceInputMethod()
         when (
@@ -2095,7 +2207,7 @@ internal class KeyboardController(
                 previous = previous,
                 progress = progress,
                 currentVoiceStatus = voice.status,
-                wifiOnly = snapshot.voiceDownloadWifiOnly,
+                wifiOnly = effectiveVoiceDownloadWifiOnly(),
                 modelReady = runtime.isAsrModelReady(),
             )
         ) {
@@ -2147,7 +2259,7 @@ internal class KeyboardController(
                     systemFallbackAvailable = fallbackAvailable,
                     waitingForWifi = isVoiceDownloadWaitingForWifi(
                         progress = voiceDownloadProgress,
-                        wifiOnly = snapshot.voiceDownloadWifiOnly,
+                        wifiOnly = effectiveVoiceDownloadWifiOnly(),
                     ),
                 )
             } else {
@@ -2710,6 +2822,9 @@ internal class KeyboardController(
                 learning.recordLatinSelection(roman)
                 return true
             }
+            if (candidate.kind == CandidateKind.EMOJI || candidate.kind == CandidateKind.UTILITY) {
+                return false
+            }
             if (candidate.kind != CandidateKind.LITERAL) {
                 if (candidate.usesDevanagari) {
                     learning.demoteLatinSelection(roman)
@@ -3010,6 +3125,21 @@ internal class KeyboardController(
                     VoiceDownloadAction.None
                 }
             }
+        }
+
+        internal fun isVoiceDownloadError(errorCode: VoiceErrorCode?): Boolean =
+            errorCode == VoiceErrorCode.DOWNLOAD_NETWORK_ERROR ||
+                errorCode == VoiceErrorCode.DOWNLOAD_HTTP_ERROR ||
+                errorCode == VoiceErrorCode.DOWNLOAD_INTEGRITY_FAILED
+
+        internal fun shouldRestartViaDownload(
+            voiceStatus: VoiceStatus,
+            errorCode: VoiceErrorCode?,
+            modelReady: Boolean,
+            downloadActive: Boolean,
+        ): Boolean {
+            if (modelReady || downloadActive) return false
+            return (voiceStatus == VoiceStatus.ERROR && isVoiceDownloadError(errorCode)) || !modelReady
         }
 
         internal const val PENDING_VOICE_PERMISSION_WINDOW_MS = 60_000L
