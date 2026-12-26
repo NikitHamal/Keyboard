@@ -462,6 +462,9 @@ final class KeyboardExtensionViewModel: ObservableObject {
                 await MainActor.run {
                     guard let self = self, self.loadGeneration == generation, !Task.isCancelled else { return }
                     self.engineState = .ready
+                    if self.composer.isComposing {
+                        self.scheduleSuggestion()
+                    }
                 }
             } catch is CancellationError {
                 // Cancelled by retry or controller teardown.
@@ -599,11 +602,13 @@ final class KeyboardExtensionViewModel: ObservableObject {
         stopBackspaceRepeat(refreshSuggestion: false)
         didBackspaceRepeat = false
         endTrackpadMode()
+        isSettingsOpen = false
         transientCancelToken &+= 1
     }
 
     func handleViewWillAppear(profile: InputFieldProfile) {
         cancelAndResetComposition()
+        isSettingsOpen = false
         page = .qwerty
         ergonomics.applyProfile(profile, isFocusTransition: true)
         syncFromErgonomics(preserveCapsLock: false)
@@ -614,6 +619,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         if profileChanged {
             ignoreNextTextChange = false
             cancelAndResetComposition()
+            isSettingsOpen = false
             page = .qwerty
             syncFromErgonomics(preserveCapsLock: false)
             return
