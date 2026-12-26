@@ -12,6 +12,7 @@ import np.com.nepalikeyboard.data.LearningRepository
 import np.com.nepalikeyboard.engine.utility.UtilityEngine
 import np.com.nepalikeyboard.tlm.HybridEngine
 import np.com.nepalikeyboard.tlm.TlmStale
+import np.com.nepalikeyboard.util.EmojiCatalog
 import np.com.nepalikeyboard.util.WorkerThreads
 
 /**
@@ -38,6 +39,7 @@ class CandidateEngine(
     private val lexiconProvider: () -> Lexicon?,
     private val tlmProvider: () -> HybridEngine? = { null },
     private val englishLexiconProvider: () -> EnglishLexicon? = { null },
+    private val emojiRecentsProvider: () -> List<String> = { emptyList() },
     private val callback: Callback,
 ) {
 
@@ -54,6 +56,7 @@ class CandidateEngine(
             val devanagariDigits: Boolean,
             val leftContext: String,
             val smartUtilitiesEnabled: Boolean = true,
+            val emojiSuggestionsEnabled: Boolean = true,
             val submittedAt: Long = System.nanoTime(),
         ) : Request
 
@@ -63,6 +66,7 @@ class CandidateEngine(
             val previousWord: String?,
             val leftContext: String = "",
             val smartUtilitiesEnabled: Boolean = true,
+            val emojiSuggestionsEnabled: Boolean = true,
         ) : Request
 
         data class Prediction(
@@ -72,6 +76,7 @@ class CandidateEngine(
             val devanagariDigits: Boolean = false,
             val leftContext: String = "",
             val smartUtilitiesEnabled: Boolean = true,
+            val emojiSuggestionsEnabled: Boolean = true,
             val englishMode: Boolean = false,
         ) : Request
     }
@@ -181,6 +186,7 @@ class CandidateEngine(
         devanagariDigits: Boolean,
         leftContext: String = "",
         smartUtilitiesEnabled: Boolean = true,
+        emojiSuggestionsEnabled: Boolean = true,
     ) {
         latestGeneration.set(generation)
         np.com.nepalikeyboard.tlm.TlmTuning.setGeneration(generation)
@@ -193,6 +199,7 @@ class CandidateEngine(
                 devanagariDigits = devanagariDigits,
                 leftContext = leftContext,
                 smartUtilitiesEnabled = smartUtilitiesEnabled,
+                emojiSuggestionsEnabled = emojiSuggestionsEnabled,
             ),
         )
     }
@@ -211,6 +218,7 @@ class CandidateEngine(
         previousWord: String?,
         leftContext: String = "",
         smartUtilitiesEnabled: Boolean = true,
+        emojiSuggestionsEnabled: Boolean = true,
     ) {
         latestGeneration.set(generation)
         requests.trySend(
@@ -220,6 +228,7 @@ class CandidateEngine(
                 previousWord = previousWord,
                 leftContext = leftContext,
                 smartUtilitiesEnabled = smartUtilitiesEnabled,
+                emojiSuggestionsEnabled = emojiSuggestionsEnabled,
             ),
         )
     }
@@ -232,6 +241,7 @@ class CandidateEngine(
         devanagariDigits: Boolean = false,
         leftContext: String = "",
         smartUtilitiesEnabled: Boolean = true,
+        emojiSuggestionsEnabled: Boolean = true,
         englishMode: Boolean = false,
     ) {
         latestGeneration.set(generation)
@@ -244,6 +254,7 @@ class CandidateEngine(
                 devanagariDigits = devanagariDigits,
                 leftContext = leftContext,
                 smartUtilitiesEnabled = smartUtilitiesEnabled,
+                emojiSuggestionsEnabled = emojiSuggestionsEnabled,
                 englishMode = englishMode,
             ),
         )
@@ -364,7 +375,20 @@ class CandidateEngine(
             if (candidate.text == buffer || candidate.text == devanagari) continue
             result += candidate
         }
-        return mergeUtilityCandidates(result, utilityCandidates)
+        val withEmojis = if (request.emojiSuggestionsEnabled) {
+            val tokens = if (devanagari.isNotEmpty() && devanagari != buffer) {
+                listOf(devanagari, buffer)
+            } else {
+                listOf(buffer)
+            }
+            mergeEmojiCandidates(
+                base = result,
+                emojis = buildEmojiCandidates(tokens, emojiRecentsProvider()),
+            )
+        } else {
+            result
+        }
+        return mergeUtilityCandidates(withEmojis, utilityCandidates)
     }
 
     private fun isTlmWord(buffer: String): Boolean {
@@ -385,13 +409,24 @@ class CandidateEngine(
         pendingDeep = !deep && suggestion.pending
         val keepLatin = tlm.keepsLatin(buffer) || learning.keepsLatin(buffer)
         val preferredOverride = if (keepLatin) null else learning.preferredRomanOverride(buffer)
-        return buildTlmCandidates(
+        val base = buildTlmCandidates(
             buffer = buffer,
             words = suggestion.words,
             joins = suggestion.joins,
             keepLatin = keepLatin,
             personalWords = learning.personalState.value,
             preferredOverride = preferredOverride,
+        )
+        if (!request.emojiSuggestionsEnabled) return base
+        val primary = base.firstOrNull { it.kind == CandidateKind.TRANSLITERATION }?.text
+        val tokens = if (!primary.isNullOrEmpty() && primary != buffer) {
+            listOf(primary, buffer)
+        } else {
+            listOf(buffer)
+        }
+        return mergeEmojiCandidates(
+            base = base,
+            emojis = buildEmojiCandidates(tokens, emojiRecentsProvider()),
         )
     }
 
@@ -413,7 +448,15 @@ class CandidateEngine(
             lexicon = englishLexiconProvider(),
             learning = learning,
         )
-        return mergeUtilityCandidates(base, utilityCandidates)
+        val withEmojis = if (request.emojiSuggestionsEnabled) {
+            mergeEmojiCandidates(
+                base = base,
+                emojis = buildEmojiCandidates(listOf(buffer), emojiRecentsProvider()),
+            )
+        } else {
+            base
+        }
+        return mergeUtilityCandidates(withEmojis, utilityCandidates)
     }
 
     private fun handlePrediction(request: Request.Prediction): List<Candidate> {
@@ -431,7 +474,21 @@ class CandidateEngine(
         } else {
             computePredictions(request)
         }
-        return mergeUtilityCandidates(base, utilityCandidates)
+        val withEmojis = if (request.emojiSuggestionsEnabled) {
+            val activeToken = request.devanagariPrefix?.takeIf { it.isNotEmpty() }
+                ?: request.previousWord?.takeIf { it.isNotEmpty() }
+            if (activeToken != null) {
+                mergeEmojiCandidates(
+                    base = base,
+                    emojis = buildEmojiCandidates(listOf(activeToken), emojiRecentsProvider()),
+                )
+            } else {
+                base
+            }
+        } else {
+            base
+        }
+        return mergeUtilityCandidates(withEmojis, utilityCandidates)
     }
 
     private fun computeEnglishPredictions(request: Request.Prediction): List<Candidate> {
@@ -586,6 +643,8 @@ class CandidateEngine(
         private const val PERSONAL_EXACT_SHORTCUT_SCORE = 1_000_000
         private const val PERSONAL_PREFIX_SHORTCUT_SCORE = 500_000
         private const val ENGLISH_CORRECTION_BASE_BONUS = 15_000
+        internal const val MAX_EMOJI_CANDIDATES = 2
+        private const val EMOJI_BASE_SCORE = 5_000
 
         private val BY_SCORE_DESCENDING = Comparator<Candidate> { a, b -> b.score.compareTo(a.score) }
 
@@ -781,6 +840,76 @@ class CandidateEngine(
                 }
             }
             return if (result.size > MAX_CANDIDATES) ArrayList(result.subList(0, MAX_CANDIDATES)) else result
+        }
+
+        /**
+         * Builds up to [maxEmojis] deduplicated [CandidateKind.EMOJI] chips for [tokens],
+         * boosting emojis present in [recentEmojis] ahead of unused matches.
+         */
+        internal fun buildEmojiCandidates(
+            tokens: List<String>,
+            recentEmojis: List<String> = emptyList(),
+            maxEmojis: Int = MAX_EMOJI_CANDIDATES,
+        ): List<Candidate> {
+            val matches = EmojiCatalog.suggest(
+                tokens = tokens,
+                recentEmojis = recentEmojis,
+                limit = maxEmojis,
+            )
+            if (matches.isEmpty()) return emptyList()
+            val result = ArrayList<Candidate>(matches.size)
+            for (index in matches.indices) {
+                val entry = matches[index]
+                result += Candidate(
+                    text = entry.emoji,
+                    display = entry.emoji,
+                    hint = EmojiCatalog.labelFor(entry),
+                    kind = CandidateKind.EMOJI,
+                    score = EMOJI_BASE_SCORE - index,
+                )
+            }
+            return result
+        }
+
+        /**
+         * Inserts up to [MAX_EMOJI_CANDIDATES] deduplicated [emojis] right after the primary
+         * literal and transliteration candidates without exceeding [maxCandidates].
+         */
+        internal fun mergeEmojiCandidates(
+            base: List<Candidate>,
+            emojis: List<Candidate>,
+            maxCandidates: Int = MAX_CANDIDATES,
+        ): List<Candidate> {
+            if (emojis.isEmpty()) return base
+            val insertAt = when {
+                base.size >= 2 &&
+                    base[0].kind == CandidateKind.LITERAL &&
+                    base[1].kind == CandidateKind.TRANSLITERATION -> 2
+                base.isNotEmpty() &&
+                    (base[0].kind == CandidateKind.LITERAL || base[0].kind == CandidateKind.TRANSLITERATION) -> 1
+                else -> 0
+            }
+            val merged = ArrayList<Candidate>(minOf(base.size + emojis.size, maxCandidates))
+            val seen = HashSet<String>(maxCandidates * 2)
+            for (i in 0 until insertAt) {
+                if (merged.size >= maxCandidates) break
+                val c = base[i]
+                if (seen.add(c.text)) merged += c
+            }
+            var emojiCount = 0
+            for (e in emojis) {
+                if (merged.size >= maxCandidates || emojiCount >= MAX_EMOJI_CANDIDATES) break
+                if (seen.add(e.text)) {
+                    merged += e
+                    emojiCount++
+                }
+            }
+            for (i in insertAt until base.size) {
+                if (merged.size >= maxCandidates) break
+                val c = base[i]
+                if (seen.add(c.text)) merged += c
+            }
+            return merged
         }
 
         /**
