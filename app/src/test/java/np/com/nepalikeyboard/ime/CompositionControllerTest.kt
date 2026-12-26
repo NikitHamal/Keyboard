@@ -506,6 +506,138 @@ class CompositionControllerTest {
         assertEquals(listOf(0 to "hello world".length), fallbackIc.selectionCalls)
     }
 
+    @Test
+    fun autoCorrectUndo_spaceAutocorrectRevertsOnBackspaceAndSpaceAfterRevertStaysLiteral() {
+        val ic = FakeInputConnection(initialText = "hello ")
+        val controller = CompositionController(FakeImeHost(ic))
+
+        controller.typeRoman(ic, "teh")
+        controller.commitComposition(ic, "the", addSpaceAfter = true)
+        assertEquals("hello the ", ic.text)
+
+        val snapshot = KeyboardController.buildAutoCorrectUndoSnapshot(
+            originalText = "teh",
+            committedText = "the",
+            addSpaceAfter = true,
+            sensitive = false,
+        )
+        assertNotNull(snapshot)
+        assertTrue(
+            KeyboardController.shouldRevertAutoCorrectOnBackspace(
+                activeUndo = snapshot,
+                hasRomanInput = controller.hasRomanInput,
+                hasSelection = controller.hasSelection(ic),
+                sensitive = false,
+            ),
+        )
+
+        ic.batchBeginCount = 0
+        ic.batchEndCount = 0
+        assertTrue(KeyboardController.revertAutoCorrectSnapshot(controller, ic, snapshot!!))
+        assertEquals("hello teh", ic.text)
+        assertFalse(controller.hasRomanInput)
+        assertFalse(controller.hasComposition)
+        assertEquals(1, ic.batchBeginCount)
+        assertEquals(1, ic.batchEndCount)
+
+        // Pressing Space again after revert commits a literal space without re-opening or re-correcting.
+        controller.commitText(ic, " ", addSpaceAfter = false, devanagariDigits = false)
+        assertEquals("hello teh ", ic.text)
+    }
+
+    @Test
+    fun autoCorrectUndo_punctuationAutocorrectRevertsOnBackspaceAndUndoChip() {
+        val ic = FakeInputConnection(initialText = "")
+        val controller = CompositionController(FakeImeHost(ic))
+
+        controller.typeRoman(ic, "recieve")
+        controller.commitComposition(ic, "receive", addSpaceAfter = false)
+        controller.commitText(ic, ".", addSpaceAfter = false, devanagariDigits = false)
+        assertEquals("receive.", ic.text)
+
+        val base = KeyboardController.buildAutoCorrectUndoSnapshot(
+            originalText = "recieve",
+            committedText = "receive",
+            addSpaceAfter = false,
+            sensitive = false,
+        )
+        val snapshot = KeyboardController.appendAutoCorrectUndoSeparator(base, ".")
+        assertNotNull(snapshot)
+
+        assertTrue(KeyboardController.revertAutoCorrectSnapshot(controller, ic, snapshot!!))
+        assertEquals("recieve", ic.text)
+        assertFalse(controller.hasRomanInput)
+
+        // Undo chip uses the same revert path for Nepali Roman bestCommitForm autocorrections.
+        val nepaliIc = FakeInputConnection(initialText = "")
+        val nepaliController = CompositionController(FakeImeHost(nepaliIc))
+        nepaliController.typeRoman(nepaliIc, "nepal")
+        nepaliController.commitComposition(nepaliIc, "नेपाल", addSpaceAfter = false)
+        nepaliController.commitText(nepaliIc, "\u0964", addSpaceAfter = false, devanagariDigits = false)
+        assertEquals("नेपाल\u0964", nepaliIc.text)
+
+        val nepaliSnapshot = KeyboardController.appendAutoCorrectUndoSeparator(
+            KeyboardController.buildAutoCorrectUndoSnapshot(
+                originalText = "नेपल",
+                committedText = "नेपाल",
+                addSpaceAfter = false,
+                sensitive = false,
+            ),
+            "\u0964",
+        )
+        assertNotNull(nepaliSnapshot)
+        assertTrue(KeyboardController.revertAutoCorrectSnapshot(nepaliController, nepaliIc, nepaliSnapshot!!))
+        assertEquals("नेपल", nepaliIc.text)
+    }
+
+    @Test
+    fun autoCorrectUndo_abortsOnExternalCursorMoveOrHostEditAndSkipsSensitiveFields() {
+        val ic = FakeInputConnection(initialText = "hello ")
+        var now = 1_000L
+        val controller = CompositionController(FakeImeHost(ic), uptimeMillis = { now })
+
+        controller.typeRoman(ic, "teh")
+        controller.commitComposition(ic, "the", addSpaceAfter = true)
+        val snapshot = KeyboardController.buildAutoCorrectUndoSnapshot(
+            originalText = "teh",
+            committedText = "the",
+            addSpaceAfter = true,
+            sensitive = false,
+        )!!
+        assertFalse(controller.isExternalSelectionUpdate())
+
+        // After the self-edit window elapses, an external caret move is detected and clears undo.
+        now += 1_000L
+        assertTrue(controller.isExternalSelectionUpdate())
+
+        // If the host app rewrites the field behind the keyboard's back, leftContextText verification aborts.
+        ic.overwriteFromHostApp("completely different ")
+        controller.invalidateMirror()
+        ic.batchBeginCount = 0
+        assertFalse(KeyboardController.revertAutoCorrectSnapshot(controller, ic, snapshot))
+        assertEquals("completely different ", ic.text)
+        assertEquals(0, ic.batchBeginCount)
+
+        // Sensitive editors never capture an autocorrect snapshot and never allow Backspace revert.
+        assertEquals(
+            null,
+            KeyboardController.buildAutoCorrectUndoSnapshot(
+                originalText = "teh",
+                committedText = "the",
+                addSpaceAfter = true,
+                sensitive = true,
+            ),
+        )
+        assertFalse(
+            KeyboardController.shouldRevertAutoCorrectOnBackspace(
+                activeUndo = snapshot,
+                hasRomanInput = false,
+                hasSelection = false,
+                sensitive = true,
+            ),
+        )
+    }
+
     private class FakeImeHost(
         override val inputConnection: InputConnection?,
         override val editorDescriptor: EditorDescriptor = EditorDescriptor.Text,
