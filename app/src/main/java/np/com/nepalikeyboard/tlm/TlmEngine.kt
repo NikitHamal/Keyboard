@@ -638,8 +638,9 @@ private val WORD_RE = Regex("^(?:[0-9]+(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_'\u2019]
 private val EN_CONTRACTION_RE = Regex("^(?:[a-z]+n't+|[a-z]+'(?:s+|m+|re+|ve+|ll+|d+)|y'a+ll+)$")
 private val NUM_RE = Regex("^\\d+(?:[.,]\\d+)*$")
 private val TOKEN_RE = Regex(
-    """[Hh][Tt][Tt][Pp][Ss]?://\S+|[Ww][Ww][Ww]\.\S+|[\p{L}\p{M}\p{N}_.+-]+@[\p{L}\p{M}\p{N}_-]+\.[\p{L}\p{M}\p{N}_.-]+|[#@][\p{L}\p{M}\p{N}_]+|(?:[0-9]+(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_]*(?:['\u2019]+[A-Za-z0-9_]+)*|\d+(?:[.,]\d+)*|\s+|[\s\S]""",
+    """[Hh][Tt][Tt][Pp][Ss]?://\S+|[Ww][Ww][Ww]\.\S+|[\p{L}\p{M}\p{N}_.+-]+@[\p{L}\p{M}\p{N}_-]+\.[\p{L}\p{M}\p{N}_.-]+|[#@][\p{L}\p{M}\p{N}_]+|(?:[0-9]+(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_]*(?:(?:['\u2019]+|-)[A-Za-z0-9_]+)*|\d+(?:[.,]\d+)*|\s+|[\s\S]""",
 )
+private val HYPHEN_WORD_RE = Regex("^(?:[0-9]+(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_]*(?:(?:['\u2019]+|-)[A-Za-z0-9_]+)*$")
 private val LEFT_TOKEN_RE = Regex("\\s+|[।?!,;:]|[^\\s।?!,;:]+")
 
 private fun isWs(s: String): Boolean {
@@ -1031,10 +1032,26 @@ class HybridEngine(
         return true
     }
 
+    private fun expandTokens(toks: List<String>): List<String> {
+        val out = ArrayList<String>(toks.size)
+        for (t in toks) {
+            if ('-' in t && HYPHEN_WORD_RE.matches(t) && !keepsLatin(t)) {
+                val parts = t.split('-')
+                for ((j, part) in parts.withIndex()) {
+                    if (j > 0) out.add("-")
+                    out.add(part)
+                }
+            } else {
+                out.add(t)
+            }
+        }
+        return out
+    }
+
     // ---- layer 3
     @Synchronized
     fun analyze(text: String, byakaran: Boolean = true, lang: String = "ne"): List<Seg> {
-        val toks = TOKEN_RE.findAll(text).map { it.value }.toList(); val segs = ArrayList<Seg>(); val ranked = HashMap<Int, TlmRanked>()
+        val toks = expandTokens(TOKEN_RE.findAll(text).map { it.value }.toList()); val segs = ArrayList<Seg>(); val ranked = HashMap<Int, TlmRanked>()
         // v11: numbers and Latin words around a word are context too, and a word on its own has no context to rescore it with
         val sent = toks.count { isWord(it) || (freqTab != null && (it[0] in '0'..'9' || it[0] in 'a'..'z' || it[0] in 'A'..'Z')) } >= 2
         for ((i, t) in toks.withIndex()) {
@@ -1335,7 +1352,12 @@ class HybridEngine(
     /** English/technical tokens (email, app, NEB ...) and English contractions/possessives stay Latin: the literal chip leads for these. */
     fun keepsLatin(t: String): Boolean {
         val k = t.replace('\u2019', '\'').lowercase().trimEnd('\'')
-        return k in activeKeep || ('\'' in k && EN_CONTRACTION_RE.matches(k)) || (t.length >= 2 && t == t.uppercase())
+        if (k in activeKeep) return true
+        if ('-' in k) {
+            val stripped = k.replace("-", "")
+            if (stripped.isNotEmpty() && stripped in activeKeep) return true
+        }
+        return ('\'' in k && EN_CONTRACTION_RE.matches(k)) || (t.length >= 2 && t == t.uppercase())
     }
 
     fun transliterate(text: String, byakaran: Boolean = true): String = analyze(text, byakaran).joinToString("") { it.out }

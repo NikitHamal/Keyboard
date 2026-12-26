@@ -906,8 +906,9 @@ private let WORD_RE = compileRegex("^(?:[0-9]+(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_'
 private let EN_CONTRACTION_RE = compileRegex("^(?:[a-z]+n't+|[a-z]+'(?:s+|m+|re+|ve+|ll+|d+)|y'a+ll+)$")
 private let NUM_RE = compileRegex("^\\d+(?:[.,]\\d+)*$")
 private let TOKEN_RE = compileRegex(
-    #"[Hh][Tt][Tt][Pp][Ss]?://\S+|[Ww][Ww][Ww]\.\S+|[\p{L}\p{M}\p{N}_.+-]+@[\p{L}\p{M}\p{N}_-]+\.[\p{L}\p{M}\p{N}_.-]+|[#@][\p{L}\p{M}\p{N}_]+|(?:[0-9]+(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_]*(?:['\u2019]+[A-Za-z0-9_]+)*|\d+(?:[.,]\d+)*|\s+|[\s\S]"#
+    #"[Hh][Tt][Tt][Pp][Ss]?://\S+|[Ww][Ww][Ww]\.\S+|[\p{L}\p{M}\p{N}_.+-]+@[\p{L}\p{M}\p{N}_-]+\.[\p{L}\p{M}\p{N}_.-]+|[#@][\p{L}\p{M}\p{N}_]+|(?:[0-9]+(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_]*(?:(?:['\u2019]+|-)[A-Za-z0-9_]+)*|\d+(?:[.,]\d+)*|\s+|[\s\S]"#
 )
+private let HYPHEN_WORD_RE = compileRegex(#"^(?:[0-9]+(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_]*(?:(?:['\u2019]+|-)[A-Za-z0-9_]+)*$"#)
 private let LEFT_TOKEN_RE = compileRegex(#"\s+|[।?!,;:]|[^\s।?!,;:]+"#)
 
 private func isWhitespaceScalar(_ sc: UnicodeScalar) -> Bool {
@@ -1557,10 +1558,27 @@ public final class HybridEngine {
         return true
     }
 
+    private func expandTokens(_ toks: [String]) -> [String] {
+        var out: [String] = []
+        out.reserveCapacity(toks.count)
+        for t in toks {
+            if t.contains("-") && regexMatchesWhole(HYPHEN_WORD_RE, t) && !keepsLatin(t) {
+                let parts = t.split(separator: "-", omittingEmptySubsequences: false)
+                for (j, part) in parts.enumerated() {
+                    if j > 0 { out.append("-") }
+                    out.append(String(part))
+                }
+            } else {
+                out.append(t)
+            }
+        }
+        return out
+    }
+
     // MARK: - Layer 3
 
     public func analyze(_ text: String, byakaran: Bool = true, lang: String = "ne") throws -> [TlmSeg] {
-        let toks = regexFindAll(TOKEN_RE, text)
+        let toks = expandTokens(regexFindAll(TOKEN_RE, text))
         var segs: [TlmSeg] = []
         var ranked: [Int: TlmRanked] = [:]
         // v11: numbers and Latin words around a word are context too, and a word on its own has no context to rescore it with
@@ -2038,8 +2056,12 @@ public final class HybridEngine {
 
     public func keepsLatin(_ t: String) -> Bool {
         let k = normalizeKeepKey(t)
-        return activeKeep.contains(k)
-            || (k.contains("'") && regexMatchesWhole(EN_CONTRACTION_RE, k))
+        if activeKeep.contains(k) { return true }
+        if k.contains("-") {
+            let stripped = k.replacingOccurrences(of: "-", with: "")
+            if !stripped.isEmpty && activeKeep.contains(stripped) { return true }
+        }
+        return (k.contains("'") && regexMatchesWhole(EN_CONTRACTION_RE, k))
             || (t.scalarCount >= 2 && t == t.uppercased())
     }
 
