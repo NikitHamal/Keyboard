@@ -319,7 +319,9 @@ class SandboxSelectionLogicTest {
             ),
         )
 
-        // Autocorrect enabled fixes typo
+        val tehCorrection = miniLexicon.bestAutoCorrection("teh")
+
+        // Autocorrect enabled fixes typo using precomputed worker target
         assertEquals(
             "the",
             KeyboardController.resolveEnglishCommitPayload(
@@ -327,6 +329,7 @@ class SandboxSelectionLogicTest {
                 correctedWord = null,
                 allowAutoCorrect = true,
                 lexicon = miniLexicon,
+                precomputedAutoCorrection = tehCorrection,
             ),
         )
 
@@ -338,6 +341,7 @@ class SandboxSelectionLogicTest {
                 correctedWord = null,
                 allowAutoCorrect = false,
                 lexicon = miniLexicon,
+                precomputedAutoCorrection = tehCorrection,
             ),
         )
 
@@ -349,6 +353,7 @@ class SandboxSelectionLogicTest {
                 correctedWord = null,
                 allowAutoCorrect = true,
                 lexicon = miniLexicon,
+                precomputedAutoCorrection = "hallo",
             ),
         )
         assertEquals(
@@ -358,6 +363,7 @@ class SandboxSelectionLogicTest {
                 correctedWord = null,
                 allowAutoCorrect = true,
                 lexicon = miniLexicon,
+                precomputedAutoCorrection = tehCorrection,
                 isPersonalWord = { it.equals("teh", ignoreCase = true) },
             ),
         )
@@ -370,6 +376,7 @@ class SandboxSelectionLogicTest {
                 correctedWord = "keyboard",
                 allowAutoCorrect = false,
                 lexicon = miniLexicon,
+                precomputedAutoCorrection = tehCorrection,
             ),
         )
     }
