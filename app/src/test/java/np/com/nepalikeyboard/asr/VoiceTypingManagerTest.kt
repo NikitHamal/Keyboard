@@ -837,6 +837,223 @@ class VoiceTypingManagerTest {
         }
     }
 
+    @Test
+    fun audioChunksWithUnchangedPartialAndSpeaking_updateMeterFlowWithoutEmittingState() = runBlocking {
+        val mainExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "test-main-thread").apply { isDaemon = true } }
+        val inferExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "test-infer-thread").apply { isDaemon = true } }
+        val mainDispatcher = mainExecutor.asCoroutineDispatcher()
+        val inferDispatcher = inferExecutor.asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
+
+        val capture = FakeCapture()
+        val listeningLatch = CountDownLatch(1)
+        val firstSpeechStateLatch = CountDownLatch(1)
+        val flushStateLatch = CountDownLatch(1)
+        val finalLatch = CountDownLatch(1)
+        val stateEmissionCount = AtomicInteger(0)
+        val feedCount = AtomicInteger(0)
+        var targetFeedLatch = CountDownLatch(1)
+        val meterSamples = CopyOnWriteArrayList<Float>()
+        val finals = CopyOnWriteArrayList<String>()
+
+        val speechChunk = FloatArray(1280) { i ->
+            (0.25 * sin(2.0 * PI * 350.0 * i / 16000.0)).toFloat()
+        }
+
+        val fakeEngine = object : VoiceStreamingEngine {
+            override fun openStreamingSession(enableWhisperAgc: Boolean): VoiceStreamingSession =
+                object : VoiceStreamingSession {
+                    override fun feedPcm(pcm: FloatArray, length: Int, offset: Int): StreamChunkResult {
+                        val n = feedCount.incrementAndGet()
+                        targetFeedLatch.countDown()
+                        return StreamChunkResult(
+                            text = "नमस्ते",
+                            emittedNewTokens = n == 1,
+                            computeMs = 1.0,
+                            totalAudioMs = n * 80L,
+                        )
+                    }
+
+                    override fun finalizeUtterance(): StreamChunkResult =
+                        StreamChunkResult("नमस्ते", false, 1.0, 480L)
+
+                    override fun finish(): StreamChunkResult =
+                        StreamChunkResult("नमस्ते", false, 1.0, 560L)
+
+                    override fun close() {}
+                }
+        }
+
+        val manager = VoiceTypingManager(
+            scope = scope,
+            loadEngine = { null },
+            onStateChanged = { s ->
+                stateEmissionCount.incrementAndGet()
+                if (s.status == VoiceStatus.LISTENING) {
+                    listeningLatch.countDown()
+                    if (s.partialText == "नमस्ते" && s.isSpeaking) {
+                        firstSpeechStateLatch.countDown()
+                    }
+                    if (s.partialText.isEmpty() && !s.isSpeaking && feedCount.get() >= 6) {
+                        flushStateLatch.countDown()
+                    }
+                }
+            },
+            onFinalTranscript = { text ->
+                finals.add(text)
+                if (finals.size == 2) finalLatch.countDown()
+            },
+            recorderFactory = { capture },
+            inferenceDispatcher = inferDispatcher,
+            loadStreamingEngine = { fakeEngine },
+        )
+
+        try {
+            withContext(mainDispatcher) { manager.start(systemFallbackAvailable = true) }
+            assertTrue("Timed out waiting for LISTENING", listeningLatch.await(5, TimeUnit.SECONDS))
+            assertEquals(0f, manager.meterLevel.value, 1e-6f)
+
+            // First chunk establishes partialText="नमस्ते" and isSpeaking=true.
+            capture.push(speechChunk, level = 0.25f)
+            assertTrue("Timed out waiting for initial speech state", firstSpeechStateLatch.await(5, TimeUnit.SECONDS))
+            assertEquals(0.25f, manager.meterLevel.value, 1e-6f)
+
+            // Drain main dispatcher and snapshot emission count before meter-only ticks.
+            withContext(mainDispatcher) {}
+            val emissionsBeforeMeterTicks = stateEmissionCount.get()
+
+            // Feed 5 more chunks with unchanged partialText and isSpeaking, varying only meterLevel.
+            val levels = listOf(0.40f, 0.65f, 0.90f, 0.35f, 0.75f)
+            for (level in levels) {
+                targetFeedLatch = CountDownLatch(1)
+                capture.push(speechChunk, level = level)
+                assertTrue("Timed out waiting for feedPcm", targetFeedLatch.await(5, TimeUnit.SECONDS))
+                // Wait briefly for updateMeterLevel (runs right after feedPcm on inferDispatcher).
+                withContext(inferDispatcher) {}
+                meterSamples.add(manager.meterLevel.value)
+            }
+            // Drain main dispatcher to ensure zero VoiceTypingState emissions were scheduled.
+            withContext(mainDispatcher) {}
+
+            assertEquals(
+                "Meter-only audio chunks must not emit VoiceTypingState",
+                emissionsBeforeMeterTicks,
+                stateEmissionCount.get(),
+            )
+            assertEquals(levels, meterSamples)
+            assertEquals(0.75f, manager.meterLevel.value, 1e-6f)
+
+            // Utterance flush resets meterLevel to 0f.
+            withContext(mainDispatcher) { manager.flushCurrentUtterance() }
+            assertTrue("Timed out waiting for flush state", flushStateLatch.await(5, TimeUnit.SECONDS))
+            assertEquals(0f, manager.meterLevel.value, 1e-6f)
+
+            // Push one more chunk then stopAndCommit -> meterLevel must reset to 0f immediately.
+            targetFeedLatch = CountDownLatch(1)
+            capture.push(speechChunk, level = 0.80f)
+            assertTrue(targetFeedLatch.await(5, TimeUnit.SECONDS))
+            withContext(inferDispatcher) {}
+            assertEquals(0.80f, manager.meterLevel.value, 1e-6f)
+
+            withContext(mainDispatcher) {
+                manager.stopAndCommit()
+                assertEquals(0f, manager.meterLevel.value, 1e-6f)
+            }
+            assertTrue("Timed out waiting for final transcript", finalLatch.await(5, TimeUnit.SECONDS))
+            assertEquals(0f, manager.meterLevel.value, 1e-6f)
+        } finally {
+            withContext(mainDispatcher) { manager.destroy() }
+            scope.cancel()
+            inferExecutor.shutdown()
+            inferExecutor.awaitTermination(5, TimeUnit.SECONDS)
+            mainExecutor.shutdown()
+            mainExecutor.awaitTermination(5, TimeUnit.SECONDS)
+        }
+    }
+
+    @Test
+    fun cancelAndError_resetMeterLevelToZeroAndDropStaleInFlightMeter() = runBlocking {
+        val mainExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "test-main-thread").apply { isDaemon = true } }
+        val inferExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "test-infer-thread").apply { isDaemon = true } }
+        val mainDispatcher = mainExecutor.asCoroutineDispatcher()
+        val inferDispatcher = inferExecutor.asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
+
+        val capture = FakeCapture()
+        val listeningLatch = CountDownLatch(1)
+        val firstFeedDone = CountDownLatch(1)
+        val secondFeedEntered = CountDownLatch(1)
+        val allowSecondFeedReturn = CountDownLatch(1)
+        val feedCalls = AtomicInteger(0)
+
+        val fakeEngine = object : VoiceStreamingEngine {
+            override fun openStreamingSession(enableWhisperAgc: Boolean): VoiceStreamingSession =
+                object : VoiceStreamingSession {
+                    override fun feedPcm(pcm: FloatArray, length: Int, offset: Int): StreamChunkResult {
+                        val call = feedCalls.incrementAndGet()
+                        if (call == 1) {
+                            firstFeedDone.countDown()
+                        } else {
+                            secondFeedEntered.countDown()
+                            allowSecondFeedReturn.await(5, TimeUnit.SECONDS)
+                        }
+                        return StreamChunkResult("नमस्ते", call == 1, 1.0, call * 80L)
+                    }
+
+                    override fun finish(): StreamChunkResult = StreamChunkResult("नमस्ते", false, 1.0, 160L)
+                    override fun close() {}
+                }
+        }
+
+        val manager = VoiceTypingManager(
+            scope = scope,
+            loadEngine = { null },
+            onStateChanged = { s ->
+                if (s.status == VoiceStatus.LISTENING) listeningLatch.countDown()
+            },
+            onFinalTranscript = {},
+            recorderFactory = { capture },
+            inferenceDispatcher = inferDispatcher,
+            loadStreamingEngine = { fakeEngine },
+        )
+
+        try {
+            withContext(mainDispatcher) { manager.start(systemFallbackAvailable = true) }
+            assertTrue(listeningLatch.await(5, TimeUnit.SECONDS))
+
+            capture.push(FloatArray(1280) { 0.2f }, level = 0.6f)
+            assertTrue(firstFeedDone.await(5, TimeUnit.SECONDS))
+            withContext(inferDispatcher) {}
+            assertEquals(0.6f, manager.meterLevel.value, 1e-6f)
+
+            // Start a second chunk that blocks inside feedPcm, then cancel while it's in flight.
+            capture.push(FloatArray(1280) { 0.2f }, level = 0.9f)
+            assertTrue(secondFeedEntered.await(5, TimeUnit.SECONDS))
+
+            withContext(mainDispatcher) {
+                manager.cancel()
+                assertEquals(0f, manager.meterLevel.value, 1e-6f)
+            }
+            allowSecondFeedReturn.countDown()
+            withContext(inferDispatcher) {}
+            withContext(mainDispatcher) {}
+            assertEquals("Stale in-flight chunk must not overwrite 0f meter after cancel", 0f, manager.meterLevel.value, 1e-6f)
+
+            // Verify error transition also keeps meter at 0f.
+            withContext(mainDispatcher) {
+                manager.showError(VoiceErrorCode.MIC_READ_ERROR, systemFallbackAvailable = true)
+                assertEquals(0f, manager.meterLevel.value, 1e-6f)
+            }
+        } finally {
+            withContext(mainDispatcher) { manager.destroy() }
+            scope.cancel()
+            inferExecutor.shutdown()
+            inferExecutor.awaitTermination(5, TimeUnit.SECONDS)
+            mainExecutor.shutdown()
+            mainExecutor.awaitTermination(5, TimeUnit.SECONDS)
+        }
+    }
+
     private fun resolveAsrAssetDir(): File {
         val candidates = listOf(
             File("src/main/assets/asr"),

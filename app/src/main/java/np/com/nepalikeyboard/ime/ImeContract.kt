@@ -129,7 +129,6 @@ data class VoiceEnglishRevert(
 data class VoiceTypingState(
     val status: VoiceStatus = VoiceStatus.IDLE,
     val partialText: String = "",
-    val meterLevel: Float = 0f,
     val isSpeaking: Boolean = false,
     val errorCode: VoiceErrorCode? = null,
     val systemFallbackAvailable: Boolean = false,
