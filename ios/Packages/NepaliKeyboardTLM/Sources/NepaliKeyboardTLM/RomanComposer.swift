@@ -20,12 +20,16 @@ public struct CandidateChip: Equatable, Sendable, Identifiable {
 /// Abstract text document sink matching `UITextDocumentProxy` so composing logic is 100% unit-testable off-device.
 public protocol TextDocumentSink: AnyObject {
     var documentContextBeforeInput: String? { get }
+    var documentContextAfterInput: String? { get }
+    var selectedText: String? { get }
     func insertText(_ text: String)
     func deleteBackward()
     func adjustTextPosition(byCharacterOffset offset: Int)
 }
 
 public extension TextDocumentSink {
+    var documentContextAfterInput: String? { nil }
+    var selectedText: String? { nil }
     func adjustTextPosition(byCharacterOffset offset: Int) {}
 }
 
