@@ -81,7 +81,7 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text("100% Offline & Private")
                     .font(.headline)
-                Text("Runs entirely on-device with Allow Full Access turned OFF. Zero network requests or telemetry.")
+                Text("Core typing runs entirely on-device with Allow Full Access OFF. Turning Full Access ON is optional and only enables local voice dictation handoff—zero network requests or telemetry.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -100,7 +100,7 @@ struct ContentView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Nepali Voice Dictation")
                         .font(.headline)
-                    Text("Dictate in Nepali or Nepanglish and send the transcript directly to the keyboard.")
+                    Text("Dictate in Nepali or Nepanglish. Enable optional Full Access for one-tap keyboard handoff, or copy transcripts manually.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -131,7 +131,7 @@ struct ContentView: View {
             }
 
             setupRow(number: "1", title: "Open Keyboard Settings", detail: "Go to Settings → General → Keyboard → Keyboards.")
-            setupRow(number: "2", title: "Add Nepali Keyboard", detail: "Tap Add New Keyboard… and choose Nepali Keyboard. Leave Full Access OFF.")
+            setupRow(number: "2", title: "Add Nepali Keyboard", detail: "Tap Add New Keyboard… and choose Nepali Keyboard. Full Access is optional—turn it ON only if you want voice dictation handoff.")
             setupRow(number: "3", title: "Switch with the Globe Key", detail: "Tap 🌐 in Messages, Notes, or the test box below to type Romanized Nepali.")
 
             Button {
@@ -158,7 +158,7 @@ struct ContentView: View {
                 Text("Keyboard Settings")
                     .font(.headline)
                 Spacer()
-                Text("Full Access OFF")
+                Text("Full Access Optional")
                     .font(.caption.weight(.semibold))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
@@ -166,7 +166,7 @@ struct ContentView: View {
                     .background(Capsule().fill(Color.teal.opacity(0.15)))
             }
 
-            Text("Theme, Padayog, Chat Slang, Numerals, and Haptic Feedback are saved locally inside the keyboard extension so Allow Full Access stays OFF.")
+            Text("Theme, Padayog, Chat Slang, Numerals, and Haptic Feedback work offline inside the keyboard extension—no Full Access required.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
 

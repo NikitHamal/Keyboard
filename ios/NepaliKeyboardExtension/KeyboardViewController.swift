@@ -357,6 +357,12 @@ final class KeyboardExtensionViewModel: ObservableObject {
     }
 
     func refreshPendingDictation() {
+        guard hasFullAccess else {
+            if pendingDictationTranscript != nil {
+                pendingDictationTranscript = nil
+            }
+            return
+        }
         let pending = dictationStore.pendingTranscript()
         if pendingDictationTranscript != pending {
             pendingDictationTranscript = pending

@@ -1,7 +1,46 @@
+import Foundation
 import XCTest
 @testable import NepaliKeyboardTLM
 
 final class DictationHandoffAndKeepTests: XCTestCase {
+    private static func iosDirectoryURL() -> URL {
+        // #filePath = <repo>/ios/Packages/NepaliKeyboardTLM/Tests/NepaliKeyboardTLMTests/DictationHandoffAndKeepTests.swift
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // NepaliKeyboardTLMTests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // NepaliKeyboardTLM
+            .deletingLastPathComponent() // Packages
+            .deletingLastPathComponent() // ios
+    }
+
+    func testKeyboardExtensionInfoPlistEnablesRequestsOpenAccess() throws {
+        let infoPlistURL = Self.iosDirectoryURL()
+            .appendingPathComponent("NepaliKeyboardExtension/Info.plist")
+        let data = try Data(contentsOf: infoPlistURL)
+        let plist = try XCTUnwrap(
+            PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any]
+        )
+        let nsExtension = try XCTUnwrap(plist["NSExtension"] as? [String: Any])
+        let attributes = try XCTUnwrap(nsExtension["NSExtensionAttributes"] as? [String: Any])
+        XCTAssertEqual(attributes["RequestsOpenAccess"] as? Bool, true)
+
+        let suiteName = "np.com.nepalikeyboard.test.roundtrip.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let store = DictationHandoffStore(defaults: defaults)
+        let saved = store.saveFinalTranscript(
+            text: "नमस्ते, आज मौसम राम्रो छ",
+            originalDevanagariText: "नमस्ते, आज मौसम राम्रो छ",
+            englishKeepCount: 0,
+            ttl: 120
+        )
+        XCTAssertNotNil(saved)
+        XCTAssertEqual(store.pendingTranscript()?.text, "नमस्ते, आज मौसम राम्रो छ")
+        XCTAssertEqual(store.consumePendingTranscript()?.text, "नमस्ते, आज मौसम राम्रो छ")
+        XCTAssertNil(store.pendingTranscript())
+    }
+
     func testEnglishKeepPostprocessorRestoresConfigAndCuratedTerms() throws {
         let json = """
         {

@@ -260,6 +260,7 @@ final class DictationSessionController: ObservableObject {
 struct DictationView: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var controller = DictationSessionController()
+    @State private var didCopyTranscript: Bool = false
     let autoStart: Bool
 
     var body: some View {
@@ -305,6 +306,11 @@ struct DictationView: View {
         }
         .onDisappear {
             controller.stopListening()
+        }
+        .onChange(of: controller.phase) { phase in
+            if phase != .saved {
+                didCopyTranscript = false
+            }
         }
     }
 
@@ -388,12 +394,28 @@ struct DictationView: View {
 
         case .saved:
             VStack(spacing: 10) {
-                Label("Ready to insert! Return to your app and tap Insert on the keyboard banner.", systemImage: "checkmark.circle.fill")
+                Label("Ready to insert! Return to your app and tap Insert on the keyboard banner, or copy the transcript below.", systemImage: "checkmark.circle.fill")
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(.teal)
                     .multilineTextAlignment(.center)
+                Button {
+                    let text = controller.displayTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !text.isEmpty {
+                        UIPasteboard.general.string = text
+                        didCopyTranscript = true
+                    }
+                } label: {
+                    Label(
+                        didCopyTranscript ? "Copied to Clipboard" : "Copy Transcript",
+                        systemImage: didCopyTranscript ? "checkmark" : "doc.on.doc"
+                    )
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .tint(.teal)
                 HStack(spacing: 12) {
                     Button {
+                        didCopyTranscript = false
                         controller.startDictation()
                     } label: {
                         Label("Dictate Again", systemImage: "mic.fill")

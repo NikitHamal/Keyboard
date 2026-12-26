@@ -307,10 +307,10 @@ struct KeyboardRootView: View {
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(palette.primaryChipBackground)
 
-            Text("Enable Full Access in Settings → Keyboards → Nepali Keyboard for voice dictation, or open the Nepali Keyboard app.")
+            Text("Allow Full Access is optional and only needed for voice dictation handoff. Enable it in Settings → Keyboards → Nepali Keyboard, or dictate in the app and Copy.")
                 .font(.caption2)
                 .foregroundStyle(palette.keyText)
-                .lineLimit(2)
+                .lineLimit(3)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             Button {
@@ -488,7 +488,11 @@ struct KeyboardRootView: View {
                 HStack(spacing: 4) {
                     Image(systemName: "checkmark.circle")
                         .font(.caption2)
-                    Text("Saved locally on-device · Full Access OFF")
+                    Text(
+                        viewModel.hasFullAccess
+                            ? "100% offline typing · Full Access ON (voice handoff)"
+                            : "Saved locally on-device · Full Access OFF"
+                    )
                         .font(.caption2)
                 }
                 .foregroundStyle(palette.subtleText)
