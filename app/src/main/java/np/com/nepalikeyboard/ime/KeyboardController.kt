@@ -172,6 +172,7 @@ internal class KeyboardController(
     )
 
     private var undo: UndoSnapshot? = null
+    private var suppressEnglishAutoCorrectForBuffer: String? = null
     private var swipeDeleteGestureActive = false
     private val textEditing = TextEditingSession(
         composer = composer,
@@ -327,6 +328,7 @@ internal class KeyboardController(
         textEditing.resetSelectionMode()
         clearWrite()
         clearUndo()
+        suppressEnglishAutoCorrectForBuffer = null
         showingSymbols = false
         symbolsAlt = false
         devanagariAlt = false
@@ -378,6 +380,7 @@ internal class KeyboardController(
         emojiSearchActive = false
         clearWrite()
         clearUndo()
+        suppressEnglishAutoCorrectForBuffer = null
         showingSymbols = false
         symbolsAlt = false
         composingPreview = ""
@@ -410,6 +413,7 @@ internal class KeyboardController(
         textEditing.resetSelectionMode()
         composer.reset(host.inputConnection)
         clearUndo()
+        suppressEnglishAutoCorrectForBuffer = null
         candidates = emptyList()
         composingPreview = ""
         justInsertedDanda = false
@@ -446,6 +450,7 @@ internal class KeyboardController(
         composer.reset(host.inputConnection)
         composer.clearBuffer()
         clearUndo()
+        suppressEnglishAutoCorrectForBuffer = null
         candidates = emptyList()
         composingPreview = ""
         justInsertedDanda = false
@@ -745,9 +750,11 @@ internal class KeyboardController(
                 addSpaceAfter = false,
                 devanagariDigits = false,
             )
+            undo = appendTrailingToAutocorrectUndo(undo, text)
             afterLiteralCommit(text)
             return
         }
+        suppressEnglishAutoCorrectForBuffer = null
 
         if (!composer.hasRomanInput) {
             val preceding = composer.trailingAsciiWordAtCaret(ic)
@@ -796,6 +803,7 @@ internal class KeyboardController(
             text
         }
         composer.commitText(ic, out, addSpaceAfter = false, devanagariDigits = false)
+        undo = appendTrailingToAutocorrectUndo(undo, out)
         justInsertedDanda = out == "\u0964" && mode == KeyboardMode.ROMAN
         afterLiteralCommit(out)
     }
@@ -808,6 +816,7 @@ internal class KeyboardController(
             commitRoman(ic, correctedWord = null, transliterate = isTransliterationPunctuation(text))
         }
         composer.commitText(ic, text, addSpaceAfter = false, devanagariDigits = false)
+        undo = appendTrailingToAutocorrectUndo(undo, text)
         justInsertedDanda = false
         afterLiteralCommit(text)
     }
@@ -827,6 +836,7 @@ internal class KeyboardController(
             completeSpace(ic, waitMs = SPACE_WAIT_MS)
             return
         }
+        clearSymbolsOnSpace()
         // Double-space punctuation: ". " after an English ASCII letter/digit, or danda + space after Devanagari.
         val before = composer.readTextBefore(ic, 2)
         val doubleSpace = doubleSpacePunctuation(mode, host.editorDescriptor, before)
@@ -865,6 +875,7 @@ internal class KeyboardController(
     }
 
     private fun handleBackspace() {
+        val activeUndo = undo
         clearUndo()
         dismissRecentClipboardChip()
         justInsertedDanda = false
@@ -880,9 +891,27 @@ internal class KeyboardController(
             refreshCandidates()
             return
         }
+        // 0.5. Single-tap Backspace immediately after an automatic correction restores the
+        //      original typed text literally without reopening composition.
+        if (shouldRevertAutoCorrectOnBackspace(
+                activeUndo = activeUndo,
+                hasRomanInput = composer.hasRomanInput,
+                hasSelection = composer.hasSelection(ic),
+                sensitive = host.editorDescriptor.sensitive,
+            ) &&
+            revertAutoCorrect(ic, activeUndo!!)
+        ) {
+            composingPreview = ""
+            candidates = emptyList()
+            lastCommittedWord = null
+            updateShiftAfterEdit()
+            refreshCandidates()
+            return
+        }
         // 1. Uncommitted romanized text: delete inside the buffer and keep literal
         //    Roman text in the composing region.
         if (composer.hasRomanInput) {
+            suppressEnglishAutoCorrectForBuffer = null
             composer.backspaceRoman(ic)
             if (composer.hasRomanInput) {
                 val roman = composer.romanText()
@@ -906,17 +935,20 @@ internal class KeyboardController(
         composingPreview = ""
         val deleted = composer.deleteClusterAndReturn(ic)
         if (usesComposition(host.editorDescriptor)) {
-            if (mode == KeyboardMode.ROMAN && deleted == " ") {
-                val trailing = composer.readTextBefore(ic, CONTEXT_LOOKBACK)?.let { composer.trailingWord(it) }
-                if (trailing != null) {
-                    val roman = composer.popRecentCommitIfMatches(trailing)
-                    if (roman != null && composer.reopenComposition(ic, trailing, roman)) {
-                        composingPreview = trailing
-                        seedRomanCandidates(roman, trailing)
-                        publish()
-                        refreshCandidates()
-                        return
+            if ((mode == KeyboardMode.ROMAN || mode == KeyboardMode.ENGLISH) && deleted == " ") {
+                val reopened = reopenRecentCommitAfterSpace(mode, composer, ic)
+                if (reopened != null) {
+                    val (roman, composing) = reopened
+                    suppressEnglishAutoCorrectForBuffer = if (mode == KeyboardMode.ENGLISH && roman != reopened.third) {
+                        roman
+                    } else {
+                        null
                     }
+                    composingPreview = composing
+                    seedRomanCandidates(roman, composing)
+                    publish()
+                    refreshCandidates()
+                    return
                 }
             }
             if (deleted != null) {
@@ -970,15 +1002,25 @@ internal class KeyboardController(
             } else {
                 null
             }
+            val suppressed = suppressEnglishAutoCorrectForBuffer == roman
+            suppressEnglishAutoCorrectForBuffer = null
             val payload = resolveEnglishCommitPayload(
                 buffer = roman,
                 correctedWord = correctedWord,
-                allowAutoCorrect = transliterate && snapshot.autoCorrect && editor.autoCorrectAllowed,
+                allowAutoCorrect = transliterate && snapshot.autoCorrect && editor.autoCorrectAllowed && !suppressed,
                 lexicon = runtime.englishLexicon,
                 precomputedAutoCorrection = precomputedCorrection,
                 isPersonalWord = ::isPersonalEnglishWord,
             )
             composer.commitComposition(ic, payload, addSpaceAfter = addSpaceAfter)
+            undo = buildEnglishAutocorrectUndo(
+                originalBuffer = roman,
+                committedPayload = payload,
+                correctedWord = correctedWord,
+                transliterate = transliterate,
+                sensitive = editor.sensitive,
+                addSpaceAfter = addSpaceAfter,
+            )
             val previous = lastCommittedWord
             learnWord(payload, roman = "")
             if (canLearnInEditor(editor) && previous != null && previous != payload) {
@@ -991,6 +1033,7 @@ internal class KeyboardController(
         val shouldTransliterate = correctedWord == null && transliterate && snapshot.autoTransliterate && !keepsLatin(roman)
         spaceWaitMs = waitMs
         val best = if (shouldTransliterate) tlmBest(roman) else null
+        val commitFormResolution = if (shouldTransliterate && best == null) resolveBestCommitForm() else null
         val payload = resolveRomanCommitPayload(
             roman = roman,
             composingFieldText = composer.composingFieldText(roman),
@@ -999,7 +1042,7 @@ internal class KeyboardController(
             autoTransliterate = snapshot.autoTransliterate,
             keepLatin = keepsLatin(roman),
             tlmBestText = best?.text,
-            bestCommitForm = if (shouldTransliterate && best == null) bestCommitForm() else null,
+            bestCommitForm = commitFormResolution?.text,
             phoneticFallback = if (shouldTransliterate && best == null) {
                 composer.previewTransliteration(usesDevanagariNumerals())
             } else {
@@ -1021,6 +1064,14 @@ internal class KeyboardController(
         }
         lastCommittedWord = payload
         composingPreview = ""
+        if (commitFormResolution != null && commitFormResolution.autoCorrected && payload == commitFormResolution.text) {
+            undo = buildAutoCorrectUndoSnapshot(
+                originalText = commitFormResolution.originalText,
+                committedText = payload,
+                addSpaceAfter = addSpaceAfter,
+                sensitive = editor.sensitive,
+            )
+        }
         return payload
     }
 
@@ -1050,27 +1101,45 @@ internal class KeyboardController(
      *
      * Sensitive fields never reach either tier.
      */
-    private fun bestCommitForm(): String? {
+    private data class CommitFormResolution(
+        val text: String,
+        val autoCorrected: Boolean,
+        val originalText: String = "",
+    )
+
+    private fun bestCommitForm(): String? = resolveBestCommitForm()?.text
+
+    private fun resolveBestCommitForm(): CommitFormResolution? {
         val editor = host.editorDescriptor
         if (!snapshot.autoTransliterate) return null
         if (runtime.tlm != null && !editor.sensitive) return null
         if (editor.sensitive) return null
         val roman = composer.romanText()
-        if (keepsLatin(roman)) return roman
+        if (keepsLatin(roman)) return CommitFormResolution(text = roman, autoCorrected = false)
         val transliteration = composer.previewTransliteration(usesDevanagariNumerals(editor))
         if (transliteration.isEmpty()) return null
         val lexicon = runtime.lexicon ?: return null
 
         if (snapshot.showSuggestions && !composer.isDigitOnlyBuffer()) {
             val exact = lexicon.entryForRoman(composer.romanText().lowercase())
-            if (exact != null && exact.word != transliteration) return exact.word
+            if (exact != null && exact.word != transliteration) {
+                return CommitFormResolution(text = exact.word, autoCorrected = false)
+            }
         }
         if (!snapshot.autoCorrect || !editor.autoCorrectAllowed) return null
         if (lexicon.isKnownWord(transliteration)) return null
         for (index in candidates.indices) {
             val candidate = candidates[index]
             if (candidate.kind != CandidateKind.LEXICAL && candidate.kind != CandidateKind.PERSONAL) continue
-            return if (candidate.text == transliteration) null else candidate.text
+            return if (candidate.text == transliteration) {
+                null
+            } else {
+                CommitFormResolution(
+                    text = candidate.text,
+                    autoCorrected = true,
+                    originalText = transliteration,
+                )
+            }
         }
         return null
     }
@@ -1091,6 +1160,7 @@ internal class KeyboardController(
     private fun completeSpace(ic: InputConnection, waitMs: Long) {
         spaceWaitMs = waitMs
         commitRoman(ic, correctedWord = null, addSpaceAfter = true, transliterate = true)
+        clearSymbolsOnSpace()
         updateShiftAfterEdit()
         refreshCandidates()
     }
@@ -1160,6 +1230,7 @@ internal class KeyboardController(
     override fun onCandidateSelected(candidate: Candidate) {
         flushPendingSpace()
         clearUndo()
+        suppressEnglishAutoCorrectForBuffer = null
         dismissRecentClipboardChip()
         val ic = host.inputConnection ?: return
         if (candidate.kind == CandidateKind.HANDWRITING) {
@@ -1311,6 +1382,7 @@ internal class KeyboardController(
             if (composer.hasRomanInput) commitRoman(ic, correctedWord = null)
         }
         mode = next
+        suppressEnglishAutoCorrectForBuffer = null
         showingSymbols = false
         symbolsAlt = false
         devanagariAlt = false
@@ -1324,6 +1396,29 @@ internal class KeyboardController(
         clearWrite()
         publish(layout = layoutForCurrentState())
         refreshCandidates()
+    }
+
+    private fun clearSymbolsOnSpace() {
+        if (showingSymbols) {
+            showingSymbols = false
+            symbolsAlt = false
+        }
+    }
+
+    override fun onSymbolsSlideStarted() {
+        if (!showingSymbols || symbolsAlt) {
+            showingSymbols = true
+            symbolsAlt = false
+            publish(layout = layoutForCurrentState())
+        }
+    }
+
+    override fun onSymbolsSlideEnded() {
+        if (showingSymbols || symbolsAlt) {
+            showingSymbols = false
+            symbolsAlt = false
+            publish(layout = layoutForCurrentState())
+        }
     }
 
     private fun toggleSymbolsPage() {
@@ -1478,6 +1573,9 @@ internal class KeyboardController(
                     leftContext = leftContext(),
                     smartUtilitiesEnabled = utilitiesEnabled,
                     emojiSuggestionsEnabled = emojiEnabled,
+                    autoCorrectEnabled = snapshot.autoCorrect &&
+                        editor.autoCorrectAllowed &&
+                        suppressEnglishAutoCorrectForBuffer != roman,
                 )
             } else {
                 engine.submitRoman(
@@ -1693,10 +1791,22 @@ internal class KeyboardController(
         swipeDeleteGestureActive = false
     }
 
+    private fun appendAutoCorrectSeparator(separator: String) {
+        val active = undo ?: return
+        val updated = appendAutoCorrectUndoSeparator(active, separator)
+        if (updated != active) {
+            undo = updated
+        }
+    }
+
+    private fun revertAutoCorrect(ic: InputConnection, active: UndoSnapshot): Boolean =
+        revertAutoCorrectSnapshot(composer, ic, active)
+
     override fun onUndoRequested() {
         flushPendingSpace()
         val active = undo ?: return
         clearUndo()
+        suppressEnglishAutoCorrectForBuffer = null
         if (host.editorDescriptor.sensitive) {
             publish()
             return
@@ -1741,6 +1851,10 @@ internal class KeyboardController(
                         addSpaceAfter = false,
                     )
                 }
+            }
+
+            UndoKind.AUTOCORRECT -> {
+                applyAutocorrectUndo(composer, ic, active)
             }
         }
         lastCommittedWord = null
@@ -2979,6 +3093,135 @@ internal class KeyboardController(
             return precomputedAutoCorrection ?: buffer
         }
 
+        internal fun buildAutoCorrectUndoSnapshot(
+            originalText: String,
+            committedText: String,
+            addSpaceAfter: Boolean,
+            sensitive: Boolean,
+        ): UndoSnapshot? {
+            if (sensitive || originalText.isEmpty() || committedText.isEmpty() || committedText == originalText) {
+                return null
+            }
+            val committedWithSeparator = if (addSpaceAfter) "$committedText " else committedText
+            return UndoSnapshot(
+                kind = UndoKind.AUTOCORRECT,
+                originalText = originalText,
+                replacementText = committedWithSeparator,
+            )
+        }
+
+        internal fun appendAutoCorrectUndoSeparator(
+            snapshot: UndoSnapshot?,
+            separator: String,
+        ): UndoSnapshot? {
+            if (snapshot == null || snapshot.kind != UndoKind.AUTOCORRECT || separator.isEmpty()) {
+                return snapshot
+            }
+            val updatedReplacement = snapshot.replacementText + separator
+            return snapshot.copy(
+                replacementText = updatedReplacement,
+                replacementLength = updatedReplacement.length,
+            )
+        }
+
+        internal fun buildEnglishAutocorrectUndo(
+            originalBuffer: String,
+            committedPayload: String,
+            correctedWord: String?,
+            transliterate: Boolean,
+            sensitive: Boolean,
+            addSpaceAfter: Boolean,
+        ): UndoSnapshot? {
+            if (sensitive || !transliterate || correctedWord != null) return null
+            if (originalBuffer.isEmpty() || committedPayload.isEmpty() || committedPayload == originalBuffer) return null
+            return UndoSnapshot(
+                kind = UndoKind.AUTOCORRECT,
+                originalText = originalBuffer,
+                replacementText = committedPayload,
+                trailingSpace = addSpaceAfter,
+            )
+        }
+
+        internal fun appendTrailingToAutocorrectUndo(
+            snapshot: UndoSnapshot?,
+            trailing: String,
+        ): UndoSnapshot? {
+            if (snapshot == null || trailing.isEmpty()) return snapshot
+            if (snapshot.kind != UndoKind.AUTOCORRECT || snapshot.trailingSpace) return snapshot
+            val updatedReplacement = snapshot.replacementText + trailing
+            return snapshot.copy(
+                originalText = snapshot.originalText + trailing,
+                replacementText = updatedReplacement,
+                replacementLength = updatedReplacement.length,
+            )
+        }
+
+        internal fun shouldRevertAutoCorrectOnBackspace(
+            activeUndo: UndoSnapshot?,
+            hasRomanInput: Boolean,
+            hasSelection: Boolean,
+            sensitive: Boolean,
+        ): Boolean =
+            activeUndo != null &&
+                activeUndo.kind == UndoKind.AUTOCORRECT &&
+                !hasRomanInput &&
+                !hasSelection &&
+                !sensitive
+
+        internal fun revertAutoCorrectSnapshot(
+            composer: CompositionController,
+            ic: InputConnection,
+            active: UndoSnapshot,
+        ): Boolean {
+            if (active.kind != UndoKind.AUTOCORRECT) return false
+            val expected = if (active.trailingSpace) "${active.replacementText} " else active.replacementText
+            if (expected.isEmpty()) return false
+            if (composer.leftContextText(ic, expected.length) != expected) return false
+            composer.replaceBeforeCaret(
+                ic = ic,
+                deleteChars = expected.length,
+                replacement = active.originalText,
+                addSpaceAfter = false,
+            )
+            return true
+        }
+
+        internal fun applyAutocorrectUndo(
+            composer: CompositionController,
+            ic: InputConnection,
+            snapshot: UndoSnapshot,
+        ): Boolean {
+            if (snapshot.kind != UndoKind.AUTOCORRECT) return false
+            val expected = if (snapshot.trailingSpace) "${snapshot.replacementText} " else snapshot.replacementText
+            if (expected.isEmpty()) return false
+            val before = composer.leftContextText(ic, expected.length)
+            if (before != expected) return false
+            composer.replaceBeforeCaret(
+                ic = ic,
+                deleteChars = expected.length,
+                replacement = snapshot.originalText,
+                addSpaceAfter = snapshot.trailingSpace,
+            )
+            return true
+        }
+
+        internal fun reopenRecentCommitAfterSpace(
+            mode: KeyboardMode,
+            composer: CompositionController,
+            ic: InputConnection,
+        ): Triple<String, String, String>? {
+            val before = composer.readTextBefore(ic, CONTEXT_LOOKBACK) ?: return null
+            val trailing = when (mode) {
+                KeyboardMode.ENGLISH -> extractWordPrefix(before, KeyboardMode.ENGLISH)
+                KeyboardMode.ROMAN -> composer.trailingWord(before)
+                KeyboardMode.NATIVE -> null
+            } ?: return null
+            if (mode == KeyboardMode.ENGLISH && composer.hasWordCharAfterCaret(ic)) return null
+            val roman = composer.popRecentCommitIfMatches(trailing) ?: return null
+            val composing = if (mode == KeyboardMode.ENGLISH) roman else trailing
+            if (!composer.reopenComposition(ic, trailing, roman, composing)) return null
+            return Triple(roman, composing, trailing)
+        }
         private fun EditorKind.isNumericPadKind(): Boolean = when (this) {
             EditorKind.NUMBER, EditorKind.DECIMAL, EditorKind.PHONE, EditorKind.DATE, EditorKind.TIME -> true
             else -> false

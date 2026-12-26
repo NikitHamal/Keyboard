@@ -177,6 +177,9 @@ enum class UndoKind {
 
     /** English-keep restoration applied to a voice transcript (one-tap revert to Devanagari). */
     VOICE_ENGLISH_KEEP,
+
+    /** Automatic spelling correction applied on Space or punctuation commit. */
+    AUTOCORRECT,
 }
 
 /**
@@ -187,16 +190,18 @@ enum class UndoKind {
 @Immutable
 data class UndoSnapshot(
     val kind: UndoKind,
-    /** Text to restore: deleted substring for [UndoKind.SWIPE_DELETE], or original tool target for [UndoKind.WRITE_REPLACE]. */
+    /** Text to restore: deleted substring for [UndoKind.SWIPE_DELETE], original tool target for [UndoKind.WRITE_REPLACE], or original typed text for [UndoKind.AUTOCORRECT]. */
     val originalText: String,
     /** Absolute start offset in the document where a writing-tool replacement was written. */
     val startOffset: Int = 0,
-    /** Replacement text written by a writing tool, used to verify the field before reverting. */
+    /** Replacement text written into the field, used to verify the field before reverting. */
     val replacementText: String = "",
     /** Length of the replacement text written into the field. */
     val replacementLength: Int = replacementText.length,
     /** True when the original writing-tool target was a selection rather than the whole field. */
     val selection: Boolean = false,
+    /** True when a trailing space was committed after [replacementText] (used by [UndoKind.AUTOCORRECT]). */
+    val trailingSpace: Boolean = false,
 )
 
 /**
@@ -314,6 +319,12 @@ interface ImeKeySink {
 
     /** Swipe-to-delete: [words] word clusters consumed. */
     fun onSwipeDelete(words: Int)
+
+    /** User pressed `?123` and slid past touch slop to temporarily open the symbols layer. */
+    fun onSymbolsSlideStarted() = Unit
+
+    /** User finished a temporary `?123` press-and-slide gesture; return to the letter layer. */
+    fun onSymbolsSlideEnded() = Unit
 
     /** Gesture finished (used to settle preview state). */
     fun onGestureFinished()

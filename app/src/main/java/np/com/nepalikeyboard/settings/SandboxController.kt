@@ -707,6 +707,22 @@ class SandboxController(
         publish()
     }
 
+    override fun onSymbolsSlideStarted() {
+        if (!showingSymbols || symbolsAlt) {
+            showingSymbols = true
+            symbolsAlt = false
+            publish(layout = layoutForCurrentState())
+        }
+    }
+
+    override fun onSymbolsSlideEnded() {
+        if (showingSymbols || symbolsAlt) {
+            showingSymbols = false
+            symbolsAlt = false
+            publish(layout = layoutForCurrentState())
+        }
+    }
+
     override fun onGestureFinished() = Unit
 
     // -----------------------------------------------------------------------
@@ -752,11 +768,19 @@ class SandboxController(
         afterInsert(out)
     }
 
+    private fun clearSymbolsOnSpace(): Boolean {
+        if (!showingSymbols && !symbolsAlt) return false
+        showingSymbols = false
+        symbolsAlt = false
+        return true
+    }
+
     private fun handleSpace() {
+        val exitedSymbols = clearSymbolsOnSpace()
         if (roman.isNotEmpty()) {
             commitRoman(corrected = null, transliterate = true)
             insert(" ")
-            afterInsert(" ")
+            afterInsert(" ", refreshLayout = exitedSymbols)
             return
         }
         val doubleSpace = resolveSandboxDoubleSpace(
@@ -774,7 +798,7 @@ class SandboxController(
             return
         }
         insert(" ")
-        afterInsert(" ")
+        afterInsert(" ", refreshLayout = exitedSymbols)
     }
 
     private fun handleEnter() {
@@ -941,13 +965,15 @@ class SandboxController(
         setCaret(position + text.length)
     }
 
-    private fun afterInsert(text: String) {
+    private fun afterInsert(text: String, refreshLayout: Boolean = false) {
         val trimmed = text.trimEnd(' ')
         val boundary = (text.length == 1 && (
             text[0] == '.' || text[0] == '!' || text[0] == '?' || text[0] == Devanagari.DANDA || text[0] == '\n'
             )) || (trimmed.length == 1 && (trimmed[0] == '.' || trimmed[0] == Devanagari.DANDA))
         if (boundary) {
             shift = if (snapshot.autoCapitalize) ShiftState.AUTO else ShiftState.OFF
+            publish(layout = layoutForCurrentState())
+        } else if (refreshLayout) {
             publish(layout = layoutForCurrentState())
         } else {
             publish()
