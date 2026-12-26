@@ -46,12 +46,10 @@
 
     <string name="handwriting_title">हस्तलेखन</string>
     <string name="handwriting_status_ready">देवनागरीमा लेख्नुहोस्</string>
-    <string name="handwriting_status_error">हस्तलेखन त्रुटि</string>
     <string name="handwriting_canvas_description">देवनागरी हस्तलेखन प्याड</string>
     <string name="handwriting_hint_draw">यहाँ देवनागरी अक्षर लेख्नुहोस्…</string>
     <string name="handwriting_undo">अन्तिम रेखा हटाउनुहोस्</string>
     <string name="handwriting_clear">प्याड सफा गर्नुहोस्</string>
-    <string name="handwriting_error_recognition">रेखाहरू पहिचान गर्न सकिएन। प्याड सफा गरेर फेरि लेख्नुहोस्।</string>
 
     <string name="voice_title">भ्वाइस टाइपिङ</string>
     <string name="voice_status_download_needed">मोडेल डाउनलोड भएको छैन</string>
@@ -68,7 +66,9 @@
     <string name="voice_download_action">डाउनलोड (~३० MB)</string>
     <string name="voice_downloading_progress">भ्वाइस मोडेल डाउनलोड हुँदै… %1$d / %2$d MB</string>
     <string name="voice_downloading_hint">एकपटक मात्र डाउनलोड गर्नुपर्छ। त्यसपछि भ्वाइस टाइपिङ पूर्ण रूपमा अफलाइन चल्छ।</string>
-    <string name="voice_waiting_wifi_hint">वाइ-फाइमा जडान गर्नुहोस् वा आवाज टाइप सेटिङमा वाइ-फाइ मात्र बन्द गर्नुहोस्।</string>
+    <string name="voice_waiting_wifi_hint">वाइ-फाइमा जडान गर्नुहोस् वा मोबाइल डेटामा जारी राख्नुहोस्।</string>
+    <string name="voice_use_mobile_data">मोबाइल डेटा प्रयोग गर्नुहोस्</string>
+    <string name="voice_open_settings">भ्वाइस सेटिङ</string>
     <string name="voice_permission_body">छिटो र अफलाइन नेपाली भ्वाइस टाइपिङका लागि माइक्रोफोन अनुमति दिनुहोस्। तपाईंको आवाज फोनमै रहन्छ।</string>
     <string name="voice_permission_allow">माइक अनुमति दिनुहोस्</string>
     <string name="voice_done">सकियो</string>
@@ -118,6 +118,7 @@
     <string name="clipboard_paste_chip_desc">%1$s टाँस्नुहोस्</string>
 
     <string name="emoji_search_hint">इमोजी खोज्नुहोस्</string>
+    <string name="emoji_suggestion_chip_desc">%1$s इमोजी राख्नुहोस्</string>
     <string name="emoji_empty">खोजीसँग मिल्ने इमोजी भेटिएन।</string>
     <string name="emoji_category_recent">भर्खरका</string>
     <string name="emoji_category_smileys">अनुहार</string>
@@ -184,6 +185,8 @@
     <string name="setting_one_handed_desc">बूढी औँलाले सहजै टाइप गर्न किबोर्डलाई एक छेउमा सार्नुहोस्।</string>
     <string name="setting_suggestions">सुझाव र अनुमान</string>
     <string name="setting_suggestions_desc">किबोर्डमाथि शब्द सुझाव पट्टी देखाउनुहोस्।</string>
+    <string name="setting_emoji_suggestions">इमोजी सुझावहरू</string>
+    <string name="setting_emoji_suggestions_desc">टाइप गर्दा सुझाव पट्टीमा मिल्दो इमोजी देखाउनुहोस्।</string>
     <string name="setting_smart_utilities">नेपाली स्मार्ट सुविधाहरू</string>
     <string name="setting_smart_utilities_desc">विक्रम संवत् मिति, रुपैयाँको अक्षर रूप र जग्गा नाप रूपान्तरणका सुझाव देखाउनुहोस्।</string>
     <string name="setting_auto_capitalization">स्वतः ठूलो अक्षर</string>

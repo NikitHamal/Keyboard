@@ -4,6 +4,7 @@ import np.com.nepalikeyboard.R
 import np.com.nepalikeyboard.ime.VoiceErrorCode
 import np.com.nepalikeyboard.ime.VoiceStatus
 import np.com.nepalikeyboard.ime.VoiceTypingState
+import np.com.nepalikeyboard.settings.resolveAedDownloadErrorMessageRes
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -27,6 +28,7 @@ class VoicePanelStateTest {
         assertEquals(R.string.voice_model_status_waiting_wifi, display.bodyRes)
         assertEquals(R.string.voice_waiting_wifi_hint, display.hintRes)
         assertTrue(display.mutedProgress)
+        assertTrue(display.showWifiWaitActions)
     }
 
     @Test
@@ -45,6 +47,7 @@ class VoicePanelStateTest {
         assertEquals(R.string.voice_downloading_progress, display.bodyRes)
         assertEquals(R.string.voice_downloading_hint, display.hintRes)
         assertFalse(display.mutedProgress)
+        assertFalse(display.showWifiWaitActions)
     }
 
     @Test
@@ -60,6 +63,26 @@ class VoicePanelStateTest {
         assertEquals(
             R.string.voice_error_download_network,
             voiceErrorMessageRes(VoiceErrorCode.DOWNLOAD_NETWORK_ERROR),
+        )
+    }
+
+    @Test
+    fun resolveAedDownloadErrorMessageRes_mapsTypedCodesAndFallsBackToLocalizedDefault() {
+        assertEquals(
+            R.string.voice_error_download_network,
+            resolveAedDownloadErrorMessageRes(VoiceErrorCode.DOWNLOAD_NETWORK_ERROR),
+        )
+        assertEquals(
+            R.string.voice_error_download_server,
+            resolveAedDownloadErrorMessageRes(VoiceErrorCode.DOWNLOAD_HTTP_ERROR),
+        )
+        assertEquals(
+            R.string.voice_error_download_integrity,
+            resolveAedDownloadErrorMessageRes(VoiceErrorCode.DOWNLOAD_INTEGRITY_FAILED),
+        )
+        assertEquals(
+            R.string.voice_accuracy_error_default,
+            resolveAedDownloadErrorMessageRes(null),
         )
     }
 }
