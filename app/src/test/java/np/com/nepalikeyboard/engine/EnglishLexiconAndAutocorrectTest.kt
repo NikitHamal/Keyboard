@@ -386,7 +386,7 @@ class EnglishLexiconAndAutocorrectTest {
         )
         assertEquals(
             UndoSnapshot(
-                kind = UndoKind.AUTO_CORRECT,
+                kind = UndoKind.AUTOCORRECT,
                 originalText = "teh",
                 replacementText = "the ",
                 replacementLength = 4,
@@ -404,7 +404,7 @@ class EnglishLexiconAndAutocorrectTest {
         val punctSnapshot = KeyboardController.appendAutoCorrectUndoSeparator(wordOnlySnapshot, ".")
         assertEquals(
             UndoSnapshot(
-                kind = UndoKind.AUTO_CORRECT,
+                kind = UndoKind.AUTOCORRECT,
                 originalText = "recieve",
                 replacementText = "receive.",
                 replacementLength = 8,
@@ -421,7 +421,7 @@ class EnglishLexiconAndAutocorrectTest {
         )
         assertEquals(
             UndoSnapshot(
-                kind = UndoKind.AUTO_CORRECT,
+                kind = UndoKind.AUTOCORRECT,
                 originalText = "नेपल",
                 replacementText = "नेपाल ",
                 replacementLength = "नेपाल ".length,
@@ -453,7 +453,7 @@ class EnglishLexiconAndAutocorrectTest {
     @Test
     fun shouldRevertAutoCorrectOnBackspaceGuardsRomanSelectionSensitiveAndKind() {
         val autoCorrectUndo = UndoSnapshot(
-            kind = UndoKind.AUTO_CORRECT,
+            kind = UndoKind.AUTOCORRECT,
             originalText = "teh",
             replacementText = "the ",
         )
