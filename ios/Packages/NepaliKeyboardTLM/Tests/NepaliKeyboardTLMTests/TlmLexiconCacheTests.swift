@@ -236,7 +236,7 @@ final class TlmLexiconCacheTests: XCTestCase {
 
         XCTAssertEqual(result.engine.modelFingerprint, seqFp.value)
         XCTAssertNotNil(result.engine.prefixes, "prefixes.bin must validate against concurrent fingerprint")
-        XCTAssertEqual(result.engine.prefixes?.count, 4609)
+        XCTAssertEqual(result.engine.prefixes?.count, 4658)
     }
 
     func testLexiconCacheAtomicWriteCleanupAndResilience() throws {

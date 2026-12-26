@@ -610,6 +610,7 @@ private val ALT_TE_RE = Regex("^te(?=[sht])")
 private val ALT_VH_RE = Regex("vh?")
 private val ALT_IRAKHE_RE = Regex("irakhe")
 private val ALT_EY_RE = Regex("([bcdfghjklmnpqrstvwxz])ey(?=$|[bcdfghjklmnpqrstvwxz])")
+private val ALT_AY_AE_RE = Regex("([bcdfghjklmnpqrstvwxz])(?:ay|ae)$")
 private val ALT_CONS_W_RE = Regex("([bcdfghjklmnpqrstvxz])w$")
 private val ALT_SIX_RE = Regex("6(?=[aeiou])")
 private val ALT_SIX_N_RE = Regex("6(?=[nN])")
@@ -679,6 +680,7 @@ fun altRoman(w: String): String {
     }
     if (a.length >= 3) {
         a = ALT_EY_RE.replace(a, "$1e")
+        a = ALT_AY_AE_RE.replace(a, "$1e")
         if (a.any { it in "aeiou" }) a = ALT_CONS_W_RE.replace(a, "$1a")
     }
     return a
@@ -798,9 +800,17 @@ class HybridEngine(
 
     private fun lexCands(roman: String): LinkedHashMap<String, Pair<String, Int>> {
         val out = LinkedHashMap<String, Pair<String, Int>>(); val k = Keys.rkey(roman)
-        for (w in (lex.full[k] ?: emptyList<String>()).take(p.nFull)) out[w] = "lex" to lex.freq[w]!!
-        for (w in (lex.nn[Keys.nokey(k)] ?: emptyList<String>()).take(p.nNn)) if (w !in out) out[w] = "lex_nn" to lex.freq[w]!!
         val rl = roman.lowercase().filter { it in 'a'..'z' }
+        val keys = ArrayList<String>(4)
+        keys.add(k)
+        if ("gy" in rl && 'J' in k) keys.add(k.replace("J", "gy"))
+        if (rl.endsWith("oo") && !rl.endsWith("ooo") && k.endsWith("u")) {
+            for (x in keys.toList()) if (x.endsWith("u")) keys.add(x.dropLast(1) + "o")
+        }
+        for (kk in keys) {
+            for (w in (lex.full[kk] ?: emptyList<String>()).take(p.nFull)) if (w !in out) out[w] = "lex" to lex.freq[w]!!
+            for (w in (lex.nn[Keys.nokey(kk)] ?: emptyList<String>()).take(p.nNn)) if (w !in out) out[w] = "lex_nn" to lex.freq[w]!!
+        }
         for ((sr, sd) in suffixes) {
             if (rl.endsWith(sr) && rl.length - sr.length >= 2) {
                 val stemR = rl.dropLast(sr.length)

@@ -858,6 +858,7 @@ private let ALT_YE_RE = compileRegex("^ye(?=[a-z]{2})")
 private let ALT_TE_RE = compileRegex("^te(?=[sht])")
 private let ALT_IRAKHE_RE = compileRegex("irakhe")
 private let ALT_EY_RE = compileRegex("([bcdfghjklmnpqrstvwxz])ey(?=$|[bcdfghjklmnpqrstvwxz])")
+private let ALT_AY_AE_RE = compileRegex("([bcdfghjklmnpqrstvwxz])(?:ay|ae)$")
 private let ALT_CONS_W_RE = compileRegex("([bcdfghjklmnpqrstvxz])w$")
 private let ALT_VH_RE = compileRegex("vh?")
 private let ALT_SIX_RE = compileRegex("6(?=[aeiou])")
@@ -961,6 +962,7 @@ public func altRoman(_ w: String) -> String {
     }
     if a.scalarCount >= 3 {
         a = regexReplace(ALT_EY_RE, a, "$1e")
+        a = regexReplace(ALT_AY_AE_RE, a, "$1e")
         if a.utf8.contains(where: { $0 == UInt8(ascii: "a") || $0 == UInt8(ascii: "e") || $0 == UInt8(ascii: "i") || $0 == UInt8(ascii: "o") || $0 == UInt8(ascii: "u") }) {
             a = regexReplace(ALT_CONS_W_RE, a, "$1a")
         }
@@ -1136,13 +1138,24 @@ public final class HybridEngine {
     private func lexCands(_ roman: String) -> OrderedMap<String, (String, Int)> {
         var out = OrderedMap<String, (String, Int)>()
         let k = TlmKeys.rkey(roman)
-        for w in lexicon.fullWords(for: k, limit: p.nFull) {
-            out[w] = ("lex", lexicon.frequency(of: w) ?? 0)
-        }
-        for w in lexicon.nnWords(for: TlmKeys.nokey(k), limit: p.nNn) where !out.contains(w) {
-            out[w] = ("lex_nn", lexicon.frequency(of: w) ?? 0)
-        }
         let rl = asciiLower(roman)
+        var keys: [String] = [k]
+        if rl.scalarContains("gy") && k.scalarContains("J") {
+            keys.append(k.scalarReplacing("J", with: "gy"))
+        }
+        if rl.scalarEnds(with: "oo") && !rl.scalarEnds(with: "ooo") && k.scalarEnds(with: "u") {
+            for x in keys where x.scalarEnds(with: "u") {
+                keys.append(x.dropLastScalars(1) + "o")
+            }
+        }
+        for kk in keys {
+            for w in lexicon.fullWords(for: kk, limit: p.nFull) where !out.contains(w) {
+                out[w] = ("lex", lexicon.frequency(of: w) ?? 0)
+            }
+            for w in lexicon.nnWords(for: TlmKeys.nokey(kk), limit: p.nNn) where !out.contains(w) {
+                out[w] = ("lex_nn", lexicon.frequency(of: w) ?? 0)
+            }
+        }
         for (sr, sd) in suffixes {
             if rl.scalarEnds(with: sr) && rl.scalarCount - sr.scalarCount >= 2 {
                 let stemR = rl.dropLastScalars(sr.scalarCount)
