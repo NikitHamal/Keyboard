@@ -96,7 +96,7 @@ class TlmSuggestionParityTest {
     fun don_surfacesTopFiveSuggestionsIncludingBothDonAndDoonVariants() {
         val engine = loadRealEngine(usePrefixes = true)
 
-        val suggestion = engine.suggest("", "don", 7, byakaran = true, deep = false)
+        val suggestion = engine.suggest("", "don", 7, byakaran = true)
         assertTrue(
             "Expected at least 5 suggestions for 'don', got ${suggestion.words}",
             suggestion.words.size >= 5,
