@@ -823,6 +823,7 @@ internal class KeyboardController(
             completeSpace(ic, waitMs = SPACE_WAIT_MS)
             return
         }
+        clearSymbolsOnSpace()
         // Double-space punctuation: ". " after an English ASCII letter/digit, or danda + space after Devanagari.
         val before = composer.readTextBefore(ic, 2)
         val doubleSpace = doubleSpacePunctuation(mode, host.editorDescriptor, before)
@@ -1081,6 +1082,7 @@ internal class KeyboardController(
     private fun completeSpace(ic: InputConnection, waitMs: Long) {
         spaceWaitMs = waitMs
         commitRoman(ic, correctedWord = null, addSpaceAfter = true, transliterate = true)
+        clearSymbolsOnSpace()
         updateShiftAfterEdit()
         refreshCandidates()
     }
@@ -1283,6 +1285,29 @@ internal class KeyboardController(
         clearWrite()
         publish(layout = layoutForCurrentState())
         refreshCandidates()
+    }
+
+    private fun clearSymbolsOnSpace() {
+        if (showingSymbols) {
+            showingSymbols = false
+            symbolsAlt = false
+        }
+    }
+
+    override fun onSymbolsSlideStarted() {
+        if (!showingSymbols || symbolsAlt) {
+            showingSymbols = true
+            symbolsAlt = false
+            publish(layout = layoutForCurrentState())
+        }
+    }
+
+    override fun onSymbolsSlideEnded() {
+        if (showingSymbols || symbolsAlt) {
+            showingSymbols = false
+            symbolsAlt = false
+            publish(layout = layoutForCurrentState())
+        }
     }
 
     private fun toggleSymbolsPage() {
