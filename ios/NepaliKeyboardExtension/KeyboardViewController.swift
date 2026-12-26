@@ -729,6 +729,9 @@ final class KeyboardExtensionViewModel: ObservableObject {
                 await MainActor.run {
                     guard let self = self, self.loadGeneration == generation, !Task.isCancelled else { return }
                     self.engineState = .ready
+                    if self.composer.isComposing {
+                        self.scheduleSuggestion()
+                    }
                 }
             } catch is CancellationError {
                 // Cancelled by retry or controller teardown.
@@ -869,6 +872,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         stopEditingRepeat()
         didBackspaceRepeat = false
         endTrackpadMode()
+        isSettingsOpen = false
         transientCancelToken &+= 1
     }
 
@@ -898,6 +902,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
             }
         )
         cancelAndResetComposition()
+        isSettingsOpen = false
         page = .qwerty
         syncFromErgonomics(preserveCapsLock: false)
         refreshSelectionState()
@@ -931,6 +936,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
             stopEditingRepeat()
             showClipboardSetupHint = false
             cancelAndResetComposition()
+            isSettingsOpen = false
             page = .qwerty
             syncFromErgonomics(preserveCapsLock: false)
             refreshSelectionState()

@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import SwiftUI
 import XCTest
 import KeyboardShared
 import NepaliKeyboardTLM
@@ -220,6 +221,16 @@ final class KeyboardSharedTests: XCTestCase {
         first.devanagariNumerals = false
         second.reload()
         XCTAssertFalse(second.devanagariNumerals, "reload() should sync updated value from defaults")
+    }
+
+    func testKeyboardThemePaletteExposesCanonicalPressedTokens() {
+        for theme in KeyboardTheme.allCases {
+            for scheme in [ColorScheme.light, ColorScheme.dark] {
+                let palette = theme.palette(for: scheme)
+                XCTAssertNotEqual(palette.keyFacePressed, palette.keyFace, "Pressed letter key should differ from idle key for \(theme) (\(scheme))")
+                XCTAssertNotEqual(palette.actionKeyFacePressed, palette.actionKeyFace, "Pressed action key should differ from idle action key for \(theme) (\(scheme))")
+            }
+        }
     }
 
     func testTextEditingPageReturnsNoKeyGridRows() {
