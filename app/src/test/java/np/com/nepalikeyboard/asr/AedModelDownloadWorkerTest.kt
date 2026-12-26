@@ -73,7 +73,7 @@ class AedModelDownloadWorkerTest {
         val httpProgress = AedModelDownloadWorker.mapWorkInfo(
             info = httpInfo,
             ready = false,
-            downloadedAedSizeBytes = 0L,
+            downloadedModelSizeBytes = 0L,
             partialOnDisk = 0L,
         )
         assertEquals(ModelDownloadPhase.FAILED, httpProgress.phase)
@@ -86,7 +86,7 @@ class AedModelDownloadWorkerTest {
         val ioProgress = AedModelDownloadWorker.mapWorkInfo(
             info = ioInfo,
             ready = false,
-            downloadedAedSizeBytes = 0L,
+            downloadedModelSizeBytes = 0L,
             partialOnDisk = 512_000L,
         )
         assertEquals(ModelDownloadPhase.FAILED, ioProgress.phase)
@@ -105,7 +105,7 @@ class AedModelDownloadWorkerTest {
         val integrityProgress = AedModelDownloadWorker.mapWorkInfo(
             info = integrityInfo,
             ready = false,
-            downloadedAedSizeBytes = 0L,
+            downloadedModelSizeBytes = 0L,
             partialOnDisk = 0L,
         )
         assertEquals(ModelDownloadPhase.FAILED, integrityProgress.phase)
@@ -123,7 +123,7 @@ class AedModelDownloadWorkerTest {
         val legacyProgress = AedModelDownloadWorker.mapWorkInfo(
             info = legacyFailed,
             ready = false,
-            downloadedAedSizeBytes = 0L,
+            downloadedModelSizeBytes = 0L,
             partialOnDisk = 0L,
         )
         assertEquals(ModelDownloadPhase.FAILED, legacyProgress.phase)
@@ -139,7 +139,7 @@ class AedModelDownloadWorkerTest {
         val unknownProgress = AedModelDownloadWorker.mapWorkInfo(
             info = unknownFailed,
             ready = false,
-            downloadedAedSizeBytes = 0L,
+            downloadedModelSizeBytes = 0L,
             partialOnDisk = 0L,
         )
         assertEquals(ModelDownloadPhase.FAILED, unknownProgress.phase)

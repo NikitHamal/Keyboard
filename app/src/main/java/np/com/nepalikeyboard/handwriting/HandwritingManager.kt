@@ -6,7 +6,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import np.com.nepalikeyboard.ime.HandwritingErrorCode
 import np.com.nepalikeyboard.ime.HandwritingState
 import np.com.nepalikeyboard.ime.HandwritingStatus
 import np.com.nepalikeyboard.util.KeyboardLog
@@ -37,16 +36,6 @@ internal class HandwritingManager(
         emit(
             state.copy(
                 status = HandwritingStatus.READY,
-                errorCode = null,
-            ),
-        )
-    }
-
-    fun showError(errorCode: HandwritingErrorCode) {
-        emit(
-            state.copy(
-                status = HandwritingStatus.ERROR,
-                errorCode = errorCode,
             ),
         )
     }
@@ -98,14 +87,14 @@ internal class HandwritingManager(
         recognizeJob?.cancel()
         recognizeJob = null
         strokes = emptyList()
-        val nextStatus = when (state.status) {
-            HandwritingStatus.RECOGNIZING, HandwritingStatus.ERROR -> HandwritingStatus.READY
-            else -> state.status
+        val nextStatus = if (state.status == HandwritingStatus.RECOGNIZING) {
+            HandwritingStatus.READY
+        } else {
+            state.status
         }
         emit(
             state.copy(
                 status = nextStatus,
-                errorCode = null,
                 strokeCount = 0,
                 clearToken = state.clearToken + 1,
             ),
@@ -122,7 +111,6 @@ internal class HandwritingManager(
         emit(
             state.copy(
                 status = HandwritingStatus.IDLE,
-                errorCode = null,
                 strokeCount = 0,
                 clearToken = state.clearToken + 1,
             ),

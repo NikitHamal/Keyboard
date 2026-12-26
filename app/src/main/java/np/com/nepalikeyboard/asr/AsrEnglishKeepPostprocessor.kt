@@ -54,7 +54,7 @@ data class EnglishKeepResult(
  *   native Nepali words (e.g. `पालन` vs `प्लान`, `काम` vs `कम`).
  * - Common native Nepali words are explicitly protected in [NEPALI_PROTECTED_HDKEYS].
  */
-class AsrEnglishKeepPostprocessor(
+open class AsrEnglishKeepPostprocessor(
     extraKeepWords: Collection<String> = emptyList(),
 ) {
     private val exactHdMap: HashMap<String, String>
@@ -130,7 +130,7 @@ class AsrEnglishKeepPostprocessor(
      * Restores phonetically transliterated English words in [text] to Latin script while
      * preserving punctuation, spacing, newlines, and attached Nepali postpositions.
      */
-    fun apply(text: String): EnglishKeepResult {
+    open fun apply(text: String): EnglishKeepResult {
         if (text.isBlank()) {
             return EnglishKeepResult(originalText = text, text = text, replacements = emptyList())
         }
