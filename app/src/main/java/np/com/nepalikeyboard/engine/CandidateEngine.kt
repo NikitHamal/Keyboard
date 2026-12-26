@@ -67,6 +67,7 @@ class CandidateEngine(
             val leftContext: String = "",
             val smartUtilitiesEnabled: Boolean = true,
             val emojiSuggestionsEnabled: Boolean = true,
+            val autoCorrectEnabled: Boolean = false,
         ) : Request
 
         data class Prediction(
@@ -219,6 +220,7 @@ class CandidateEngine(
         leftContext: String = "",
         smartUtilitiesEnabled: Boolean = true,
         emojiSuggestionsEnabled: Boolean = true,
+        autoCorrectEnabled: Boolean = false,
     ) {
         latestGeneration.set(generation)
         requests.trySend(
@@ -229,6 +231,7 @@ class CandidateEngine(
                 leftContext = leftContext,
                 smartUtilitiesEnabled = smartUtilitiesEnabled,
                 emojiSuggestionsEnabled = emojiSuggestionsEnabled,
+                autoCorrectEnabled = autoCorrectEnabled,
             ),
         )
     }
@@ -447,6 +450,7 @@ class CandidateEngine(
             previousWord = request.previousWord,
             lexicon = englishLexiconProvider(),
             learning = learning,
+            autoCorrectEnabled = request.autoCorrectEnabled,
         )
         val withEmojis = if (request.emojiSuggestionsEnabled) {
             mergeEmojiCandidates(
@@ -662,6 +666,7 @@ class CandidateEngine(
             learning: LearningRepository,
             personalWords: List<np.com.nepalikeyboard.data.PersonalWord> = learning.personalState.value,
             maxCandidates: Int = MAX_CANDIDATES,
+            autoCorrectEnabled: Boolean = false,
         ): List<Candidate> {
             if (buffer.isEmpty()) return emptyList()
             val lowercase = EnglishLexicon.asciiLowercase(buffer)
@@ -673,7 +678,7 @@ class CandidateEngine(
             seen.add(buffer.lowercase())
 
             val ranked = ArrayList<Candidate>(maxCandidates * 2)
-            var hasExactPersonalWord = false
+            var hasExactPersonalWord = learning.isPersonal(buffer) || learning.isPersonal(lowercase)
 
             // (2) Personal shortcuts / dictionary entries rank ahead of general dictionary completions.
             for (word in personalWords) {
@@ -706,6 +711,26 @@ class CandidateEngine(
 
             if (lexicon != null) {
                 val isKnown = hasExactPersonalWord || lexicon.isKnownWord(lowercase)
+
+                // Active autocorrect target matches KeyboardController.resolveEnglishCommitPayload
+                // (unknown word, length >= 2, not a personal word, autocorrect enabled) and is
+                // pinned directly at slot 1 so the filled primary pill matches what Space commits.
+                if (autoCorrectEnabled && !isKnown && buffer.length >= 2) {
+                    val autoCorrectTarget = lexicon.bestAutoCorrection(buffer)
+                    if (autoCorrectTarget != null && !autoCorrectTarget.equals(buffer, ignoreCase = true)) {
+                        val targetLower = EnglishLexicon.asciiLowercase(autoCorrectTarget)
+                        seen.add(targetLower)
+                        ranked.removeAll { EnglishLexicon.asciiLowercase(it.text) == targetLower }
+                        if (result.size < maxCandidates) {
+                            result += Candidate(
+                                text = autoCorrectTarget,
+                                kind = CandidateKind.LEXICAL,
+                                score = Int.MAX_VALUE - 1,
+                                autoCorrect = true,
+                            )
+                        }
+                    }
+                }
 
                 // (3) Bounded edit-distance corrections for unknown words (1–2 edits + transpositions).
                 if (!isKnown && lowercase.length >= 2) {
@@ -925,7 +950,7 @@ class CandidateEngine(
             val insertAt = when {
                 base.size >= 2 &&
                     base[0].kind == CandidateKind.LITERAL &&
-                    base[1].kind == CandidateKind.TRANSLITERATION -> 2
+                    (base[1].kind == CandidateKind.TRANSLITERATION || base[1].autoCorrect) -> 2
                 base.isNotEmpty() &&
                     (base[0].kind == CandidateKind.LITERAL || base[0].kind == CandidateKind.TRANSLITERATION) -> 1
                 else -> 0
