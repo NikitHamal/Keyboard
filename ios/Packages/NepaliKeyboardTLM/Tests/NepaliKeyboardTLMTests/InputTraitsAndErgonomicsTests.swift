@@ -273,53 +273,99 @@ final class InputTraitsAndErgonomicsTests: XCTestCase {
 
         // Double space within 500 ms after an alphanumeric word produces ". " and shifts next key
         sink.text = "Hello"
-        XCTAssertFalse(controller.handleEnglishSpace(in: sink, now: 1.00))
+        XCTAssertFalse(controller.handleSpace(in: sink, now: 1.00))
         XCTAssertEqual(sink.text, "Hello ")
         XCTAssertEqual(controller.recommendedShift(contextBeforeInput: sink.documentContextBeforeInput), .lower)
 
-        XCTAssertTrue(controller.handleEnglishSpace(in: sink, now: 1.35))
+        XCTAssertTrue(controller.handleSpace(in: sink, now: 1.35))
         XCTAssertEqual(sink.text, "Hello. ")
         XCTAssertEqual(controller.recommendedShift(contextBeforeInput: sink.documentContextBeforeInput), .shifted)
 
         // Third consecutive space inserts a plain space rather than another period
-        XCTAssertFalse(controller.handleEnglishSpace(in: sink, now: 1.50))
+        XCTAssertFalse(controller.handleSpace(in: sink, now: 1.50))
         XCTAssertEqual(sink.text, "Hello.  ")
 
         // Exact 500 ms threshold after a digit still triggers ". "
         sink.text = "Year 2026"
-        XCTAssertFalse(controller.handleEnglishSpace(in: sink, now: 2.00))
-        XCTAssertTrue(controller.handleEnglishSpace(in: sink, now: 2.50))
+        XCTAssertFalse(controller.handleSpace(in: sink, now: 2.00))
+        XCTAssertTrue(controller.handleSpace(in: sink, now: 2.50))
         XCTAssertEqual(sink.text, "Year 2026. ")
 
         // > 500 ms gap does not trigger ". "
         sink.text = "Slow"
-        XCTAssertFalse(controller.handleEnglishSpace(in: sink, now: 3.00))
-        XCTAssertFalse(controller.handleEnglishSpace(in: sink, now: 3.51))
+        XCTAssertFalse(controller.handleSpace(in: sink, now: 3.00))
+        XCTAssertFalse(controller.handleSpace(in: sink, now: 3.51))
         XCTAssertEqual(sink.text, "Slow  ")
 
         // Non-alphanumeric before first space (punctuation / empty) does not trigger ". "
         sink.text = "Hello,"
-        XCTAssertFalse(controller.handleEnglishSpace(in: sink, now: 4.00))
-        XCTAssertFalse(controller.handleEnglishSpace(in: sink, now: 4.10))
+        XCTAssertFalse(controller.handleSpace(in: sink, now: 4.00))
+        XCTAssertFalse(controller.handleSpace(in: sink, now: 4.10))
         XCTAssertEqual(sink.text, "Hello,  ")
 
         sink.text = ""
-        XCTAssertFalse(controller.handleEnglishSpace(in: sink, now: 5.00))
-        XCTAssertFalse(controller.handleEnglishSpace(in: sink, now: 5.10))
+        XCTAssertFalse(controller.handleSpace(in: sink, now: 5.00))
+        XCTAssertFalse(controller.handleSpace(in: sink, now: 5.10))
         XCTAssertEqual(sink.text, "  ")
 
         // Intervening key resets space tracking
         sink.text = "Word"
-        XCTAssertFalse(controller.handleEnglishSpace(in: sink, now: 6.00))
+        XCTAssertFalse(controller.handleSpace(in: sink, now: 6.00))
         controller.resetSpaceTracking()
-        XCTAssertFalse(controller.handleEnglishSpace(in: sink, now: 6.10))
+        XCTAssertFalse(controller.handleSpace(in: sink, now: 6.10))
         XCTAssertEqual(sink.text, "Word  ")
     }
 
-    func testDoubleSpacePeriodSuppressedInTechnicalSecureAndNepaliModes() {
+    func testDoubleSpaceDandaInRomanizedNepaliMode() {
+        let controller = InputErgonomicsController(preferredRomanizedNepali: true)
+        let sink = ErgonomicsMockSink()
+        controller.applyProfile(.default, isFocusTransition: true)
+
+        // Devanagari word ending with a combining vowel sign (matra) inserts "। "
+        sink.text = "नमस्ते"
+        XCTAssertFalse(controller.handleSpace(in: sink, now: 1.00))
+        XCTAssertEqual(sink.text, "नमस्ते ")
+        XCTAssertTrue(controller.handleSpace(in: sink, now: 1.30))
+        XCTAssertEqual(sink.text, "नमस्ते। ")
+
+        // Third consecutive space inserts a plain space rather than another danda
+        XCTAssertFalse(controller.handleSpace(in: sink, now: 1.45))
+        XCTAssertEqual(sink.text, "नमस्ते।  ")
+
+        // Devanagari word ending with matra + chandrabindu inserts "। "
+        sink.text = "काठमाडौँ"
+        XCTAssertFalse(controller.handleSpace(in: sink, now: 2.00))
+        XCTAssertTrue(controller.handleSpace(in: sink, now: 2.25))
+        XCTAssertEqual(sink.text, "काठमाडौँ। ")
+
+        // Devanagari digits trigger "। " at the exact 500 ms threshold
+        sink.text = "२०८३"
+        XCTAssertFalse(controller.handleSpace(in: sink, now: 3.00))
+        XCTAssertTrue(controller.handleSpace(in: sink, now: 3.50))
+        XCTAssertEqual(sink.text, "२०८३। ")
+
+        // > 500 ms gap does not insert danda
+        sink.text = "नेपाल"
+        XCTAssertFalse(controller.handleSpace(in: sink, now: 4.00))
+        XCTAssertFalse(controller.handleSpace(in: sink, now: 4.51))
+        XCTAssertEqual(sink.text, "नेपाल  ")
+
+        // Trailing Devanagari danda or punctuation rejects double-space danda
+        sink.text = "नमस्ते।"
+        XCTAssertFalse(controller.handleSpace(in: sink, now: 5.00))
+        XCTAssertFalse(controller.handleSpace(in: sink, now: 5.15))
+        XCTAssertEqual(sink.text, "नमस्ते।  ")
+
+        sink.text = "नमस्ते,"
+        XCTAssertFalse(controller.handleSpace(in: sink, now: 6.00))
+        XCTAssertFalse(controller.handleSpace(in: sink, now: 6.15))
+        XCTAssertEqual(sink.text, "नमस्ते,  ")
+    }
+
+    func testDoubleSpacePunctuationSuppressedInTechnicalAndSecureFields() {
         let sink = ErgonomicsMockSink()
 
-        // URL, email, and password fields suppress double-space period
+        // URL, email, and password fields suppress double-space punctuation in English mode
         for profile in [
             InputFieldProfile(keyboardType: .URL),
             InputFieldProfile(keyboardType: .emailAddress),
@@ -328,26 +374,150 @@ final class InputTraitsAndErgonomicsTests: XCTestCase {
             let controller = InputErgonomicsController(preferredRomanizedNepali: false)
             controller.applyProfile(profile, isFocusTransition: true)
             sink.text = "test"
-            XCTAssertFalse(controller.handleEnglishSpace(in: sink, now: 1.00))
-            XCTAssertFalse(controller.handleEnglishSpace(in: sink, now: 1.20))
+            XCTAssertFalse(controller.handleSpace(in: sink, now: 1.00))
+            XCTAssertFalse(controller.handleSpace(in: sink, now: 1.20))
             XCTAssertEqual(sink.text, "test  ", "Double-space should be suppressed for \(profile)")
         }
 
-        // Romanized Nepali mode suppresses double-space period
-        let nepaliController = InputErgonomicsController(preferredLanguageMode: .romanizedNepali)
-        nepaliController.applyProfile(.default, isFocusTransition: true)
-        sink.text = "namaste"
-        XCTAssertFalse(nepaliController.handleEnglishSpace(in: sink, now: 1.00))
-        XCTAssertFalse(nepaliController.handleEnglishSpace(in: sink, now: 1.20))
-        XCTAssertEqual(sink.text, "namaste  ")
+        // URL and email fields also suppress double-space danda even if manually overridden to Nepali
+        for profile in [
+            InputFieldProfile(keyboardType: .URL),
+            InputFieldProfile(keyboardType: .emailAddress),
+        ] {
+            let controller = InputErgonomicsController(preferredRomanizedNepali: true)
+            controller.applyProfile(profile, isFocusTransition: true)
+            controller.toggleLanguage()
+            XCTAssertTrue(controller.isRomanizedNepali)
+            sink.text = "नमस्ते"
+            XCTAssertFalse(controller.handleSpace(in: sink, now: 1.00))
+            XCTAssertFalse(controller.handleSpace(in: sink, now: 1.20))
+            XCTAssertEqual(sink.text, "नमस्ते  ", "Double-space danda should be suppressed for \(profile)")
+        }
+    }
 
-        // Traditional Devanagari mode suppresses double-space period
-        let traditionalController = InputErgonomicsController(preferredLanguageMode: .traditionalDevanagari)
-        traditionalController.applyProfile(.default, isFocusTransition: true)
-        sink.text = "नमस्ते"
-        XCTAssertFalse(traditionalController.handleEnglishSpace(in: sink, now: 1.00))
-        XCTAssertFalse(traditionalController.handleEnglishSpace(in: sink, now: 1.20))
-        XCTAssertEqual(sink.text, "नमस्ते  ")
+    func testTimedShiftDoubleTapCapsLock() {
+        let controller = InputErgonomicsController(preferredRomanizedNepali: false)
+        controller.applyProfile(InputFieldProfile(autocapitalizationType: .sentences), isFocusTransition: true)
+
+        // Auto-shifted start of sentence: single Shift tap lowers without locking Caps Lock
+        var shift = controller.recommendedShift(contextBeforeInput: "")
+        XCTAssertEqual(shift, .shifted)
+        shift = controller.handleShiftTap(currentShift: shift, now: 1.00)
+        XCTAssertEqual(shift, .lower)
+
+        // Rapid double-tap from .lower enters .capsLock
+        shift = controller.handleShiftTap(currentShift: .lower, now: 2.00)
+        XCTAssertEqual(shift, .shifted)
+        shift = controller.handleShiftTap(currentShift: shift, now: 2.25)
+        XCTAssertEqual(shift, .capsLock)
+
+        // Single tap from .capsLock releases to .lower
+        shift = controller.handleShiftTap(currentShift: shift, now: 2.35)
+        XCTAssertEqual(shift, .lower)
+
+        // Exact threshold boundary (0.35 s) still locks .capsLock
+        shift = controller.handleShiftTap(currentShift: .lower, now: 3.00)
+        XCTAssertEqual(shift, .shifted)
+        shift = controller.handleShiftTap(currentShift: shift, now: 3.35)
+        XCTAssertEqual(shift, .capsLock)
+
+        // Slow second tap (> 0.35 s) returns to .lower instead of .capsLock
+        shift = controller.handleShiftTap(currentShift: .lower, now: 4.00)
+        XCTAssertEqual(shift, .shifted)
+        shift = controller.handleShiftTap(currentShift: shift, now: 4.36)
+        XCTAssertEqual(shift, .lower)
+
+        // Intervening non-Shift key clears pending double-tap window
+        shift = controller.handleShiftTap(currentShift: .lower, now: 5.00)
+        XCTAssertEqual(shift, .shifted)
+        controller.resetShiftTracking()
+        shift = controller.handleShiftTap(currentShift: shift, now: 5.10)
+        XCTAssertEqual(shift, .lower)
+
+        // Page switch clears pending double-tap window
+        shift = controller.handleShiftTap(currentShift: .lower, now: 6.00)
+        XCTAssertEqual(shift, .shifted)
+        controller.switchPage(.numbers)
+        shift = controller.handleShiftTap(currentShift: shift, now: 6.10)
+        XCTAssertEqual(shift, .lower)
+
+        // Language toggle clears pending double-tap window
+        shift = controller.handleShiftTap(currentShift: .lower, now: 7.00)
+        XCTAssertEqual(shift, .shifted)
+        controller.toggleLanguage()
+        shift = controller.handleShiftTap(currentShift: shift, now: 7.10)
+        XCTAssertEqual(shift, .lower)
+
+        // Focus transition clears pending double-tap window
+        shift = controller.handleShiftTap(currentShift: .lower, now: 8.00)
+        XCTAssertEqual(shift, .shifted)
+        controller.applyProfile(.default, isFocusTransition: true)
+        shift = controller.handleShiftTap(currentShift: shift, now: 8.10)
+        XCTAssertEqual(shift, .lower)
+
+        // Space clears pending double-tap window
+        let sink = ErgonomicsMockSink()
+        shift = controller.handleShiftTap(currentShift: .lower, now: 9.00)
+        XCTAssertEqual(shift, .shifted)
+        controller.handleSpace(in: sink, now: 9.05)
+        shift = controller.handleShiftTap(currentShift: shift, now: 9.10)
+        XCTAssertEqual(shift, .lower)
+    }
+
+    func testSpaceAutoReturnsFromNumbersAndSymbolsToQwertyOnlyForQwertyInitialFields() {
+        let sink = ErgonomicsMockSink()
+
+        // Letter-first fields return from .numbers and .symbols to .qwerty on Space
+        for profile in [
+            InputFieldProfile(keyboardType: .default),
+            InputFieldProfile(keyboardType: .URL),
+            InputFieldProfile(keyboardType: .emailAddress),
+            InputFieldProfile(keyboardType: .default, isSecureTextEntry: true),
+        ] {
+            for preferredNepali in [true, false] {
+                let controller = InputErgonomicsController(preferredRomanizedNepali: preferredNepali)
+                controller.applyProfile(profile, isFocusTransition: true)
+                XCTAssertEqual(controller.activePage, .qwerty)
+
+                controller.switchPage(.numbers)
+                XCTAssertEqual(controller.activePage, .numbers)
+                sink.text = "123"
+                controller.handleSpace(in: sink, now: 1.00)
+                XCTAssertEqual(controller.activePage, .qwerty, "Space should return .numbers -> .qwerty for \(profile)")
+
+                controller.switchPage(.symbols)
+                XCTAssertEqual(controller.activePage, .symbols)
+                sink.text = "#"
+                controller.handleSpace(in: sink, now: 2.00)
+                XCTAssertEqual(controller.activePage, .qwerty, "Space should return .symbols -> .qwerty for \(profile)")
+
+                // Emoji page is unaffected by Space auto-return
+                controller.switchPage(.emoji)
+                controller.handleSpace(in: sink, now: 3.00)
+                XCTAssertEqual(controller.activePage, .emoji)
+            }
+        }
+
+        // Numeric-first fields stay on .numbers (and .symbols) when Space is tapped
+        for numericType in [
+            InputKeyboardType.numberPad,
+            .decimalPad,
+            .phonePad,
+            .asciiCapableNumberPad,
+            .numbersAndPunctuation,
+        ] {
+            let controller = InputErgonomicsController(preferredRomanizedNepali: false)
+            controller.applyProfile(InputFieldProfile(keyboardType: numericType), isFocusTransition: true)
+            XCTAssertEqual(controller.activePage, .numbers)
+
+            sink.text = "42"
+            controller.handleSpace(in: sink, now: 1.00)
+            XCTAssertEqual(controller.activePage, .numbers, "Numeric-first field \(numericType) should stay on .numbers")
+
+            controller.switchPage(.symbols)
+            controller.handleSpace(in: sink, now: 2.00)
+            XCTAssertEqual(controller.activePage, .symbols, "Numeric-first field \(numericType) should not jump to .qwerty")
+        }
     }
 
     func testInitialPageMappingsForAllKeyboardTypes() {

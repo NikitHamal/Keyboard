@@ -13,6 +13,14 @@ private final class ProxyDocumentSink: TextDocumentSink {
         provider()?.documentContextBeforeInput
     }
 
+    var documentContextAfterInput: String? {
+        provider()?.documentContextAfterInput
+    }
+
+    var selectedText: String? {
+        provider()?.selectedText
+    }
+
     func insertText(_ text: String) {
         provider()?.insertText(text)
     }
@@ -234,10 +242,18 @@ final class KeyboardExtensionViewModel: ObservableObject {
     @Published var languageMode: InputLanguageMode = .romanizedNepali
     @Published var defaultLanguageMode: InputLanguageMode = .romanizedNepali
     @Published var isTemporaryEnglish: Bool = false
-    @Published var isSecureTextEntry: Bool = false
+    @Published var isSecureTextEntry: Bool = false {
+        didSet {
+            refreshClipboardState()
+        }
+    }
     @Published var keyboardType: InputKeyboardType = .default
     @Published var returnKeyDescriptor: ReturnKeyDescriptor = .default
-    @Published var chips: [CandidateChip] = []
+    @Published var chips: [CandidateChip] = [] {
+        didSet {
+            refreshClipboardState()
+        }
+    }
     @Published var engineState: EngineLoadState = .loading
     @Published var showGlobeKey: Bool = true
     @Published var theme: KeyboardTheme = .system
@@ -250,9 +266,16 @@ final class KeyboardExtensionViewModel: ObservableObject {
     @Published var transientCancelToken: UInt64 = 0
     @Published var recentEmojis: [String] = []
     @Published var selectedEmojiCategory: EmojiCategory = .smileys
-    @Published var hasFullAccess: Bool = false
+    @Published var hasFullAccess: Bool = false {
+        didSet {
+            refreshClipboardState()
+        }
+    }
     @Published var pendingDictationTranscript: DictationPendingTranscript? = nil
     @Published var showDictationSetupHint: Bool = false
+    @Published var showPasteChip: Bool = false
+    @Published var showClipboardSetupHint: Bool = false
+    @Published var hasSelectedText: Bool = false
 
     var isRomanizedNepali: Bool {
         languageMode == .romanizedNepali
@@ -270,9 +293,11 @@ final class KeyboardExtensionViewModel: ObservableObject {
     private let dictationStore = DictationHandoffStore()
     private let haptics: KeyboardHaptics
     private var trackpadStepper = TrackpadCursorStepper(pointsPerCharacter: 10.0)
+    private var clipboardGate = ClipboardChipGate()
     private let activeTask: TaskBox
     private let loadTask: TaskBox
     private let backspaceRepeatTask = TaskBox()
+    private let editingRepeatTask = TaskBox()
     private var loadGeneration: UInt64 = 0
     private var englishGeneration: UInt64 = 0
     private var activeEnglishWord: String? = nil
@@ -327,6 +352,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         activeTask.cancel()
         loadTask.cancel()
         backspaceRepeatTask.cancel()
+        editingRepeatTask.cancel()
     }
 
     func retryLoadEngine() {
@@ -457,6 +483,225 @@ final class KeyboardExtensionViewModel: ObservableObject {
         showDictationSetupHint = false
     }
 
+    func dismissClipboardSetupHint() {
+        showClipboardSetupHint = false
+    }
+
+    func showClipboardFullAccessHint() {
+        guard !isSecureTextEntry, !hasFullAccess else { return }
+        haptics.keyPressed()
+        showDictationSetupHint = false
+        showClipboardSetupHint = true
+    }
+
+    func refreshClipboardState() {
+        guard hasFullAccess, !isSecureTextEntry, chips.isEmpty else {
+            if showPasteChip {
+                showPasteChip = false
+            }
+            return
+        }
+        let pasteboard = UIPasteboard.general
+        let shouldShow = clipboardGate.shouldShowChip(
+            hasFullAccess: hasFullAccess,
+            isSecureTextEntry: isSecureTextEntry,
+            hasActiveChips: !chips.isEmpty,
+            hasStrings: pasteboard.hasStrings,
+            changeCount: pasteboard.changeCount
+        )
+        if showPasteChip != shouldShow {
+            showPasteChip = shouldShow
+        }
+    }
+
+    func refreshSelectionState() {
+        let selected = !(proxySink.selectedText?.isEmpty ?? true)
+        if hasSelectedText != selected {
+            hasSelectedText = selected
+        }
+    }
+
+    enum EditingRepeatAction {
+        case moveLeft
+        case moveRight
+        case backspace
+        case forwardDelete
+    }
+
+    func beginEditingRepeat(_ action: EditingRepeatAction) {
+        guard controller != nil else { return }
+        stopEditingRepeat()
+        haptics.keyPressed()
+        executeEditingRepeatAction(action)
+
+        let repeatTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            var tick = 0
+            while !Task.isCancelled {
+                guard let self = self, self.controller != nil else { return }
+                self.executeEditingRepeatAction(action)
+                tick += 1
+                let intervalMs = max(45, 100 - tick * 5)
+                try? await Task.sleep(nanoseconds: UInt64(intervalMs) * 1_000_000)
+            }
+        }
+        editingRepeatTask.replace(with: repeatTask)
+    }
+
+    func endEditingRepeat() {
+        stopEditingRepeat()
+    }
+
+    func performEditingTap(_ action: EditingRepeatAction) {
+        guard controller != nil else { return }
+        haptics.keyPressed()
+        executeEditingRepeatAction(action)
+    }
+
+    func moveWordLeft() {
+        guard controller != nil else { return }
+        haptics.keyPressed()
+        flushCompositionForEditing()
+        ignoreNextTextChange = true
+        _ = TextEditingEngine.moveWordLeft(composer: composer, in: proxySink)
+        refreshSelectionState()
+        refreshClipboardState()
+    }
+
+    func moveWordRight() {
+        guard controller != nil else { return }
+        haptics.keyPressed()
+        flushCompositionForEditing()
+        ignoreNextTextChange = true
+        _ = TextEditingEngine.moveWordRight(composer: composer, in: proxySink)
+        refreshSelectionState()
+        refreshClipboardState()
+    }
+
+    func moveToLineStart() {
+        guard controller != nil else { return }
+        haptics.keyPressed()
+        flushCompositionForEditing()
+        ignoreNextTextChange = true
+        _ = TextEditingEngine.moveToLineStart(composer: composer, in: proxySink)
+        refreshSelectionState()
+        refreshClipboardState()
+    }
+
+    func moveToLineEnd() {
+        guard controller != nil else { return }
+        haptics.keyPressed()
+        flushCompositionForEditing()
+        ignoreNextTextChange = true
+        _ = TextEditingEngine.moveToLineEnd(composer: composer, in: proxySink)
+        refreshSelectionState()
+        refreshClipboardState()
+    }
+
+    func copySelection() {
+        guard controller != nil, !isSecureTextEntry else { return }
+        guard hasFullAccess else {
+            showClipboardFullAccessHint()
+            return
+        }
+        flushCompositionForEditing()
+        guard let copied = TextEditingEngine.copySelectedText(
+            composer: composer,
+            in: proxySink,
+            hasFullAccess: hasFullAccess,
+            isSecureTextEntry: isSecureTextEntry
+        ) else { return }
+        haptics.keyPressed()
+        UIPasteboard.general.string = copied
+        showClipboardSetupHint = false
+        refreshSelectionState()
+        refreshClipboardState()
+    }
+
+    func cutSelection() {
+        guard controller != nil, !isSecureTextEntry else { return }
+        guard hasFullAccess else {
+            showClipboardFullAccessHint()
+            return
+        }
+        flushCompositionForEditing()
+        ignoreNextTextChange = true
+        guard let cut = TextEditingEngine.cutSelectedText(
+            composer: composer,
+            in: proxySink,
+            hasFullAccess: hasFullAccess,
+            isSecureTextEntry: isSecureTextEntry
+        ) else {
+            ignoreNextTextChange = false
+            return
+        }
+        haptics.keyPressed()
+        UIPasteboard.general.string = cut
+        showClipboardSetupHint = false
+        refreshSelectionState()
+        refreshClipboardState()
+    }
+
+    func handlePastedText(_ text: String) {
+        guard controller != nil, !isSecureTextEntry else { return }
+        guard hasFullAccess else {
+            showClipboardFullAccessHint()
+            return
+        }
+        flushCompositionForEditing()
+        ignoreNextTextChange = true
+        let inserted = TextEditingEngine.pasteText(
+            text,
+            composer: composer,
+            in: proxySink,
+            hasFullAccess: hasFullAccess,
+            isSecureTextEntry: isSecureTextEntry
+        )
+        if !inserted {
+            ignoreNextTextChange = false
+        } else {
+            haptics.keyPressed()
+        }
+        clipboardGate.markHandled(changeCount: UIPasteboard.general.changeCount)
+        showClipboardSetupHint = false
+        refreshSelectionState()
+        refreshClipboardState()
+        if inserted && !isRomanizedNepali {
+            refreshEnglishAutoCapShift(preserveCapsLock: true)
+        }
+    }
+
+    private func flushCompositionForEditing() {
+        ergonomics.resetSpaceTracking()
+        if composer.isComposing {
+            commitCurrent(trailing: "")
+        } else {
+            clearEnglishPredictions()
+            _ = inference.beginKeystrokeGeneration()
+        }
+    }
+
+    private func executeEditingRepeatAction(_ action: EditingRepeatAction) {
+        flushCompositionForEditing()
+        ignoreNextTextChange = true
+        switch action {
+        case .moveLeft:
+            _ = TextEditingEngine.moveLeft(composer: composer, in: proxySink)
+        case .moveRight:
+            _ = TextEditingEngine.moveRight(composer: composer, in: proxySink)
+        case .backspace:
+            _ = TextEditingEngine.deleteBackward(composer: composer, in: proxySink)
+        case .forwardDelete:
+            _ = TextEditingEngine.deleteForward(composer: composer, in: proxySink)
+        }
+        refreshSelectionState()
+        refreshClipboardState()
+    }
+
+    private func stopEditingRepeat() {
+        editingRepeatTask.cancel()
+    }
+
     func reloadPreferences(hasFullAccess: Bool? = nil) {
         let effectiveFullAccess = hasFullAccess ?? controller?.hasFullAccess ?? false
         preferences.reload(hasFullAccess: effectiveFullAccess)
@@ -516,6 +761,9 @@ final class KeyboardExtensionViewModel: ObservableObject {
                 await MainActor.run {
                     guard let self = self, self.loadGeneration == generation, !Task.isCancelled else { return }
                     self.engineState = .ready
+                    if self.composer.isComposing {
+                        self.scheduleSuggestion()
+                    }
                 }
             } catch is CancellationError {
                 // Cancelled by retry or controller teardown.
@@ -622,6 +870,8 @@ final class KeyboardExtensionViewModel: ObservableObject {
 
     func beginTrackpadMode() {
         guard controller != nil else { return }
+        ergonomics.resetSpaceTracking()
+        ergonomics.resetShiftTracking()
         if composer.isComposing {
             commitCurrent(trailing: "")
         } else {
@@ -651,8 +901,10 @@ final class KeyboardExtensionViewModel: ObservableObject {
 
     func cancelTransientInteractions() {
         stopBackspaceRepeat(refreshSuggestion: false)
+        stopEditingRepeat()
         didBackspaceRepeat = false
         endTrackpadMode()
+        isSettingsOpen = false
         transientCancelToken &+= 1
     }
 
@@ -661,6 +913,8 @@ final class KeyboardExtensionViewModel: ObservableObject {
         hasFullAccess newHasFullAccess: Bool,
         profile: InputFieldProfile
     ) {
+        stopEditingRepeat()
+        showClipboardSetupHint = false
         lifecycle.handleViewWillAppear(
             showGlobeKey: newShowGlobeKey,
             hasFullAccess: newHasFullAccess,
@@ -680,7 +934,10 @@ final class KeyboardExtensionViewModel: ObservableObject {
             }
         )
         cancelAndResetComposition()
+        isSettingsOpen = false
         syncFromErgonomics(preserveCapsLock: false)
+        refreshSelectionState()
+        refreshClipboardState()
     }
 
     func handleExternalTextChange(
@@ -707,14 +964,24 @@ final class KeyboardExtensionViewModel: ObservableObject {
             hasFullAccess = newHasFullAccess
         }
         if action.profileChanged {
+            stopEditingRepeat()
+            showClipboardSetupHint = false
             cancelAndResetComposition()
+            isSettingsOpen = false
             syncFromErgonomics(preserveCapsLock: false)
+            refreshSelectionState()
+            refreshClipboardState()
             return
         }
-        guard action.shouldReconcileExternalText else { return }
+        guard action.shouldReconcileExternalText else {
+            refreshSelectionState()
+            refreshClipboardState()
+            return
+        }
 
         guard let proxy = controller?.textDocumentProxy else { return }
         ergonomics.resetSpaceTracking()
+        ergonomics.resetShiftTracking()
         if composer.isComposing {
             let before = proxy.documentContextBeforeInput ?? ""
             if !before.hasSuffix(composer.displayedText) {
@@ -725,6 +992,8 @@ final class KeyboardExtensionViewModel: ObservableObject {
             refreshEnglishAutoCapShift(preserveCapsLock: true)
             refreshEnglishPredictionsForExternalChange(contextBeforeInput: proxy.documentContextBeforeInput)
         }
+        refreshSelectionState()
+        refreshClipboardState()
     }
 
     func handleKey(_ action: KeyAction) {
@@ -732,18 +1001,16 @@ final class KeyboardExtensionViewModel: ObservableObject {
         switch action {
         case .character(let ch):
             ergonomics.resetSpaceTracking()
+            ergonomics.resetShiftTracking()
             handleCharacter(ch)
         case .shift:
-            ergonomics.resetSpaceTracking()
-            switch shift {
-            case .lower: shift = .shifted
-            case .shifted: shift = .capsLock
-            case .capsLock: shift = .lower
-            }
+            let nextShift = ergonomics.handleShiftTap(currentShift: shift.asAutoCapShift)
+            shift = ShiftState(nextShift)
         case .backspace:
-            ergonomics.resetSpaceTracking()
             handleBackspace()
         case .switchPage(let target):
+            stopEditingRepeat()
+            showClipboardSetupHint = false
             if composer.isComposing {
                 commitCurrent(trailing: "")
             }
@@ -751,6 +1018,8 @@ final class KeyboardExtensionViewModel: ObservableObject {
             page = ergonomics.activePage
         case .toggleEmoji:
             toggleEmojiPage()
+        case .toggleTextEditing:
+            toggleTextEditingPage()
         case .insertEmoji(let emoji):
             insertEmoji(emoji)
         case .toggleLanguage:
@@ -764,12 +1033,14 @@ final class KeyboardExtensionViewModel: ObservableObject {
             syncFromErgonomics(preserveCapsLock: false)
         case .nextKeyboard:
             ergonomics.resetSpaceTracking()
+            ergonomics.resetShiftTracking()
             commitCompositionIfNeeded()
             controller?.advanceToNextInputMode()
         case .space:
             handleSpace()
         case .returnKey:
             ergonomics.resetSpaceTracking()
+            ergonomics.resetShiftTracking()
             commitCurrent(trailing: "\n")
             if languageMode == .english {
                 refreshEnglishAutoCapShift(preserveCapsLock: true)
@@ -788,6 +1059,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
                 return
             }
             ergonomics.resetSpaceTracking()
+            ergonomics.resetShiftTracking()
             let expectedWord = activeEnglishWord
             clearEnglishPredictions()
             ignoreNextTextChange = true
@@ -805,6 +1077,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
             return
         case .romanizedNepali:
             ergonomics.resetSpaceTracking()
+            ergonomics.resetShiftTracking()
             activeTask.cancel()
             ignoreNextTextChange = true
             composer.commitChip(chip, appendSpace: true, in: proxySink)
@@ -820,6 +1093,8 @@ final class KeyboardExtensionViewModel: ObservableObject {
     }
 
     private func toggleEmojiPage() {
+        stopEditingRepeat()
+        showClipboardSetupHint = false
         ergonomics.resetSpaceTracking()
         if composer.isComposing {
             commitCurrent(trailing: "")
@@ -838,9 +1113,27 @@ final class KeyboardExtensionViewModel: ObservableObject {
         }
     }
 
+    private func toggleTextEditingPage() {
+        stopEditingRepeat()
+        showClipboardSetupHint = false
+        flushCompositionForEditing()
+        isSettingsOpen = false
+        haptics.keyPressed()
+        if page == .textEditing {
+            ergonomics.switchPage(ergonomics.languageMode.lettersPage)
+            page = ergonomics.activePage
+        } else {
+            ergonomics.switchPage(.textEditing)
+            page = ergonomics.activePage
+            refreshSelectionState()
+            refreshClipboardState()
+        }
+    }
+
     private func insertEmoji(_ emoji: String) {
         guard !emoji.isEmpty else { return }
         ergonomics.resetSpaceTracking()
+        ergonomics.resetShiftTracking()
         if composer.isComposing {
             commitCurrent(trailing: "")
         }
@@ -854,27 +1147,18 @@ final class KeyboardExtensionViewModel: ObservableObject {
     }
 
     private func handleSpace() {
+        if composer.isComposing {
+            commitCurrent(trailing: "")
+        } else if languageMode == .english {
+            clearEnglishPredictions()
+        }
+        ignoreNextTextChange = true
+        _ = ergonomics.handleSpace(in: proxySink)
+        page = ergonomics.activePage
         switch languageMode {
-        case .romanizedNepali:
-            ergonomics.resetSpaceTracking()
-            commitCurrent(trailing: " ")
-        case .traditionalDevanagari:
-            ergonomics.resetSpaceTracking()
-            if composer.isComposing {
-                commitCurrent(trailing: " ")
-            } else {
-                ignoreNextTextChange = true
-                proxySink.insertText(" ")
-            }
+        case .romanizedNepali, .traditionalDevanagari:
             if shift == .shifted { shift = .lower }
         case .english:
-            if composer.isComposing {
-                commitCurrent(trailing: "")
-            } else {
-                clearEnglishPredictions()
-            }
-            ignoreNextTextChange = true
-            _ = ergonomics.handleEnglishSpace(in: proxySink)
             refreshEnglishAutoCapShift(preserveCapsLock: true)
         }
     }
@@ -913,6 +1197,8 @@ final class KeyboardExtensionViewModel: ObservableObject {
     }
 
     private func handleBackspace() {
+        ergonomics.resetSpaceTracking()
+        ergonomics.resetShiftTracking()
         switch languageMode {
         case .traditionalDevanagari:
             ignoreNextTextChange = true
@@ -1137,6 +1423,8 @@ public final class KeyboardViewController: UIInputViewController {
         viewModel.updateShowGlobeKey(needsInputModeSwitchKey)
         viewModel.updateHasFullAccess(hasFullAccess)
         viewModel.refreshPendingDictation()
+        viewModel.refreshSelectionState()
+        viewModel.refreshClipboardState()
 
         let rootView = KeyboardRootView(viewModel: viewModel)
         let host = UIHostingController(rootView: rootView)
