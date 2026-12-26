@@ -214,6 +214,16 @@ object TlmLoader {
         fingerprint.add(s2sBytes)
         fingerprint.add(lexTsvBytes)
         fingerprint.add(directBytes)
+        val hybridCfg = cfg.optJSONObject("hybrid") ?: JSONObject()
+        val freqTab = hybridCfg.optString("freq_tab", "").takeIf { it.isNotEmpty() }?.let { name ->
+            try {
+                val bytes = read(name)
+                TlmFreqTab(bytes).also { fingerprint.add(bytes) }
+            } catch (error: Exception) {
+                notes.add("Frequency table unavailable, scoring with the lexicon: $error")
+                null
+            }
+        }
 
         val sufObj = cfg.optJSONObject("suffixes")
         val suffixes = ArrayList<Pair<String, String>>()
@@ -227,10 +237,11 @@ object TlmLoader {
         val join = cfg.optJSONArray("join")?.strings()?.toSet() ?: emptySet()
         val keep = cfg.getJSONArray("keep").strings().toSet()
         val keepTiers = parseKeepTiers(cfg)
-        val params = paramsFromConfig(cfg.optJSONObject("hybrid") ?: JSONObject())
+        val params = paramsFromConfig(hybridCfg)
 
         val engine = HybridEngine(neural, lex, direct, keep, suffixes, join, params, ctx, keepTiers)
         engine.modelFingerprint = fingerprint.value
+        engine.freqTab = freqTab
         if (usePrefixes) {
             try {
                 prefixesReadError?.let { throw it }
