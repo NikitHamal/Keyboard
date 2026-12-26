@@ -1,5 +1,4 @@
 # The optional prefix table fingerprints the exact bundled model bytes.
 /app/src/main/assets/tlm/*.tsv -text
 /app/src/main/assets/tlm/*.json -text
-/app/src/main/assets/tlm/*.tlmw binary
 /app/src/main/assets/tlm/prefixes.bin binary
