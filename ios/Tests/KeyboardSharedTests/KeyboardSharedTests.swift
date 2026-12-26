@@ -221,4 +221,104 @@ final class KeyboardSharedTests: XCTestCase {
         second.reload()
         XCTAssertFalse(second.devanagariNumerals, "reload() should sync updated value from defaults")
     }
+
+    func testTraditionalDevanagariUnshiftedAndShiftedRowsWithHalantaAndAlternates() {
+        let unshifted = KeyboardLayoutCatalog.rows(
+            page: .devanagari,
+            shift: .lower,
+            languageMode: .traditionalDevanagari,
+            showGlobeKey: true
+        )
+        XCTAssertEqual(unshifted.count, 4)
+        XCTAssertEqual(unshifted[0].keys.map(\.label), ["त्र", "ध", "भ", "च", "त", "थ", "ग", "ष", "य", "उ"])
+        XCTAssertEqual(unshifted[1].keys.map(\.label), ["ब", "क", "म", "ा", "न", "ज", "व", "प", "ि"])
+        XCTAssertTrue(unshifted[1].hasHalfKeyInset)
+        XCTAssertEqual(
+            unshifted[2].keys.dropFirst().dropLast().map(\.label),
+            ["श", "ह", "अ", "ख", "द", "ल", "ः"]
+        )
+
+        // Every Devanagari character key exposes its shifted or related alternate for long-press trays
+        for row in unshifted.prefix(3) {
+            for key in row.keys where !key.isFunction {
+                XCTAssertFalse(key.alternates.isEmpty, "Expected alternates for Devanagari key \(key.label)")
+            }
+        }
+        XCTAssertEqual(unshifted[0].keys[0].alternates.first, "त्त")
+        XCTAssertEqual(unshifted[1].keys[1].alternates.first, "ङ्क")
+        XCTAssertEqual(unshifted[2].keys[7].alternates.first, "्")
+
+        // Shifted and CapsLock layers expose shifted Nepali Traditional characters, vowels, and halanta
+        for activeShift in [ShiftState.shifted, .capsLock] {
+            let shifted = KeyboardLayoutCatalog.rows(
+                page: .devanagari,
+                shift: activeShift,
+                languageMode: .traditionalDevanagari,
+                showGlobeKey: true
+            )
+            XCTAssertEqual(shifted[0].keys.map(\.label), ["त्त", "ड्ढ", "ऐ", "द्व", "ट्ट", "ठ्ठ", "ऊ", "क्ष", "इ", "ए"])
+            XCTAssertEqual(shifted[1].keys.map(\.label), ["आ", "ङ्क", "ङ्ग", "ँ", "द्द", "झ", "ो", "फ", "ी"])
+            XCTAssertEqual(
+                shifted[2].keys.dropFirst().dropLast().map(\.label),
+                ["क्क", "ह्य", "ऋ", "ॐ", "ौ", "द्य", "्"]
+            )
+            XCTAssertTrue(shifted[2].keys.first?.isActive == true)
+            XCTAssertEqual(shifted[2].keys[7].label, "्")
+            XCTAssertEqual(KeyboardLayoutCatalog.spokenLabel(for: "्"), "Devanagari halanta")
+        }
+    }
+
+    func testThreeStateBottomRowLabelsAndDevanagariPageReturn() {
+        let romanRows = KeyboardLayoutCatalog.rows(
+            page: .qwerty,
+            shift: .lower,
+            languageMode: .romanizedNepali,
+            showGlobeKey: true
+        )
+        XCTAssertEqual(romanRows[3].keys.first { $0.id == "lang" }?.label, "ने")
+        XCTAssertEqual(romanRows[3].keys.first { $0.id == "space" }?.label, "नेपाली")
+        XCTAssertEqual(romanRows[3].keys.first { $0.id == "period" }?.label, "।")
+
+        let tradRows = KeyboardLayoutCatalog.rows(
+            page: .devanagari,
+            shift: .lower,
+            languageMode: .traditionalDevanagari,
+            showGlobeKey: true
+        )
+        let tradLang = tradRows[3].keys.first { $0.id == "lang" }
+        XCTAssertEqual(tradLang?.label, "क")
+        XCTAssertEqual(tradLang?.isActive, true)
+        XCTAssertEqual(tradRows[3].keys.first { $0.id == "space" }?.label, "नेपाली (परम्परागत)")
+        XCTAssertEqual(tradRows[3].keys.first { $0.id == "period" }?.label, "।")
+
+        let engRows = KeyboardLayoutCatalog.rows(
+            page: .qwerty,
+            shift: .lower,
+            languageMode: .english,
+            showGlobeKey: true
+        )
+        XCTAssertEqual(engRows[3].keys.first { $0.id == "lang" }?.label, "EN")
+        XCTAssertEqual(engRows[3].keys.first { $0.id == "space" }?.label, "English")
+        XCTAssertEqual(engRows[3].keys.first { $0.id == "period" }?.label, ".")
+
+        // Returning to letters from numbers/symbols restores .devanagari in Traditional mode and respects Devanagari numerals
+        let devDigits = ["१", "२", "३", "४", "५", "६", "७", "८", "९", "०"]
+        let tradNumRows = KeyboardLayoutCatalog.rows(
+            page: .numbers,
+            shift: .lower,
+            languageMode: .traditionalDevanagari,
+            showGlobeKey: true,
+            devanagariNumerals: true
+        )
+        XCTAssertEqual(tradNumRows[0].keys.map(\.label), devDigits)
+        XCTAssertEqual(tradNumRows[3].keys.first?.action, .switchPage(.devanagari))
+
+        let tradSymRows = KeyboardLayoutCatalog.rows(
+            page: .symbols,
+            shift: .lower,
+            languageMode: .traditionalDevanagari,
+            showGlobeKey: true
+        )
+        XCTAssertEqual(tradSymRows[3].keys.first?.action, .switchPage(.devanagari))
+    }
 }
