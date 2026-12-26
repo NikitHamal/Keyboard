@@ -32,8 +32,7 @@ private fun runLatencyBench(label: String, engine: HybridEngine, keys: List<Stri
     val times = LongArray(keys.size)
     for ((idx, key) in keys.withIndex()) {
         val t0 = System.nanoTime()
-        val first = engine.suggest(left, key, deep = false)
-        if (first.pending) engine.suggest(left, key, deep = true)
+        engine.suggest(left, key)
         times[idx] = System.nanoTime() - t0
     }
     times.sort()
@@ -142,8 +141,8 @@ fun main() {
     val kotlinHybrid = HybridEngine(kotlinNeural, lex, direct, keep, suffixes, join, params, null)
     for (left in listOf("", "मेरो ")) {
         for (word in corpusWords) {
-            val ns = nativeHybrid.suggest(left, word, 6, byakaran = true, deep = true)
-            val ks = kotlinHybrid.suggest(left, word, 6, byakaran = true, deep = true)
+            val ns = nativeHybrid.suggest(left, word, 6, byakaran = true)
+            val ks = kotlinHybrid.suggest(left, word, 6, byakaran = true)
             check(ns.words == ks.words && ns.joins.contentEquals(ks.joins)) {
                 "HybridEngine mismatch for left='$left' word='$word': native=${ns.words} kotlin=${ks.words}"
             }
@@ -257,7 +256,7 @@ fun main() {
     runLatencyBench("kotlin(usePrefixes=false)", ktBenchNoPref, benchKeys, "")
     runLatencyBench("native(usePrefixes=false)", natBenchNoPref, benchKeys, "")
 
-    val fullNativeWithPref = TlmLoader.load(read, full = true, usePrefixes = true)
+    val fullNativeWithPref = TlmLoader.load(read, usePrefixes = true)
     runLatencyBench("native(usePrefixes=true)", fullNativeWithPref, benchKeys, "")
 
     nativeNeural.close()

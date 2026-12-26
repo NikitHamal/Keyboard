@@ -179,6 +179,12 @@ final class LRUCache<Key: Hashable, Value> {
         }
     }
 
+    func removeAll() {
+        map.removeAll(keepingCapacity: true)
+        head = nil
+        tail = nil
+    }
+
     private func addToHead(_ node: Node) {
         node.prev = nil
         node.next = head

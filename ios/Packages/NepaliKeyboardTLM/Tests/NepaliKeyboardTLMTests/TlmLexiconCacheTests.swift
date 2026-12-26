@@ -204,18 +204,18 @@ final class TlmLexiconCacheTests: XCTestCase {
         let dir = Self.rawAssetsDirURL()
 
         // Compute sequential reference fingerprint in the exact contract order:
-        // config.json -> vocab.json -> s2s -> lex_ne.tsv -> direct_ne.tsv
+        // config.json -> vocab.json -> s2s -> lex_ne.tsv -> direct_ne.tsv -> freq_ne.bin
         var seqFp = TlmPrefixTable.Fingerprint()
         seqFp.add(try Data(contentsOf: dir.appendingPathComponent("config.json")))
         seqFp.add(try Data(contentsOf: dir.appendingPathComponent("vocab.json")))
-        let s2sURL: URL = {
-            let gguf = dir.appendingPathComponent("s2s.q8_0.gguf")
-            if FileManager.default.fileExists(atPath: gguf.path) { return gguf }
-            return dir.appendingPathComponent("s2s.tlmw")
-        }()
+        let s2sURL = dir.appendingPathComponent("s2s.q8_0.gguf")
         seqFp.add(try Data(contentsOf: s2sURL))
         seqFp.add(try Data(contentsOf: dir.appendingPathComponent("lex_ne.tsv")))
         seqFp.add(try Data(contentsOf: dir.appendingPathComponent("direct_ne.tsv")))
+        let freqURL = dir.appendingPathComponent("freq_ne.bin")
+        if FileManager.default.fileExists(atPath: freqURL.path) {
+            seqFp.add(try Data(contentsOf: freqURL))
+        }
 
         // Stagger asset reads deliberately so concurrent tasks finish in scrambled order.
         let result = try await TlmLoader.load(
@@ -236,7 +236,7 @@ final class TlmLexiconCacheTests: XCTestCase {
 
         XCTAssertEqual(result.engine.modelFingerprint, seqFp.value)
         XCTAssertNotNil(result.engine.prefixes, "prefixes.bin must validate against concurrent fingerprint")
-        XCTAssertEqual(result.engine.prefixes?.count, 4609)
+        XCTAssertEqual(result.engine.prefixes?.count, 4658)
     }
 
     func testLexiconCacheAtomicWriteCleanupAndResilience() throws {

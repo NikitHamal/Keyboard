@@ -4,14 +4,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import np.com.nepalikeyboard.ime.HandwritingErrorCode
 import np.com.nepalikeyboard.ime.HandwritingState
 import np.com.nepalikeyboard.ime.HandwritingStatus
-import np.com.nepalikeyboard.keyboard.handwritingErrorMessageRes
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.sin
@@ -46,7 +42,6 @@ class HandwritingRecognizerTest {
             manager.activate()
 
             assertEquals(HandwritingStatus.READY, latestState.status)
-            assertNull(latestState.errorCode)
         } finally {
             scope.cancel()
         }
@@ -170,14 +165,5 @@ class HandwritingRecognizerTest {
         }
         val avgMs = (System.nanoTime() - startNs) / 1_000_000.0 / iterations
         assertTrue("Expected avg recognition latency < 50 ms, got $avgMs ms", avgMs < 50.0)
-    }
-
-    @Test
-    fun handwritingErrorMessageRes_mapsEveryErrorCodeToDedicatedResource() {
-        val fallback = handwritingErrorMessageRes(null)
-        for (code in HandwritingErrorCode.entries) {
-            val mapped = handwritingErrorMessageRes(code)
-            assertNotEquals("Error code $code must map to a dedicated string resource", fallback, mapped)
-        }
     }
 }

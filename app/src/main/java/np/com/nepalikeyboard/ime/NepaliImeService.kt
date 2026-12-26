@@ -147,6 +147,7 @@ class NepaliImeService : InputMethodService(), ImeHost {
                             state = uiState,
                             sink = keyboardController,
                             bottomInsetPx = navInset,
+                            voiceMeterLevel = keyboardController.voiceMeterLevel,
                         )
                     }
                 }
