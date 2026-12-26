@@ -158,6 +158,7 @@ class TlmSuggestionParityTest {
             "bro", "lol", "coz", "esewa", "idc", "lowk", "omfg",
             "dont", "cant", "gonna", "khalti",
             "scam", "tbh", "imo", "sus", "vat", "kinda", "dunno", "lets", "whats", "theyre",
+            "xd", "shi", "istg", "pr", "acc", "sanima",
         )
         for (tok in chatTokens) {
             assertTrue("Expected '$tok' to stay Latin by default", engine.keepsLatin(tok))
@@ -169,7 +170,7 @@ class TlmSuggestionParityTest {
             assertFalse("Expected '$tok' to transliterate when chatKeepEnabled=false", engine.keepsLatin(tok))
         }
         assertEquals("भात", engine.transliterate("vat"))
-        for (baseTok in listOf("pdf", "ncell", "onlinekhabar", "imepay", "vianet", "nepse", "kyc", "fsu", "csit", "rsp", "t20")) {
+        for (baseTok in listOf("pdf", "ncell", "onlinekhabar", "imepay", "vianet", "nepse", "kyc", "fsu", "csit", "rsp", "t20", "tms", "wacc", "edis", "ipo", "demat", "mobank", "cg", "nic", "ai", "id")) {
             assertTrue("Expected base keep token '$baseTok' to stay Latin when chatKeepEnabled=false", engine.keepsLatin(baseTok))
         }
 
