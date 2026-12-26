@@ -148,4 +148,56 @@ class VoiceDownloadProgressControllerTest {
             ),
         )
     }
+
+    @Test
+    fun shouldRestartViaDownload_routesDownloadErrorsAndUnreadyModelDirectlyToDownload() {
+        assertTrue(
+            KeyboardController.shouldRestartViaDownload(
+                voiceStatus = VoiceStatus.ERROR,
+                errorCode = VoiceErrorCode.DOWNLOAD_NETWORK_ERROR,
+                modelReady = false,
+                downloadActive = false,
+            ),
+        )
+        assertTrue(
+            KeyboardController.shouldRestartViaDownload(
+                voiceStatus = VoiceStatus.ERROR,
+                errorCode = VoiceErrorCode.DOWNLOAD_HTTP_ERROR,
+                modelReady = false,
+                downloadActive = false,
+            ),
+        )
+        assertTrue(
+            KeyboardController.shouldRestartViaDownload(
+                voiceStatus = VoiceStatus.ERROR,
+                errorCode = VoiceErrorCode.DOWNLOAD_INTEGRITY_FAILED,
+                modelReady = false,
+                downloadActive = false,
+            ),
+        )
+        assertTrue(
+            KeyboardController.shouldRestartViaDownload(
+                voiceStatus = VoiceStatus.IDLE,
+                errorCode = null,
+                modelReady = false,
+                downloadActive = false,
+            ),
+        )
+        assertFalse(
+            KeyboardController.shouldRestartViaDownload(
+                voiceStatus = VoiceStatus.ERROR,
+                errorCode = VoiceErrorCode.RECOGNITION_FAILED,
+                modelReady = true,
+                downloadActive = false,
+            ),
+        )
+        assertFalse(
+            KeyboardController.shouldRestartViaDownload(
+                voiceStatus = VoiceStatus.DOWNLOADING_MODEL,
+                errorCode = null,
+                modelReady = false,
+                downloadActive = true,
+            ),
+        )
+    }
 }
