@@ -249,6 +249,9 @@ struct KeyboardRootView: View {
                 if let pending = viewModel.pendingDictationTranscript {
                     pendingDictationBanner(pending: pending, palette: palette, metrics: metrics)
                         .zIndex(3)
+                } else if viewModel.showClipboardSetupHint {
+                    clipboardSetupHintBanner(palette: palette)
+                        .zIndex(3)
                 } else if viewModel.showDictationSetupHint {
                     dictationSetupHintBanner(palette: palette, metrics: metrics)
                         .zIndex(3)
@@ -286,6 +289,80 @@ struct KeyboardRootView: View {
                         }
                     )
                     .zIndex(2)
+                } else if viewModel.page == .textEditing {
+                    TextEditingPanelView(
+                        palette: palette,
+                        panelHeight: emojiPanelHeight,
+                        isCompactHeight: isCompactHeight,
+                        hasFullAccess: viewModel.hasFullAccess,
+                        isSecureTextEntry: viewModel.isSecureTextEntry,
+                        hasSelectedText: viewModel.hasSelectedText,
+                        onReturnToLetters: {
+                            viewModel.triggerKeyPressHaptic()
+                            viewModel.handleKey(.switchPage(.qwerty))
+                        },
+                        onMoveLeftPressDown: {
+                            viewModel.beginEditingRepeat(.moveLeft)
+                        },
+                        onMoveLeftPressEnd: {
+                            viewModel.endEditingRepeat()
+                        },
+                        onMoveLeftTap: {
+                            viewModel.performEditingTap(.moveLeft)
+                        },
+                        onMoveRightPressDown: {
+                            viewModel.beginEditingRepeat(.moveRight)
+                        },
+                        onMoveRightPressEnd: {
+                            viewModel.endEditingRepeat()
+                        },
+                        onMoveRightTap: {
+                            viewModel.performEditingTap(.moveRight)
+                        },
+                        onWordLeft: {
+                            viewModel.moveWordLeft()
+                        },
+                        onWordRight: {
+                            viewModel.moveWordRight()
+                        },
+                        onLineStart: {
+                            viewModel.moveToLineStart()
+                        },
+                        onLineEnd: {
+                            viewModel.moveToLineEnd()
+                        },
+                        onBackspacePressDown: {
+                            viewModel.beginEditingRepeat(.backspace)
+                        },
+                        onBackspacePressEnd: {
+                            viewModel.endEditingRepeat()
+                        },
+                        onBackspaceTap: {
+                            viewModel.performEditingTap(.backspace)
+                        },
+                        onForwardDeletePressDown: {
+                            viewModel.beginEditingRepeat(.forwardDelete)
+                        },
+                        onForwardDeletePressEnd: {
+                            viewModel.endEditingRepeat()
+                        },
+                        onForwardDeleteTap: {
+                            viewModel.performEditingTap(.forwardDelete)
+                        },
+                        onCopy: {
+                            viewModel.copySelection()
+                        },
+                        onCut: {
+                            viewModel.cutSelection()
+                        },
+                        onPasteText: { pasted in
+                            viewModel.handlePastedText(pasted)
+                        },
+                        onClipboardRequiresFullAccess: {
+                            viewModel.showClipboardFullAccessHint()
+                        }
+                    )
+                    .zIndex(2)
                 } else {
                     keyGrid(palette: palette, metrics: metrics)
                         .zIndex(2)
@@ -300,6 +377,7 @@ struct KeyboardRootView: View {
 
     private func candidateStrip(palette: KeyboardTheme.Palette, metrics: KeyboardMetrics) -> some View {
         let isEmojiActive = viewModel.page == .emoji
+        let isTextEditingActive = viewModel.page == .textEditing
         return HStack(spacing: 0) {
             if isEmojiActive {
                 Text(viewModel.selectedEmojiCategory.displayName)
@@ -314,7 +392,16 @@ struct KeyboardRootView: View {
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    if viewModel.isSecureTextEntry || viewModel.chips.isEmpty {
+                    if viewModel.showPasteChip {
+                        PasteControlView(
+                            style: .chip(isCompactHeight: isCompactHeight),
+                            palette: palette,
+                            onPasteText: { pasted in
+                                viewModel.handlePastedText(pasted)
+                            }
+                        )
+                        .fixedSize()
+                    } else if viewModel.isSecureTextEntry || viewModel.chips.isEmpty {
                         if !viewModel.isRomanizedNepali {
                             Text(viewModel.isTemporaryEnglish ? "English · Auto" : "English")
                                 .font(.footnote)
@@ -409,6 +496,25 @@ struct KeyboardRootView: View {
             }
 
             Button {
+                viewModel.handleKey(.toggleTextEditing)
+            } label: {
+                Image(systemName: "text.cursor")
+                    .font(.system(size: 16, weight: isTextEditingActive ? .semibold : .medium))
+                    .foregroundStyle(isTextEditingActive ? palette.primaryChipBackground : palette.subtleText)
+                    .frame(width: 30, height: isCompactHeight ? 26 : 30)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(isTextEditingActive ? palette.primaryChipBackground.opacity(0.18) : Color.clear)
+                    )
+                    .frame(width: 36, height: stripHeight)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Text editing panel")
+            .accessibilityValueIfPresent(isTextEditingActive ? "Selected" : nil)
+            .accessibilityHint(isTextEditingActive ? "Switch to letters" : "Switch to cursor editing controls")
+
+            Button {
                 viewModel.handleKey(.toggleEmoji)
             } label: {
                 Image(systemName: "face.smiling")
@@ -498,6 +604,40 @@ struct KeyboardRootView: View {
                 .frame(height: 0.5)
         }
         .dynamicTypeSize(.xSmall ... metrics.maxDynamicTypeSize)
+    }
+
+    private func clipboardSetupHintBanner(palette: KeyboardTheme.Palette) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "doc.on.clipboard")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(palette.primaryChipBackground)
+
+            Text("Enable Full Access in Settings → Keyboards → Nepali Keyboard to use Cut, Copy, and Paste.")
+                .font(.caption2)
+                .foregroundStyle(palette.keyText)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button {
+                viewModel.dismissClipboardSetupHint()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(palette.subtleText)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss Clipboard Setup Hint")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(palette.keyFace)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(palette.calloutBorder)
+                .frame(height: 0.5)
+        }
     }
 
     private func dictationSetupHintBanner(palette: KeyboardTheme.Palette, metrics: KeyboardMetrics) -> some View {

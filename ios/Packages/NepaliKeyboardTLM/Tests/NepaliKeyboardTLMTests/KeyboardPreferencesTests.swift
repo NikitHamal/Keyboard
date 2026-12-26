@@ -90,4 +90,67 @@ final class KeyboardPreferencesTests: XCTestCase {
         let prefs = KeyboardPreferences(defaults: isolatedDefaults)
         XCTAssertEqual(prefs.theme, .system)
     }
+
+    func testReloadReusesCachedDefaultsWhenHasFullAccessIsUnchanged() {
+        let groupSuiteName = "np.com.nepalikeyboard.tests.group.\(UUID().uuidString)"
+        let groupDefaults = UserDefaults(suiteName: groupSuiteName)!
+        groupDefaults.removePersistentDomain(forName: groupSuiteName)
+        defer { groupDefaults.removePersistentDomain(forName: groupSuiteName) }
+
+        let standardDefaults = isolatedDefaults!
+        var resolveCount = 0
+        let prefs = KeyboardPreferences(hasFullAccess: false) { hasFullAccess in
+            resolveCount += 1
+            return hasFullAccess ? groupDefaults : standardDefaults
+        }
+
+        XCTAssertEqual(resolveCount, 1)
+        XCTAssertTrue(prefs.activeDefaults === isolatedDefaults)
+
+        // Repeated reloads with the same hasFullAccess flag must reuse the cached UserDefaults.
+        isolatedDefaults.set(KeyboardTheme.parchment.rawValue, forKey: KeyboardPreferences.themeKey)
+        for _ in 0..<10 {
+            prefs.reload(hasFullAccess: false)
+        }
+        XCTAssertEqual(resolveCount, 1)
+        XCTAssertTrue(prefs.activeDefaults === isolatedDefaults)
+        XCTAssertEqual(prefs.theme, .parchment)
+
+        // Switching hasFullAccess re-resolves once and switches to the App Group store.
+        groupDefaults.set(KeyboardTheme.dark.rawValue, forKey: KeyboardPreferences.themeKey)
+        prefs.reload(hasFullAccess: true)
+        XCTAssertEqual(resolveCount, 2)
+        XCTAssertTrue(prefs.activeDefaults === groupDefaults)
+        XCTAssertEqual(prefs.theme, .dark)
+
+        // Repeated reloads with hasFullAccess == true reuse the cached App Group store.
+        for _ in 0..<10 {
+            prefs.reload(hasFullAccess: true)
+        }
+        XCTAssertEqual(resolveCount, 2)
+        XCTAssertTrue(prefs.activeDefaults === groupDefaults)
+
+        // Switching back to hasFullAccess == false re-resolves once.
+        prefs.reload(hasFullAccess: false)
+        XCTAssertEqual(resolveCount, 3)
+        XCTAssertTrue(prefs.activeDefaults === isolatedDefaults)
+        XCTAssertEqual(prefs.theme, .parchment)
+    }
+
+    func testExplicitDefaultsInjectionIgnoresFullAccessReloads() {
+        let prefs = KeyboardPreferences(defaults: isolatedDefaults)
+        prefs.reload(hasFullAccess: true)
+        XCTAssertTrue(prefs.activeDefaults === isolatedDefaults)
+        prefs.reload(hasFullAccess: false)
+        XCTAssertTrue(prefs.activeDefaults === isolatedDefaults)
+    }
+
+    func testReloadWithDefaultResolverReusesCachedInstance() {
+        let prefs = KeyboardPreferences(hasFullAccess: true)
+        let initialDefaults = prefs.activeDefaults
+        for _ in 0..<5 {
+            prefs.reload(hasFullAccess: true)
+        }
+        XCTAssertTrue(prefs.activeDefaults === initialDefaults)
+    }
 }

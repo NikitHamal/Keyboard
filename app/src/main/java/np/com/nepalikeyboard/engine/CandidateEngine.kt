@@ -12,6 +12,7 @@ import np.com.nepalikeyboard.data.LearningRepository
 import np.com.nepalikeyboard.engine.utility.UtilityEngine
 import np.com.nepalikeyboard.tlm.HybridEngine
 import np.com.nepalikeyboard.tlm.TlmStale
+import np.com.nepalikeyboard.util.EmojiCatalog
 import np.com.nepalikeyboard.util.WorkerThreads
 
 /**
@@ -38,7 +39,9 @@ class CandidateEngine(
     private val lexiconProvider: () -> Lexicon?,
     private val tlmProvider: () -> HybridEngine? = { null },
     private val englishLexiconProvider: () -> EnglishLexicon? = { null },
+    private val emojiRecentsProvider: () -> List<String> = { emptyList() },
     private val callback: Callback,
+    private val postToMain: ((() -> Unit) -> Unit)? = null,
 ) {
 
     /** Implemented by the IME controller; always invoked on the main thread. */
@@ -54,6 +57,7 @@ class CandidateEngine(
             val devanagariDigits: Boolean,
             val leftContext: String,
             val smartUtilitiesEnabled: Boolean = true,
+            val emojiSuggestionsEnabled: Boolean = true,
             val submittedAt: Long = System.nanoTime(),
         ) : Request
 
@@ -63,6 +67,8 @@ class CandidateEngine(
             val previousWord: String?,
             val leftContext: String = "",
             val smartUtilitiesEnabled: Boolean = true,
+            val emojiSuggestionsEnabled: Boolean = true,
+            val autoCorrectEnabled: Boolean = false,
         ) : Request
 
         data class Prediction(
@@ -72,19 +78,23 @@ class CandidateEngine(
             val devanagariDigits: Boolean = false,
             val leftContext: String = "",
             val smartUtilitiesEnabled: Boolean = true,
+            val emojiSuggestionsEnabled: Boolean = true,
             val englishMode: Boolean = false,
         ) : Request
     }
 
     private val requests = Channel<Request>(Channel.CONFLATED)
     private val latestGeneration = java.util.concurrent.atomic.AtomicLong(0)
-    @Volatile
-    private var pendingDeep = false
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
     /** The newest result the worker finished, readable from any thread (see [awaitPublished]). */
-    private class Published(val generation: Long, val candidates: List<Candidate>, val isFinal: Boolean)
+    private class Published(
+        val generation: Long,
+        val candidates: List<Candidate>,
+        val isFinal: Boolean,
+        val englishAutoCorrection: String? = null,
+    )
 
     @Volatile
     private var published: Published? = null
@@ -114,32 +124,23 @@ class CandidateEngine(
         }
     }
 
-    /**
-     * Phase 1 is cheap (lexicon + rescoring, no beam search) so the composing text and strip update within a few ms of
-     * the key press; phase 2 (beam search for unseen words) only runs if nobody typed meanwhile and aborts the moment
-     * somebody does.
-     */
     private fun processRoman(request: Request.Roman) {
         if (latestGeneration.get() != request.generation) return
-        pendingDeep = false
-        val shallow = handleRoman(request, deep = false)
+        val candidates = handleRoman(request)
         np.com.nepalikeyboard.util.TlmStats.record(System.nanoTime() - request.submittedAt)
-        val needsDeep = pendingDeep && latestGeneration.get() == request.generation
-        publish(request.generation, shallow, isFinal = !needsDeep)
-        post(request.generation, shallow, predictionOnly = false, isFinal = !needsDeep)
-        if (needsDeep) {
-            pendingDeep = false
-            val deep = handleRoman(request, deep = true)
-            np.com.nepalikeyboard.util.TlmStats.recordDeep(System.nanoTime() - request.submittedAt)
-            publish(request.generation, deep, isFinal = true)
-            post(request.generation, deep, predictionOnly = false, isFinal = true)
-        }
+        publish(request.generation, candidates, isFinal = true)
+        post(request.generation, candidates, predictionOnly = false, isFinal = true)
     }
 
-    private fun publish(generation: Long, candidates: List<Candidate>, isFinal: Boolean) {
+    private fun publish(
+        generation: Long,
+        candidates: List<Candidate>,
+        isFinal: Boolean,
+        englishAutoCorrection: String? = null,
+    ) {
         publishLock.lock()
         try {
-            published = Published(generation, candidates, isFinal)
+            published = Published(generation, candidates, isFinal, englishAutoCorrection)
             publishedChanged.signalAll()
         } finally {
             publishLock.unlock()
@@ -154,6 +155,16 @@ class CandidateEngine(
     fun isFinal(generation: Long): Boolean {
         val p = published ?: return false
         return p.generation == generation && p.isFinal
+    }
+
+    /**
+     * Returns the precomputed case-preserved English fuzzy autocorrect target for [generation]
+     * if the worker has already published a final result for that generation, or null otherwise.
+     * Lock-free and non-blocking; safe to read on the main thread.
+     */
+    fun publishedEnglishAutoCorrection(generation: Long): String? {
+        val p = published ?: return null
+        return if (p.generation == generation && p.isFinal) p.englishAutoCorrection else null
     }
 
     fun awaitPublished(generation: Long, timeoutMs: Long): List<Candidate>? {
@@ -181,6 +192,7 @@ class CandidateEngine(
         devanagariDigits: Boolean,
         leftContext: String = "",
         smartUtilitiesEnabled: Boolean = true,
+        emojiSuggestionsEnabled: Boolean = true,
     ) {
         latestGeneration.set(generation)
         np.com.nepalikeyboard.tlm.TlmTuning.setGeneration(generation)
@@ -193,15 +205,21 @@ class CandidateEngine(
                 devanagariDigits = devanagariDigits,
                 leftContext = leftContext,
                 smartUtilitiesEnabled = smartUtilitiesEnabled,
+                emojiSuggestionsEnabled = emojiSuggestionsEnabled,
             ),
         )
     }
 
     private fun processEnglish(request: Request.English) {
         if (latestGeneration.get() != request.generation) return
-        val candidates = handleEnglish(request)
-        publish(request.generation, candidates, isFinal = true)
-        post(request.generation, candidates, predictionOnly = false, isFinal = true)
+        val result = handleEnglish(request)
+        publish(
+            generation = request.generation,
+            candidates = result.candidates,
+            isFinal = true,
+            englishAutoCorrection = result.autoCorrection,
+        )
+        post(request.generation, result.candidates, predictionOnly = false, isFinal = true)
     }
 
     /** Queues work for an English buffer (offline English lexicon + personal shortcuts). Never blocks. */
@@ -211,6 +229,8 @@ class CandidateEngine(
         previousWord: String?,
         leftContext: String = "",
         smartUtilitiesEnabled: Boolean = true,
+        emojiSuggestionsEnabled: Boolean = true,
+        autoCorrectEnabled: Boolean = false,
     ) {
         latestGeneration.set(generation)
         requests.trySend(
@@ -220,6 +240,8 @@ class CandidateEngine(
                 previousWord = previousWord,
                 leftContext = leftContext,
                 smartUtilitiesEnabled = smartUtilitiesEnabled,
+                emojiSuggestionsEnabled = emojiSuggestionsEnabled,
+                autoCorrectEnabled = autoCorrectEnabled,
             ),
         )
     }
@@ -232,6 +254,7 @@ class CandidateEngine(
         devanagariDigits: Boolean = false,
         leftContext: String = "",
         smartUtilitiesEnabled: Boolean = true,
+        emojiSuggestionsEnabled: Boolean = true,
         englishMode: Boolean = false,
     ) {
         latestGeneration.set(generation)
@@ -244,6 +267,7 @@ class CandidateEngine(
                 devanagariDigits = devanagariDigits,
                 leftContext = leftContext,
                 smartUtilitiesEnabled = smartUtilitiesEnabled,
+                emojiSuggestionsEnabled = emojiSuggestionsEnabled,
                 englishMode = englishMode,
             ),
         )
@@ -255,10 +279,16 @@ class CandidateEngine(
 
     /** Hands a result to the main thread without making the worker wait for it. */
     private fun post(generation: Long, candidates: List<Candidate>, predictionOnly: Boolean, isFinal: Boolean) {
-        mainHandler.post { callback.onCandidatesReady(generation, candidates, predictionOnly, isFinal) }
+        val deliver = { callback.onCandidatesReady(generation, candidates, predictionOnly, isFinal) }
+        val customPoster = postToMain
+        if (customPoster != null) {
+            customPoster(deliver)
+        } else {
+            mainHandler.post(deliver)
+        }
     }
 
-    private fun handleRoman(request: Request.Roman, deep: Boolean = true): List<Candidate> {
+    private fun handleRoman(request: Request.Roman): List<Candidate> {
         val buffer = request.buffer
         if (buffer.isEmpty()) return emptyList()
 
@@ -275,7 +305,7 @@ class CandidateEngine(
         val tlm = tlmProvider()
         if (tlm != null && isTlmWord(buffer)) {
             try {
-                return mergeUtilityCandidates(handleTlm(tlm, request, deep), utilityCandidates)
+                return mergeUtilityCandidates(handleTlm(tlm, request), utilityCandidates)
             } catch (error: TlmStale) {
                 throw error
             } catch (error: Throwable) {
@@ -364,7 +394,20 @@ class CandidateEngine(
             if (candidate.text == buffer || candidate.text == devanagari) continue
             result += candidate
         }
-        return mergeUtilityCandidates(result, utilityCandidates)
+        val withEmojis = if (request.emojiSuggestionsEnabled) {
+            val tokens = if (devanagari.isNotEmpty() && devanagari != buffer) {
+                listOf(devanagari, buffer)
+            } else {
+                listOf(buffer)
+            }
+            mergeEmojiCandidates(
+                base = result,
+                emojis = buildEmojiCandidates(tokens, emojiRecentsProvider()),
+            )
+        } else {
+            result
+        }
+        return mergeUtilityCandidates(withEmojis, utilityCandidates)
     }
 
     private fun isTlmWord(buffer: String): Boolean {
@@ -373,19 +416,18 @@ class CandidateEngine(
     }
 
     /** TinyLM path: stage-1 ranked words, stage-2 context rerank, Padayog flags; literal chip first. */
-    private fun handleTlm(tlm: HybridEngine, request: Request.Roman, deep: Boolean): List<Candidate> {
+    private fun handleTlm(tlm: HybridEngine, request: Request.Roman): List<Candidate> {
         val buffer = request.buffer
         val generation = request.generation
         val suggestion = tlm.suggest(
-            request.leftContext, buffer, MAX_CANDIDATES - 1, deep = deep,
+            request.leftContext, buffer, MAX_CANDIDATES - 1,
             stale = { latestGeneration.get() != generation },
             cancelFlagPtr = np.com.nepalikeyboard.tlm.TlmTuning.cancelFlagPtr,
             expectedGen = generation,
         )
-        pendingDeep = !deep && suggestion.pending
         val keepLatin = tlm.keepsLatin(buffer) || learning.keepsLatin(buffer)
         val preferredOverride = if (keepLatin) null else learning.preferredRomanOverride(buffer)
-        return buildTlmCandidates(
+        val base = buildTlmCandidates(
             buffer = buffer,
             words = suggestion.words,
             joins = suggestion.joins,
@@ -393,11 +435,22 @@ class CandidateEngine(
             personalWords = learning.personalState.value,
             preferredOverride = preferredOverride,
         )
+        if (!request.emojiSuggestionsEnabled) return base
+        val primary = base.firstOrNull { it.kind == CandidateKind.TRANSLITERATION }?.text
+        val tokens = if (!primary.isNullOrEmpty() && primary != buffer) {
+            listOf(primary, buffer)
+        } else {
+            listOf(buffer)
+        }
+        return mergeEmojiCandidates(
+            base = base,
+            emojis = buildEmojiCandidates(tokens, emojiRecentsProvider()),
+        )
     }
 
-    private fun handleEnglish(request: Request.English): List<Candidate> {
+    private fun handleEnglish(request: Request.English): EnglishCandidateResult {
         val buffer = request.buffer
-        if (buffer.isEmpty()) return emptyList()
+        if (buffer.isEmpty()) return EnglishCandidateResult(emptyList(), autoCorrection = null)
         val utilityCandidates = if (request.smartUtilitiesEnabled) {
             UtilityEngine.match(
                 buffer = buffer,
@@ -407,13 +460,25 @@ class CandidateEngine(
         } else {
             emptyList()
         }
-        val base = buildEnglishCandidates(
+        val base = buildEnglishCandidateResult(
             buffer = buffer,
             previousWord = request.previousWord,
             lexicon = englishLexiconProvider(),
             learning = learning,
+            autoCorrectEnabled = request.autoCorrectEnabled,
         )
-        return mergeUtilityCandidates(base, utilityCandidates)
+        val withEmojis = if (request.emojiSuggestionsEnabled) {
+            mergeEmojiCandidates(
+                base = base.candidates,
+                emojis = buildEmojiCandidates(listOf(buffer), emojiRecentsProvider()),
+            )
+        } else {
+            base.candidates
+        }
+        return EnglishCandidateResult(
+            candidates = mergeUtilityCandidates(withEmojis, utilityCandidates),
+            autoCorrection = base.autoCorrection,
+        )
     }
 
     private fun handlePrediction(request: Request.Prediction): List<Candidate> {
@@ -431,7 +496,21 @@ class CandidateEngine(
         } else {
             computePredictions(request)
         }
-        return mergeUtilityCandidates(base, utilityCandidates)
+        val withEmojis = if (request.emojiSuggestionsEnabled) {
+            val activeToken = request.devanagariPrefix?.takeIf { it.isNotEmpty() }
+                ?: request.previousWord?.takeIf { it.isNotEmpty() }
+            if (activeToken != null) {
+                mergeEmojiCandidates(
+                    base = base,
+                    emojis = buildEmojiCandidates(listOf(activeToken), emojiRecentsProvider()),
+                )
+            } else {
+                base
+            }
+        } else {
+            base
+        }
+        return mergeUtilityCandidates(withEmojis, utilityCandidates)
     }
 
     private fun computeEnglishPredictions(request: Request.Prediction): List<Candidate> {
@@ -586,8 +665,15 @@ class CandidateEngine(
         private const val PERSONAL_EXACT_SHORTCUT_SCORE = 1_000_000
         private const val PERSONAL_PREFIX_SHORTCUT_SCORE = 500_000
         private const val ENGLISH_CORRECTION_BASE_BONUS = 15_000
+        internal const val MAX_EMOJI_CANDIDATES = 2
+        private const val EMOJI_BASE_SCORE = 5_000
 
         private val BY_SCORE_DESCENDING = Comparator<Candidate> { a, b -> b.score.compareTo(a.score) }
+
+        internal data class EnglishCandidateResult(
+            val candidates: List<Candidate>,
+            val autoCorrection: String?,
+        )
 
         /**
          * Pure offline English candidate builder combining:
@@ -603,8 +689,32 @@ class CandidateEngine(
             learning: LearningRepository,
             personalWords: List<np.com.nepalikeyboard.data.PersonalWord> = learning.personalState.value,
             maxCandidates: Int = MAX_CANDIDATES,
-        ): List<Candidate> {
-            if (buffer.isEmpty()) return emptyList()
+            autoCorrectEnabled: Boolean = false,
+        ): List<Candidate> = buildEnglishCandidateResult(
+            buffer = buffer,
+            previousWord = previousWord,
+            lexicon = lexicon,
+            learning = learning,
+            personalWords = personalWords,
+            maxCandidates = maxCandidates,
+            autoCorrectEnabled = autoCorrectEnabled,
+        ).candidates
+
+        /**
+         * Builds the English candidate list and captures the top case-preserved fuzzy correction target
+         * from a single [EnglishLexicon.fuzzyCorrections] traversal so Space/punctuation commits can
+         * reuse it without touching the trie on the main thread.
+         */
+        internal fun buildEnglishCandidateResult(
+            buffer: String,
+            previousWord: String?,
+            lexicon: EnglishLexicon?,
+            learning: LearningRepository,
+            personalWords: List<np.com.nepalikeyboard.data.PersonalWord> = learning.personalState.value,
+            maxCandidates: Int = MAX_CANDIDATES,
+            autoCorrectEnabled: Boolean = false,
+        ): EnglishCandidateResult {
+            if (buffer.isEmpty()) return EnglishCandidateResult(emptyList(), autoCorrection = null)
             val lowercase = EnglishLexicon.asciiLowercase(buffer)
             val result = ArrayList<Candidate>(maxCandidates)
             val seen = HashSet<String>(maxCandidates * 2)
@@ -614,7 +724,7 @@ class CandidateEngine(
             seen.add(buffer.lowercase())
 
             val ranked = ArrayList<Candidate>(maxCandidates * 2)
-            var hasExactPersonalWord = false
+            var hasExactPersonalWord = learning.isPersonal(buffer) || learning.isPersonal(lowercase)
 
             // (2) Personal shortcuts / dictionary entries rank ahead of general dictionary completions.
             for (word in personalWords) {
@@ -645,12 +755,30 @@ class CandidateEngine(
                 )
             }
 
+            var autoCorrection: String? = null
             if (lexicon != null) {
                 val isKnown = hasExactPersonalWord || lexicon.isKnownWord(lowercase)
 
                 // (3) Bounded edit-distance corrections for unknown words (1–2 edits + transpositions).
+                //     A single fuzzyCorrections traversal feeds both the slot-1 autocorrect pill
+                //     (when autoCorrectEnabled) and the precomputed async commit target.
                 if (!isKnown && lowercase.length >= 2) {
-                    for (correction in lexicon.fuzzyCorrections(lowercase, maxDistance = 2, limit = LIMIT)) {
+                    val corrections = lexicon.fuzzyCorrections(lowercase, maxDistance = 2, limit = LIMIT)
+                    autoCorrection = corrections.firstOrNull()?.let { EnglishLexicon.applyCase(buffer, it.word) }
+                    if (autoCorrectEnabled && autoCorrection != null && !autoCorrection.equals(buffer, ignoreCase = true)) {
+                        val targetLower = EnglishLexicon.asciiLowercase(autoCorrection)
+                        seen.add(targetLower)
+                        ranked.removeAll { EnglishLexicon.asciiLowercase(it.text) == targetLower }
+                        if (result.size < maxCandidates) {
+                            result += Candidate(
+                                text = autoCorrection,
+                                kind = CandidateKind.LEXICAL,
+                                score = Int.MAX_VALUE - 1,
+                                autoCorrect = true,
+                            )
+                        }
+                    }
+                    for (correction in corrections) {
                         val cased = EnglishLexicon.applyCase(buffer, correction.word)
                         if (cased.equals(buffer, ignoreCase = true)) continue
                         if (!seen.add(correction.word)) continue
@@ -691,7 +819,7 @@ class CandidateEngine(
                 if (result.size >= maxCandidates) break
                 result += candidate
             }
-            return result
+            return EnglishCandidateResult(candidates = result, autoCorrection = autoCorrection)
         }
 
         private fun englishBigramScore(
@@ -784,6 +912,76 @@ class CandidateEngine(
         }
 
         /**
+         * Builds up to [maxEmojis] deduplicated [CandidateKind.EMOJI] chips for [tokens],
+         * boosting emojis present in [recentEmojis] ahead of unused matches.
+         */
+        internal fun buildEmojiCandidates(
+            tokens: List<String>,
+            recentEmojis: List<String> = emptyList(),
+            maxEmojis: Int = MAX_EMOJI_CANDIDATES,
+        ): List<Candidate> {
+            val matches = EmojiCatalog.suggest(
+                tokens = tokens,
+                recentEmojis = recentEmojis,
+                limit = maxEmojis,
+            )
+            if (matches.isEmpty()) return emptyList()
+            val result = ArrayList<Candidate>(matches.size)
+            for (index in matches.indices) {
+                val entry = matches[index]
+                result += Candidate(
+                    text = entry.emoji,
+                    display = entry.emoji,
+                    hint = EmojiCatalog.labelFor(entry),
+                    kind = CandidateKind.EMOJI,
+                    score = EMOJI_BASE_SCORE - index,
+                )
+            }
+            return result
+        }
+
+        /**
+         * Inserts up to [MAX_EMOJI_CANDIDATES] deduplicated [emojis] right after the primary
+         * literal and transliteration candidates without exceeding [maxCandidates].
+         */
+        internal fun mergeEmojiCandidates(
+            base: List<Candidate>,
+            emojis: List<Candidate>,
+            maxCandidates: Int = MAX_CANDIDATES,
+        ): List<Candidate> {
+            if (emojis.isEmpty()) return base
+            val insertAt = when {
+                base.size >= 2 &&
+                    base[0].kind == CandidateKind.LITERAL &&
+                    base[1].kind == CandidateKind.TRANSLITERATION -> 2
+                base.isNotEmpty() &&
+                    (base[0].kind == CandidateKind.LITERAL || base[0].kind == CandidateKind.TRANSLITERATION) -> 1
+                else -> 0
+            }
+            val merged = ArrayList<Candidate>(minOf(base.size + emojis.size, maxCandidates))
+            val seen = HashSet<String>(maxCandidates * 2)
+            for (i in 0 until insertAt) {
+                if (merged.size >= maxCandidates) break
+                val c = base[i]
+                if (seen.add(c.text)) merged += c
+            }
+            var emojiCount = 0
+            for (e in emojis) {
+                if (merged.size >= maxCandidates || emojiCount >= MAX_EMOJI_CANDIDATES) break
+                if (seen.add(e.text)) {
+                    merged += e
+                    emojiCount++
+                }
+            }
+            for (i in insertAt until base.size) {
+                if (merged.size >= maxCandidates) break
+                val c = base[i]
+                if (seen.add(c.text)) merged += c
+            }
+            return merged
+        }
+
+        /**
          * Inserts [utilities] right after the primary transliteration pick (keeping literal and
          * transliteration first) without duplicating existing candidates or exceeding [maxCandidates].
          */
@@ -796,7 +994,7 @@ class CandidateEngine(
             val insertAt = when {
                 base.size >= 2 &&
                     base[0].kind == CandidateKind.LITERAL &&
-                    base[1].kind == CandidateKind.TRANSLITERATION -> 2
+                    (base[1].kind == CandidateKind.TRANSLITERATION || base[1].autoCorrect) -> 2
                 base.isNotEmpty() &&
                     (base[0].kind == CandidateKind.LITERAL || base[0].kind == CandidateKind.TRANSLITERATION) -> 1
                 else -> 0
