@@ -66,7 +66,9 @@
     <string name="voice_download_action">डाउनलोड (~३० MB)</string>
     <string name="voice_downloading_progress">भ्वाइस मोडेल डाउनलोड हुँदै… %1$d / %2$d MB</string>
     <string name="voice_downloading_hint">एकपटक मात्र डाउनलोड गर्नुपर्छ। त्यसपछि भ्वाइस टाइपिङ पूर्ण रूपमा अफलाइन चल्छ।</string>
-    <string name="voice_waiting_wifi_hint">वाइ-फाइमा जडान गर्नुहोस् वा आवाज टाइप सेटिङमा वाइ-फाइ मात्र बन्द गर्नुहोस्।</string>
+    <string name="voice_waiting_wifi_hint">वाइ-फाइमा जडान गर्नुहोस् वा मोबाइल डेटामा जारी राख्नुहोस्।</string>
+    <string name="voice_use_mobile_data">मोबाइल डेटा प्रयोग गर्नुहोस्</string>
+    <string name="voice_open_settings">भ्वाइस सेटिङ</string>
     <string name="voice_permission_body">छिटो र अफलाइन नेपाली भ्वाइस टाइपिङका लागि माइक्रोफोन अनुमति दिनुहोस्। तपाईंको आवाज फोनमै रहन्छ।</string>
     <string name="voice_permission_allow">माइक अनुमति दिनुहोस्</string>
     <string name="voice_done">सकियो</string>

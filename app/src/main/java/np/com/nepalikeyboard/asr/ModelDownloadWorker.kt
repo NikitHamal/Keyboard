@@ -124,12 +124,16 @@ internal class ModelDownloadWork<W : ModelDownloadWorker>(
             .build()
     }
 
-    fun enqueue(context: Context, wifiOnly: Boolean) {
+    fun enqueue(
+        context: Context,
+        wifiOnly: Boolean,
+        replaceExisting: Boolean = false,
+    ) {
         val request = buildWorkRequest(wifiOnly)
         runCatching {
             WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
                 uniqueWorkName,
-                ExistingWorkPolicy.KEEP,
+                resolveWorkPolicy(replaceExisting),
                 request,
             )
         }.onFailure { error ->
@@ -261,6 +265,9 @@ internal class ModelDownloadWork<W : ModelDownloadWorker>(
         const val KEY_ERROR_CODE = "error_code"
         const val MAX_RETRY_ATTEMPTS = 3
         const val BACKOFF_DELAY_SECONDS = 15L
+
+        fun resolveWorkPolicy(replaceExisting: Boolean): ExistingWorkPolicy =
+            if (replaceExisting) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
 
         fun resolveFailureErrorCode(error: Throwable): VoiceErrorCode =
             (error as? AsrDownloadException)?.errorCode ?: VoiceErrorCode.DOWNLOAD_NETWORK_ERROR

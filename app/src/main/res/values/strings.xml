@@ -68,7 +68,9 @@
     <string name="voice_download_action">Download (~30 MB)</string>
     <string name="voice_downloading_progress">Downloading voice model… %1$d / %2$d MB</string>
     <string name="voice_downloading_hint">You can switch back to ABC while this finishes.</string>
-    <string name="voice_waiting_wifi_hint">Connect to Wi-Fi or turn off Wi-Fi-only in Voice settings.</string>
+    <string name="voice_waiting_wifi_hint">Connect to Wi-Fi or continue on mobile data.</string>
+    <string name="voice_use_mobile_data">Use mobile data</string>
+    <string name="voice_open_settings">Voice settings</string>
     <string name="voice_cancel_download">Cancel download</string>
     <string name="voice_permission_body">Allow microphone access for fast, offline Nepali voice typing. Audio never leaves your phone.</string>
     <string name="voice_permission_denied_body">Microphone permission was denied. Open App Settings to enable microphone access for voice typing.</string>

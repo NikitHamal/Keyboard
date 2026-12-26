@@ -130,6 +130,7 @@ internal class KeyboardController(
     private var voice = VoiceTypingState()
     private var closeVoiceOnFinalCommit = false
     private var voiceDownloadProgress = np.com.nepalikeyboard.asr.ModelDownloadProgress()
+    private var voiceDownloadMobileDataOverride = false
     private var pendingVoiceAfterPermissionUntilMs: Long = 0L
     private var voicePermissionPermanentlyDenied: Boolean = false
     private val voiceManager = np.com.nepalikeyboard.asr.VoiceTypingManager(
@@ -293,11 +294,11 @@ internal class KeyboardController(
             // value and the on-screen height in step without waiting for DataStore.
             host.applyKeyboardHeightScale(settings.keyboardHeightScale)
         }
-        if (settings.voiceDownloadWifiOnly != previous.voiceDownloadWifiOnly &&
-            panel == ImePanel.VOICE &&
-            voiceDownloadProgress.isActive
-        ) {
-            applyVoiceDownloadProgress(voiceDownloadProgress)
+        if (settings.voiceDownloadWifiOnly != previous.voiceDownloadWifiOnly) {
+            voiceDownloadMobileDataOverride = false
+            if (panel == ImePanel.VOICE && voiceDownloadProgress.isActive) {
+                applyVoiceDownloadProgress(voiceDownloadProgress)
+            }
         }
         syncClipboardObservation()
         publish(layout = layoutForCurrentState())
@@ -1925,6 +1926,7 @@ internal class KeyboardController(
     override fun onVoiceCancelRequested() {
         closeVoiceOnFinalCommit = false
         pendingVoiceAfterPermissionUntilMs = 0L
+        voiceDownloadMobileDataOverride = false
         if (voice.status == VoiceStatus.DOWNLOADING_MODEL || voiceDownloadProgress.isActive) {
             runtime.cancelVoiceModelDownload()
         }
@@ -1949,6 +1951,16 @@ internal class KeyboardController(
     override fun onVoiceRestartRequested() {
         if (host.editorDescriptor.sensitive) return
         closeVoiceOnFinalCommit = false
+        if (shouldRestartViaDownload(
+                voiceStatus = voice.status,
+                errorCode = voice.errorCode,
+                modelReady = runtime.isAsrModelReady(),
+                downloadActive = voiceDownloadProgress.isActive,
+            )
+        ) {
+            onVoiceDownloadRequested()
+            return
+        }
         panel = ImePanel.VOICE
         publish()
         startBuiltInVoice()
@@ -1981,9 +1993,11 @@ internal class KeyboardController(
         if (host.editorDescriptor.sensitive) return
         val fallbackAvailable = host.hasVoiceInputMethod()
         if (runtime.isAsrModelReady()) {
+            voiceDownloadMobileDataOverride = false
             startBuiltInVoice()
             return
         }
+        voiceDownloadMobileDataOverride = false
         panel = ImePanel.VOICE
         val initialBytes = maxOf(voiceDownloadProgress.downloadedBytes, runtime.partialAsrDownloadBytes())
         val initialProgress = np.com.nepalikeyboard.asr.ModelDownloadProgress(
@@ -2002,6 +2016,32 @@ internal class KeyboardController(
             ),
         )
         runtime.startVoiceModelDownload(wifiOnly = snapshot.voiceDownloadWifiOnly)
+    }
+
+    override fun onVoiceUseMobileDataRequested() {
+        if (host.editorDescriptor.sensitive) return
+        val fallbackAvailable = host.hasVoiceInputMethod()
+        if (runtime.isAsrModelReady()) {
+            voiceDownloadMobileDataOverride = false
+            startBuiltInVoice()
+            return
+        }
+        voiceDownloadMobileDataOverride = true
+        panel = ImePanel.VOICE
+        val initialBytes = maxOf(voiceDownloadProgress.downloadedBytes, runtime.partialAsrDownloadBytes())
+        val initialProgress = np.com.nepalikeyboard.asr.ModelDownloadProgress(
+            phase = np.com.nepalikeyboard.asr.ModelDownloadPhase.ENQUEUED,
+            downloadedBytes = initialBytes,
+            totalBytes = np.com.nepalikeyboard.asr.AsrModelStore.MODEL_SIZE_BYTES,
+        )
+        voiceManager.showDownloadingModel(
+            progress = initialProgress.fraction,
+            downloadedMb = initialProgress.downloadedMb,
+            totalMb = initialProgress.totalMb,
+            systemFallbackAvailable = fallbackAvailable,
+            waitingForWifi = false,
+        )
+        runtime.startVoiceModelDownload(wifiOnly = false, replaceExisting = true)
     }
 
     override fun onVoiceKeepEnglishToggled() {
@@ -2053,9 +2093,18 @@ internal class KeyboardController(
         host.switchToVoiceInputMethod()
     }
 
+    private fun effectiveVoiceDownloadWifiOnly(): Boolean =
+        snapshot.voiceDownloadWifiOnly && !voiceDownloadMobileDataOverride
+
     private fun applyVoiceDownloadProgress(progress: np.com.nepalikeyboard.asr.ModelDownloadProgress) {
         val previous = voiceDownloadProgress
         voiceDownloadProgress = progress
+        if (progress.phase == np.com.nepalikeyboard.asr.ModelDownloadPhase.SUCCEEDED ||
+            progress.phase == np.com.nepalikeyboard.asr.ModelDownloadPhase.FAILED ||
+            progress.phase == np.com.nepalikeyboard.asr.ModelDownloadPhase.IDLE
+        ) {
+            voiceDownloadMobileDataOverride = false
+        }
         if (panel != ImePanel.VOICE) return
         val fallbackAvailable = host.hasVoiceInputMethod()
         when (
@@ -2063,7 +2112,7 @@ internal class KeyboardController(
                 previous = previous,
                 progress = progress,
                 currentVoiceStatus = voice.status,
-                wifiOnly = snapshot.voiceDownloadWifiOnly,
+                wifiOnly = effectiveVoiceDownloadWifiOnly(),
                 modelReady = runtime.isAsrModelReady(),
             )
         ) {
@@ -2115,7 +2164,7 @@ internal class KeyboardController(
                     systemFallbackAvailable = fallbackAvailable,
                     waitingForWifi = isVoiceDownloadWaitingForWifi(
                         progress = voiceDownloadProgress,
-                        wifiOnly = snapshot.voiceDownloadWifiOnly,
+                        wifiOnly = effectiveVoiceDownloadWifiOnly(),
                     ),
                 )
             } else {
@@ -2909,6 +2958,21 @@ internal class KeyboardController(
                     VoiceDownloadAction.None
                 }
             }
+        }
+
+        internal fun isVoiceDownloadError(errorCode: VoiceErrorCode?): Boolean =
+            errorCode == VoiceErrorCode.DOWNLOAD_NETWORK_ERROR ||
+                errorCode == VoiceErrorCode.DOWNLOAD_HTTP_ERROR ||
+                errorCode == VoiceErrorCode.DOWNLOAD_INTEGRITY_FAILED
+
+        internal fun shouldRestartViaDownload(
+            voiceStatus: VoiceStatus,
+            errorCode: VoiceErrorCode?,
+            modelReady: Boolean,
+            downloadActive: Boolean,
+        ): Boolean {
+            if (modelReady || downloadActive) return false
+            return (voiceStatus == VoiceStatus.ERROR && isVoiceDownloadError(errorCode)) || !modelReady
         }
 
         internal const val PENDING_VOICE_PERMISSION_WINDOW_MS = 60_000L

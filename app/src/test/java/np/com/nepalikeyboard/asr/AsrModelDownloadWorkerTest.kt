@@ -2,6 +2,7 @@ package np.com.nepalikeyboard.asr
 
 import androidx.work.BackoffPolicy
 import androidx.work.Data
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.WorkInfo
 import androidx.work.workDataOf
@@ -165,7 +166,7 @@ class AsrModelDownloadWorkerTest {
     }
 
     @Test
-    fun buildWorkRequest_enforcesUnmeteredNetworkAndExponentialBackoffForAsrWorker() {
+    fun buildWorkRequest_andResolveWorkPolicy_supportOneTimeMobileDataOverride() {
         val wifiOnlyRequest = AsrModelDownloadWorker.buildWorkRequest(wifiOnly = true)
         assertEquals(
             NetworkType.UNMETERED,
@@ -174,10 +175,19 @@ class AsrModelDownloadWorkerTest {
         assertEquals(BackoffPolicy.EXPONENTIAL, wifiOnlyRequest.workSpec.backoffPolicy)
         assertEquals(15_000L, wifiOnlyRequest.workSpec.backoffDelayDuration)
 
-        val anyNetworkRequest = AsrModelDownloadWorker.buildWorkRequest(wifiOnly = false)
+        val mobileDataRequest = AsrModelDownloadWorker.buildWorkRequest(wifiOnly = false)
         assertEquals(
             NetworkType.CONNECTED,
-            anyNetworkRequest.workSpec.constraints.requiredNetworkType,
+            mobileDataRequest.workSpec.constraints.requiredNetworkType,
+        )
+
+        assertEquals(
+            ExistingWorkPolicy.KEEP,
+            AsrModelDownloadWorker.resolveWorkPolicy(replaceExisting = false),
+        )
+        assertEquals(
+            ExistingWorkPolicy.REPLACE,
+            AsrModelDownloadWorker.resolveWorkPolicy(replaceExisting = true),
         )
     }
 
