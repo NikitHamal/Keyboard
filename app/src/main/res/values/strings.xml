@@ -140,6 +140,7 @@
     <string name="emoji_search_clear">Clear search</string>
     <string name="emoji_search_back">Back to emoji</string>
     <string name="emoji_skin_tone_picker">Choose skin tone</string>
+    <string name="emoji_suggestion_chip_desc">Insert emoji %1$s</string>
     <string name="emoji_empty">No emoji match that search.</string>
     <string name="emoji_category_recent">Recent</string>
     <string name="emoji_category_smileys">Smileys</string>
@@ -207,6 +208,8 @@
     <string name="setting_one_handed_desc">Pin a compact keyboard to one edge for thumb typing.</string>
     <string name="setting_suggestions">Suggestions and predictions</string>
     <string name="setting_suggestions_desc">Show the candidate strip above the keyboard.</string>
+    <string name="setting_emoji_suggestions">Emoji suggestions</string>
+    <string name="setting_emoji_suggestions_desc">Show matching emoji chips in the suggestion strip while typing.</string>
     <string name="setting_smart_utilities">Nepali smart utilities</string>
     <string name="setting_smart_utilities_desc">Show inline suggestions for Bikram Sambat dates, rupee cheque words, and land unit conversions.</string>
     <string name="setting_auto_capitalization">Auto-capitalization</string>

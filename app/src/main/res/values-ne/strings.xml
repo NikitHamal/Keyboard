@@ -118,6 +118,7 @@
     <string name="clipboard_paste_chip_desc">%1$s टाँस्नुहोस्</string>
 
     <string name="emoji_search_hint">इमोजी खोज्नुहोस्</string>
+    <string name="emoji_suggestion_chip_desc">%1$s इमोजी राख्नुहोस्</string>
     <string name="emoji_empty">खोजीसँग मिल्ने इमोजी भेटिएन।</string>
     <string name="emoji_category_recent">भर्खरका</string>
     <string name="emoji_category_smileys">अनुहार</string>
@@ -184,6 +185,8 @@
     <string name="setting_one_handed_desc">बूढी औँलाले सहजै टाइप गर्न किबोर्डलाई एक छेउमा सार्नुहोस्।</string>
     <string name="setting_suggestions">सुझाव र अनुमान</string>
     <string name="setting_suggestions_desc">किबोर्डमाथि शब्द सुझाव पट्टी देखाउनुहोस्।</string>
+    <string name="setting_emoji_suggestions">इमोजी सुझावहरू</string>
+    <string name="setting_emoji_suggestions_desc">टाइप गर्दा सुझाव पट्टीमा मिल्दो इमोजी देखाउनुहोस्।</string>
     <string name="setting_smart_utilities">नेपाली स्मार्ट सुविधाहरू</string>
     <string name="setting_smart_utilities_desc">विक्रम संवत् मिति, रुपैयाँको अक्षर रूप र जग्गा नाप रूपान्तरणका सुझाव देखाउनुहोस्।</string>
     <string name="setting_auto_capitalization">स्वतः ठूलो अक्षर</string>
