@@ -8,7 +8,7 @@ import java.util.zip.CRC32
 internal class TlmPrefixTable(private val bytes: ByteArray, fingerprint: Long) {
     // Bump when rankWord's scoring rules change, then regenerate with GeneratePrefixes.kt.
     class Fingerprint {
-        private val crc = CRC32().apply { update(2) }
+        private val crc = CRC32().apply { update(3) }
         val value get() = crc.value
         fun add(data: ByteArray) = crc.update(data)
     }
