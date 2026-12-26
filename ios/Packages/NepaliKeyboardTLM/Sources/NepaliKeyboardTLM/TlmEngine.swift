@@ -1273,6 +1273,12 @@ public final class HybridEngine {
         if lang == "ne" && regexMatchesWhole(NEPALI_NUM_WORD_RE, w) && direct[w] == nil {
             return try rankWord(altRoman(w), topn: topn, lang: lang, sent: sent, deep: deep)
         }
+        if lang == "ne" && regexMatchesWhole(NEPALI_6_RE, w) && !NEPALI_6_EXCL.contains(w) && direct[w] == nil {
+            let a = altRoman(w)
+            if a != w {
+                return try rankWord(a, topn: topn, lang: lang, sent: sent, deep: deep)
+            }
+        }
         let ck = cacheKey(lang: lang, sent: sent, w: w) + "|s"
         if let hit = cache.get(ck) {
             return Array(hit.prefix(topn))
