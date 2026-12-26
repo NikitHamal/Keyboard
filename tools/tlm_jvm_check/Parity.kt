@@ -7,7 +7,7 @@ fun main(args: Array<String>) {
     val lefts = listOf("", "मेरो ", "म ", "हामी ", "तपाईं ")
     for ((i, r) in File(args[1]).readLines().withIndex()) {
         val left = lefts[i % lefts.size]
-        val s = eng.suggest(left, r, 6, true, true)
+        val s = eng.suggest(left, r, 6, true)
         sb.append(left).append('|').append(r).append('=').append(s.words.joinToString(",")).append('|').append(s.joins.joinToString("") { if (it) "1" else "0" }).append('\n')
     }
     File(args[0]).writeText(sb.toString())

@@ -16,8 +16,7 @@ fun main(args: Array<String>) {
             for (j in 1..roman.length) {
                 val prefix = roman.take(j)
                 val start = System.nanoTime()
-                val first = engine.suggest(left, prefix, deep = false)
-                val s = if (first.pending) engine.suggest(left, prefix, deep = true) else first
+                val s = engine.suggest(left, prefix)
                 times.add(System.nanoTime() - start)
                 output.appendLine("$left\t$prefix\t${s.words}\t${s.joins.toList()}")
                 if (j == roman.length) {
