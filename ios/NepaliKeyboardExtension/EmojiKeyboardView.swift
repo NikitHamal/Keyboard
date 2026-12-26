@@ -5,8 +5,7 @@ struct EmojiKeyboardView: View {
     let selectedCategory: EmojiCategory
     let recentEmojis: [String]
     let palette: KeyboardTheme.Palette
-    let panelHeight: CGFloat
-    let isCompactHeight: Bool
+    let metrics: KeyboardMetrics
     let onSelectCategory: (EmojiCategory) -> Void
     let onSelectEmoji: (String) -> Void
     let onReturnToLetters: () -> Void
@@ -25,11 +24,7 @@ struct EmojiKeyboardView: View {
     }
 
     private var gridColumns: [GridItem] {
-        Array(repeating: GridItem(.flexible(), spacing: 2), count: 7)
-    }
-
-    private var bottomBarButtonHeight: CGFloat {
-        isCompactHeight ? 30 : 36
+        Array(repeating: GridItem(.flexible(), spacing: metrics.emojiColumnSpacing), count: metrics.emojiColumnCount)
     }
 
     var body: some View {
@@ -48,9 +43,10 @@ struct EmojiKeyboardView: View {
                 }
             }
         }
-        .frame(height: panelHeight)
+        .frame(height: metrics.panelHeight)
         .background(palette.background)
         .clipped()
+        .dynamicTypeSize(.xSmall ... metrics.maxDynamicTypeSize)
         .onChange(of: selectedCategory) { _ in
             skinToneTarget = nil
         }
@@ -71,7 +67,7 @@ struct EmojiKeyboardView: View {
             .accessibilityElement(children: .combine)
         } else {
             ScrollView(.vertical, showsIndicators: false) {
-                LazyVGrid(columns: gridColumns, spacing: isCompactHeight ? 4 : 6) {
+                LazyVGrid(columns: gridColumns, spacing: metrics.emojiRowSpacing) {
                     ForEach(entries) { entry in
                         let hasSkinTones = EmojiCatalog.supportsSkinTone(entry.emoji)
                         EmojiGridCell(
@@ -79,7 +75,7 @@ struct EmojiKeyboardView: View {
                             hasSkinTones: hasSkinTones,
                             isSelectedForSkinTone: skinToneTarget == entry.emoji,
                             palette: palette,
-                            isCompactHeight: isCompactHeight,
+                            metrics: metrics,
                             onTap: {
                                 onSelectEmoji(entry.emoji)
                             },
@@ -90,8 +86,8 @@ struct EmojiKeyboardView: View {
                         )
                     }
                 }
-                .padding(.horizontal, 6)
-                .padding(.top, isCompactHeight ? 4 : 6)
+                .padding(.horizontal, metrics.isRegularPad ? 10 : 6)
+                .padding(.top, metrics.isCompactHeight ? 4 : 6)
                 .padding(.bottom, 4)
             }
             .id(selectedCategory)
@@ -99,17 +95,19 @@ struct EmojiKeyboardView: View {
     }
 
     private var bottomBar: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: metrics.isRegularPad ? 8 : 6) {
             Button {
                 skinToneTarget = nil
                 onReturnToLetters()
             } label: {
                 Text("ABC")
-                    .font(.system(size: isCompactHeight ? 13 : 15, weight: .semibold))
+                    .font(.system(size: metrics.functionKeyFontSize, weight: .semibold))
                     .foregroundStyle(palette.keyText)
-                    .frame(width: isCompactHeight ? 44 : 50, height: bottomBarButtonHeight)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .frame(width: metrics.emojiLettersButtonWidth, height: metrics.emojiBottomBarButtonHeight)
                     .background(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        RoundedRectangle(cornerRadius: metrics.keyCornerRadius, style: .continuous)
                             .fill(palette.actionKeyFace)
                             .shadow(color: palette.keyShadow, radius: 0, x: 0, y: 1)
                     )
@@ -126,12 +124,12 @@ struct EmojiKeyboardView: View {
                         onSelectCategory(category)
                     } label: {
                         Image(systemName: category.systemImage)
-                            .font(.system(size: isCompactHeight ? 13 : 15, weight: isSelected ? .semibold : .regular))
+                            .font(.system(size: metrics.functionKeyFontSize, weight: isSelected ? .semibold : .regular))
                             .foregroundStyle(isSelected ? palette.primaryChipBackground : palette.subtleText)
                             .frame(maxWidth: .infinity)
-                            .frame(height: isCompactHeight ? 28 : 32)
+                            .frame(height: metrics.emojiCategoryButtonHeight)
                             .background(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                RoundedRectangle(cornerRadius: metrics.keyCornerRadius, style: .continuous)
                                     .fill(isSelected ? palette.primaryChipBackground.opacity(0.18) : Color.clear)
                             )
                             .contentShape(Rectangle())
@@ -145,9 +143,9 @@ struct EmojiKeyboardView: View {
 
             EmojiBackspaceKey(
                 palette: palette,
-                width: isCompactHeight ? 40 : 44,
-                height: bottomBarButtonHeight,
-                isCompactHeight: isCompactHeight,
+                metrics: metrics,
+                width: metrics.emojiBackspaceButtonWidth,
+                height: metrics.emojiBottomBarButtonHeight,
                 onPressDown: {
                     skinToneTarget = nil
                     onBackspacePressDown()
@@ -159,9 +157,9 @@ struct EmojiKeyboardView: View {
                 }
             )
         }
-        .padding(.horizontal, 6)
+        .padding(.horizontal, metrics.isRegularPad ? 10 : 6)
         .padding(.top, 2)
-        .padding(.bottom, isCompactHeight ? 4 : 6)
+        .padding(.bottom, metrics.gridBottomPadding)
     }
 
     private func skinToneOverlay(target: String, variants: [String]) -> some View {
@@ -174,7 +172,7 @@ struct EmojiKeyboardView: View {
                 .accessibilityLabel("Dismiss skin tone picker")
                 .accessibilityAddTraits(.isButton)
 
-            HStack(spacing: isCompactHeight ? 2 : 4) {
+            HStack(spacing: metrics.isCompactHeight ? 2 : 4) {
                 ForEach(variants, id: \.self) { variant in
                     let isCurrent = variant == target
                     Button {
@@ -182,10 +180,10 @@ struct EmojiKeyboardView: View {
                         onSelectEmoji(variant)
                     } label: {
                         Text(variant)
-                            .font(.system(size: isCompactHeight ? 23 : 27))
+                            .font(.system(size: metrics.skinToneFontSize))
                             .frame(
-                                width: isCompactHeight ? 38 : 44,
-                                height: isCompactHeight ? 38 : 44
+                                width: metrics.skinToneCellSize,
+                                height: metrics.skinToneCellSize
                             )
                             .background(
                                 Circle()
@@ -222,17 +220,9 @@ private struct EmojiGridCell: View {
     let hasSkinTones: Bool
     let isSelectedForSkinTone: Bool
     let palette: KeyboardTheme.Palette
-    let isCompactHeight: Bool
+    let metrics: KeyboardMetrics
     let onTap: () -> Void
     let onLongPress: (() -> Void)?
-
-    private var cellHeight: CGFloat {
-        isCompactHeight ? 34 : 40
-    }
-
-    private var fontSize: CGFloat {
-        isCompactHeight ? 24 : 28
-    }
 
     private var cellBackground: Color {
         isSelectedForSkinTone ? palette.keyFace.opacity(0.75) : Color.clear
@@ -241,10 +231,10 @@ private struct EmojiGridCell: View {
     private var cellContent: some View {
         ZStack(alignment: .bottomTrailing) {
             Text(entry.emoji)
-                .font(.system(size: fontSize))
+                .font(.system(size: metrics.emojiCellFontSize))
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
-                .frame(maxWidth: .infinity, minHeight: cellHeight, maxHeight: cellHeight)
+                .frame(maxWidth: .infinity, minHeight: metrics.emojiCellHeight, maxHeight: metrics.emojiCellHeight)
 
             if hasSkinTones {
                 Circle()
@@ -255,7 +245,7 @@ private struct EmojiGridCell: View {
             }
         }
         .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
+            RoundedRectangle(cornerRadius: metrics.keyCornerRadius, style: .continuous)
                 .fill(cellBackground)
         )
         .contentShape(Rectangle())
@@ -290,9 +280,9 @@ private struct EmojiGridCell: View {
 
 private struct EmojiBackspaceKey: View {
     let palette: KeyboardTheme.Palette
+    let metrics: KeyboardMetrics
     let width: CGFloat
     let height: CGFloat
-    let isCompactHeight: Bool
     let onPressDown: () -> Void
     let onPressEnd: () -> Void
     let onAccessibilityTap: () -> Void
@@ -302,12 +292,12 @@ private struct EmojiBackspaceKey: View {
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(isPressed ? palette.pressedActionKeyFace : palette.actionKeyFace)
+            RoundedRectangle(cornerRadius: metrics.keyCornerRadius, style: .continuous)
+                .fill(isPressed ? palette.actionKeyFacePressed : palette.actionKeyFace)
                 .shadow(color: isPressed ? .clear : palette.keyShadow, radius: 0, x: 0, y: 1)
 
             Image(systemName: "delete.left")
-                .font(.system(size: isCompactHeight ? 15 : 18, weight: .medium))
+                .font(.system(size: metrics.keySymbolFontSize, weight: .medium))
                 .foregroundStyle(palette.keyText)
         }
         .frame(width: width, height: height)

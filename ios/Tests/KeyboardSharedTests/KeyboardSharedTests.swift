@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import SwiftUI
 import XCTest
 import KeyboardShared
 import NepaliKeyboardTLM
@@ -320,5 +321,25 @@ final class KeyboardSharedTests: XCTestCase {
             showGlobeKey: true
         )
         XCTAssertEqual(tradSymRows[3].keys.first?.action, .switchPage(.devanagari))
+    }
+
+    func testKeyboardThemePaletteExposesCanonicalPressedTokens() {
+        for theme in KeyboardTheme.allCases {
+            for scheme in [ColorScheme.light, ColorScheme.dark] {
+                let palette = theme.palette(for: scheme)
+                XCTAssertNotEqual(palette.keyFacePressed, palette.keyFace, "Pressed letter key should differ from idle key for \(theme) (\(scheme))")
+                XCTAssertNotEqual(palette.actionKeyFacePressed, palette.actionKeyFace, "Pressed action key should differ from idle action key for \(theme) (\(scheme))")
+            }
+        }
+    }
+
+    func testTextEditingPageReturnsNoKeyGridRows() {
+        let rows = KeyboardLayoutCatalog.rows(
+            page: .textEditing,
+            shift: .lower,
+            isRomanizedNepali: true,
+            showGlobeKey: true
+        )
+        XCTAssertTrue(rows.isEmpty, "textEditing page should render TextEditingPanelView instead of key grid rows")
     }
 }

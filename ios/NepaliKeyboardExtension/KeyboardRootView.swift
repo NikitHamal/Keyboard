@@ -2,75 +2,268 @@ import SwiftUI
 import UIKit
 import NepaliKeyboardTLM
 
+struct KeyboardMetrics: Equatable {
+    let horizontalSizeClass: UserInterfaceSizeClass?
+    let verticalSizeClass: UserInterfaceSizeClass?
+    let dynamicTypeSize: DynamicTypeSize
+
+    init(
+        horizontalSizeClass: UserInterfaceSizeClass?,
+        verticalSizeClass: UserInterfaceSizeClass?,
+        dynamicTypeSize: DynamicTypeSize = .large
+    ) {
+        self.horizontalSizeClass = horizontalSizeClass
+        self.verticalSizeClass = verticalSizeClass
+        self.dynamicTypeSize = dynamicTypeSize
+    }
+
+    var isCompactHeight: Bool {
+        verticalSizeClass == .compact
+    }
+
+    var isRegularWidth: Bool {
+        horizontalSizeClass == .regular
+    }
+
+    var isRegularPad: Bool {
+        horizontalSizeClass == .regular && verticalSizeClass == .regular
+    }
+
+    var stripHeight: CGFloat {
+        if isCompactHeight { return 34 }
+        return isRegularPad ? 50 : 44
+    }
+
+    var keyHeight: CGFloat {
+        if isCompactHeight { return 33 }
+        return isRegularPad ? 54 : 42
+    }
+
+    var rowSpacing: CGFloat {
+        if isCompactHeight { return 6 }
+        return isRegularPad ? 10 : 9
+    }
+
+    var keySpacing: CGFloat {
+        isRegularPad ? 8 : 5
+    }
+
+    var gridHorizontalPadding: CGFloat {
+        isRegularPad ? 10 : 4
+    }
+
+    var gridTopPadding: CGFloat {
+        if isCompactHeight { return 6 }
+        return isRegularPad ? 10 : 8
+    }
+
+    var gridBottomPadding: CGFloat {
+        if isCompactHeight { return 4 }
+        return isRegularPad ? 8 : 6
+    }
+
+    var panelHeight: CGFloat {
+        let rowsCount: CGFloat = 4
+        return rowsCount * keyHeight
+            + (rowsCount - 1) * rowSpacing
+            + gridTopPadding
+            + gridBottomPadding
+    }
+
+    var emojiColumnCount: Int {
+        if isRegularPad { return 11 }
+        if isCompactHeight { return isRegularWidth ? 10 : 9 }
+        return 7
+    }
+
+    var emojiColumnSpacing: CGFloat {
+        isRegularPad ? 4 : 2
+    }
+
+    var emojiRowSpacing: CGFloat {
+        if isCompactHeight { return 4 }
+        return isRegularPad ? 8 : 6
+    }
+
+    var emojiCellHeight: CGFloat {
+        if isCompactHeight { return 34 }
+        return isRegularPad ? 48 : 40
+    }
+
+    var emojiCellFontSize: CGFloat {
+        let base: CGFloat = isCompactHeight ? 24 : (isRegularPad ? 32 : 28)
+        return min(base * dynamicTypeScale, emojiCellHeight * 0.80)
+    }
+
+    var emojiBottomBarButtonHeight: CGFloat {
+        if isCompactHeight { return 30 }
+        return isRegularPad ? 42 : 36
+    }
+
+    var emojiLettersButtonWidth: CGFloat {
+        if isCompactHeight { return 44 }
+        return isRegularPad ? 60 : 50
+    }
+
+    var emojiBackspaceButtonWidth: CGFloat {
+        if isCompactHeight { return 40 }
+        return isRegularPad ? 54 : 44
+    }
+
+    var emojiCategoryButtonHeight: CGFloat {
+        if isCompactHeight { return 28 }
+        return isRegularPad ? 38 : 32
+    }
+
+    var skinToneCellSize: CGFloat {
+        if isCompactHeight { return 38 }
+        return isRegularPad ? 48 : 44
+    }
+
+    var skinToneFontSize: CGFloat {
+        if isCompactHeight { return 23 }
+        return isRegularPad ? 30 : 27
+    }
+
+    var keyCornerRadius: CGFloat {
+        isRegularPad ? 8 : 7
+    }
+
+    var maxDynamicTypeSize: DynamicTypeSize {
+        isCompactHeight ? .xLarge : .xxLarge
+    }
+
+    var dynamicTypeScale: CGFloat {
+        let raw: CGFloat
+        switch dynamicTypeSize {
+        case .xSmall: raw = 0.90
+        case .small: raw = 0.94
+        case .medium: raw = 0.97
+        case .large: raw = 1.00
+        case .xLarge: raw = 1.06
+        case .xxLarge: raw = 1.12
+        case .xxxLarge: raw = 1.18
+        default: raw = 1.20
+        }
+        let upperBound: CGFloat = isCompactHeight ? 1.10 : 1.18
+        return min(max(raw, 0.90), upperBound)
+    }
+
+    var characterKeyFontSize: CGFloat {
+        let base: CGFloat = isCompactHeight ? 18 : (isRegularPad ? 24 : 22)
+        return min(base * dynamicTypeScale, keyHeight * 0.62)
+    }
+
+    var functionKeyFontSize: CGFloat {
+        let base: CGFloat = isCompactHeight ? 13 : (isRegularPad ? 16 : 15)
+        return min(base * dynamicTypeScale, keyHeight * 0.45)
+    }
+
+    var trackpadLabelFontSize: CGFloat {
+        let base: CGFloat = isCompactHeight ? 13 : (isRegularPad ? 15 : 13)
+        return min(base * dynamicTypeScale, keyHeight * 0.42)
+    }
+
+    var keySymbolFontSize: CGFloat {
+        let base: CGFloat = isCompactHeight ? 15 : (isRegularPad ? 20 : 18)
+        return min(base * dynamicTypeScale, keyHeight * 0.52)
+    }
+
+    var chipFontSize: CGFloat {
+        let base: CGFloat = isCompactHeight ? 14 : (isRegularPad ? 17 : 16)
+        return min(base * dynamicTypeScale, stripHeight * 0.52)
+    }
+
+    var emojiHeaderFontSize: CGFloat {
+        let base: CGFloat = isCompactHeight ? 14 : (isRegularPad ? 16 : 15)
+        return min(base * dynamicTypeScale, stripHeight * 0.50)
+    }
+
+    var stripIconFontSize: CGFloat {
+        let base: CGFloat = isCompactHeight ? 16 : (isRegularPad ? 19 : 17)
+        return min(base * dynamicTypeScale, stripHeight * 0.56)
+    }
+
+    var calloutHeight: CGFloat {
+        if isCompactHeight { return 36 }
+        return isRegularPad ? 56 : 48
+    }
+
+    var calloutExtraWidth: CGFloat {
+        if isCompactHeight { return 10 }
+        return isRegularPad ? 16 : 14
+    }
+
+    var calloutMinWidth: CGFloat {
+        if isCompactHeight { return 38 }
+        return isRegularPad ? 52 : 44
+    }
+
+    var calloutFontSize: CGFloat {
+        let base: CGFloat = isCompactHeight ? 24 : (isRegularPad ? 32 : 30)
+        return min(base * dynamicTypeScale, calloutHeight * 0.72)
+    }
+
+    var trayHeight: CGFloat {
+        if isCompactHeight { return 34 }
+        return isRegularPad ? 50 : 44
+    }
+
+    var trayIdealCellWidth: CGFloat {
+        if isCompactHeight { return 36 }
+        return isRegularPad ? 48 : 42
+    }
+
+    var trayFontSize: CGFloat {
+        let base: CGFloat = isCompactHeight ? 16 : (isRegularPad ? 22 : 20)
+        return min(base * dynamicTypeScale, (trayHeight - 6) * 0.68)
+    }
+}
+
 struct KeyboardRootView: View {
     @ObservedObject var viewModel: KeyboardExtensionViewModel
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     @State private var pressedKeyID: String?
     @State private var pressedRowID: String?
 
-    private var isCompactHeight: Bool {
-        verticalSizeClass == .compact
-    }
-
-    private var stripHeight: CGFloat {
-        isCompactHeight ? 34 : 44
-    }
-
-    private var keyHeight: CGFloat {
-        isCompactHeight ? 33 : 42
-    }
-
-    private var rowSpacing: CGFloat {
-        isCompactHeight ? 6 : 9
-    }
-
-    private var keySpacing: CGFloat {
-        5
-    }
-
-    private var gridHorizontalPadding: CGFloat {
-        4
-    }
-
-    private var gridTopPadding: CGFloat {
-        isCompactHeight ? 6 : 8
-    }
-
-    private var gridBottomPadding: CGFloat {
-        isCompactHeight ? 4 : 6
-    }
-
-    private static let keyGridHeight: CGFloat = 214
-
-    private var emojiPanelHeight: CGFloat {
-        isCompactHeight ? 160 : Self.keyGridHeight
+    private var metrics: KeyboardMetrics {
+        KeyboardMetrics(
+            horizontalSizeClass: horizontalSizeClass,
+            verticalSizeClass: verticalSizeClass,
+            dynamicTypeSize: dynamicTypeSize
+        )
     }
 
     var body: some View {
         let palette = viewModel.theme.palette(for: colorScheme)
+        let metrics = self.metrics
         VStack(spacing: 0) {
             if viewModel.isSettingsOpen {
-                settingsHeaderStrip(palette: palette)
-                settingsPanel(palette: palette)
+                settingsHeaderStrip(palette: palette, metrics: metrics)
+                settingsPanel(palette: palette, metrics: metrics)
             } else {
                 if let pending = viewModel.pendingDictationTranscript {
-                    pendingDictationBanner(pending: pending, palette: palette)
+                    pendingDictationBanner(pending: pending, palette: palette, metrics: metrics)
+                        .zIndex(3)
+                } else if viewModel.showClipboardSetupHint {
+                    clipboardSetupHintBanner(palette: palette)
                         .zIndex(3)
                 } else if viewModel.showDictationSetupHint {
-                    dictationSetupHintBanner(palette: palette)
+                    dictationSetupHintBanner(palette: palette, metrics: metrics)
                         .zIndex(3)
                 }
-                candidateStrip(palette: palette)
+                candidateStrip(palette: palette, metrics: metrics)
                     .zIndex(1)
                 if viewModel.page == .emoji {
                     EmojiKeyboardView(
                         selectedCategory: viewModel.selectedEmojiCategory,
                         recentEmojis: viewModel.recentEmojis,
                         palette: palette,
-                        panelHeight: emojiPanelHeight,
-                        isCompactHeight: isCompactHeight,
+                        metrics: metrics,
                         onSelectCategory: { category in
                             viewModel.selectEmojiCategory(category)
                         },
@@ -96,8 +289,82 @@ struct KeyboardRootView: View {
                         }
                     )
                     .zIndex(2)
+                } else if viewModel.page == .textEditing {
+                    TextEditingPanelView(
+                        palette: palette,
+                        panelHeight: metrics.emojiPanelHeight,
+                        isCompactHeight: metrics.isCompactHeight,
+                        hasFullAccess: viewModel.hasFullAccess,
+                        isSecureTextEntry: viewModel.isSecureTextEntry,
+                        hasSelectedText: viewModel.hasSelectedText,
+                        onReturnToLetters: {
+                            viewModel.triggerKeyPressHaptic()
+                            viewModel.handleKey(.switchPage(viewModel.languageMode.lettersPage))
+                        },
+                        onMoveLeftPressDown: {
+                            viewModel.beginEditingRepeat(.moveLeft)
+                        },
+                        onMoveLeftPressEnd: {
+                            viewModel.endEditingRepeat()
+                        },
+                        onMoveLeftTap: {
+                            viewModel.performEditingTap(.moveLeft)
+                        },
+                        onMoveRightPressDown: {
+                            viewModel.beginEditingRepeat(.moveRight)
+                        },
+                        onMoveRightPressEnd: {
+                            viewModel.endEditingRepeat()
+                        },
+                        onMoveRightTap: {
+                            viewModel.performEditingTap(.moveRight)
+                        },
+                        onWordLeft: {
+                            viewModel.moveWordLeft()
+                        },
+                        onWordRight: {
+                            viewModel.moveWordRight()
+                        },
+                        onLineStart: {
+                            viewModel.moveToLineStart()
+                        },
+                        onLineEnd: {
+                            viewModel.moveToLineEnd()
+                        },
+                        onBackspacePressDown: {
+                            viewModel.beginEditingRepeat(.backspace)
+                        },
+                        onBackspacePressEnd: {
+                            viewModel.endEditingRepeat()
+                        },
+                        onBackspaceTap: {
+                            viewModel.performEditingTap(.backspace)
+                        },
+                        onForwardDeletePressDown: {
+                            viewModel.beginEditingRepeat(.forwardDelete)
+                        },
+                        onForwardDeletePressEnd: {
+                            viewModel.endEditingRepeat()
+                        },
+                        onForwardDeleteTap: {
+                            viewModel.performEditingTap(.forwardDelete)
+                        },
+                        onCopy: {
+                            viewModel.copySelection()
+                        },
+                        onCut: {
+                            viewModel.cutSelection()
+                        },
+                        onPasteText: { pasted in
+                            viewModel.handlePastedText(pasted)
+                        },
+                        onClipboardRequiresFullAccess: {
+                            viewModel.showClipboardFullAccessHint()
+                        }
+                    )
+                    .zIndex(2)
                 } else {
-                    keyGrid(palette: palette)
+                    keyGrid(palette: palette, metrics: metrics)
                         .zIndex(2)
                 }
             }
@@ -108,27 +375,39 @@ struct KeyboardRootView: View {
         }
     }
 
-    private func candidateStrip(palette: KeyboardTheme.Palette) -> some View {
+    private func candidateStrip(palette: KeyboardTheme.Palette, metrics: KeyboardMetrics) -> some View {
         let isEmojiActive = viewModel.page == .emoji
+        let isTextEditingActive = viewModel.page == .textEditing
         return HStack(spacing: 0) {
             if isEmojiActive {
                 Text(viewModel.selectedEmojiCategory.displayName)
-                    .font(.system(size: isCompactHeight ? 14 : 15, weight: .semibold))
+                    .font(.system(size: metrics.emojiHeaderFontSize, weight: .semibold))
                     .foregroundStyle(palette.keyText)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                     .padding(.leading, 12)
                     .padding(.trailing, 4)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .frame(height: stripHeight)
+                    .frame(height: metrics.stripHeight)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    if viewModel.isSecureTextEntry || viewModel.chips.isEmpty {
+                    if viewModel.showPasteChip {
+                        PasteControlView(
+                            style: .chip(isCompactHeight: metrics.isCompactHeight),
+                            palette: palette,
+                            onPasteText: { pasted in
+                                viewModel.handlePastedText(pasted)
+                            }
+                        )
+                        .fixedSize()
+                    } else if viewModel.isSecureTextEntry || viewModel.chips.isEmpty {
                         switch viewModel.languageMode {
                         case .english:
                             Text(viewModel.isTemporaryEnglish ? "English · Auto" : "English")
                                 .font(.footnote)
                                 .foregroundStyle(palette.subtleText)
+                                .lineLimit(1)
                                 .padding(.horizontal, 10)
                         case .traditionalDevanagari:
                             Text("नेपाली (परम्परागत) · Offline")
@@ -141,11 +420,13 @@ struct KeyboardRootView: View {
                                 Text("Loading Nepali engine…")
                                     .font(.footnote)
                                     .foregroundStyle(palette.subtleText)
+                                    .lineLimit(1)
                                     .padding(.horizontal, 10)
                             case .ready:
                                 Text("नेपाली · Offline")
                                     .font(.footnote)
                                     .foregroundStyle(palette.subtleText)
+                                    .lineLimit(1)
                                     .padding(.horizontal, 10)
                             case .failed(let message):
                                 HStack(spacing: 8) {
@@ -177,17 +458,19 @@ struct KeyboardRootView: View {
                                 HStack(spacing: 4) {
                                     Text(chip.text)
                                         .font(.system(
-                                            size: isCompactHeight ? 14 : 16,
+                                            size: metrics.chipFontSize,
                                             weight: chip.isPrimaryPick ? .semibold : .regular
                                         ))
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.8)
                                     if chip.joinPrev && !chip.isLiteral {
                                         Circle()
                                             .fill(chip.isPrimaryPick ? palette.primaryChipText.opacity(0.8) : palette.primaryChipBackground)
                                             .frame(width: 5, height: 5)
                                     }
                                 }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, isCompactHeight ? 4 : 6)
+                                .padding(.horizontal, metrics.isRegularPad ? 14 : 12)
+                                .padding(.vertical, metrics.isCompactHeight ? 4 : 6)
                                 .foregroundStyle(chip.isPrimaryPick ? palette.primaryChipText : palette.keyText)
                                 .background(
                                     RoundedRectangle(cornerRadius: 10, style: .continuous)
@@ -200,7 +483,7 @@ struct KeyboardRootView: View {
                 }
                 .padding(.leading, 8)
                 .padding(.trailing, 4)
-                .frame(height: stripHeight)
+                .frame(height: metrics.stripHeight)
                 }
             }
 
@@ -209,9 +492,9 @@ struct KeyboardRootView: View {
                     viewModel.handleMicrophoneTap()
                 } label: {
                     Image(systemName: "mic.fill")
-                        .font(.system(size: 16, weight: .medium))
+                        .font(.system(size: metrics.stripIconFontSize - 1, weight: .medium))
                         .foregroundStyle(viewModel.pendingDictationTranscript != nil ? palette.primaryChipBackground : palette.subtleText)
-                        .frame(width: 36, height: stripHeight)
+                        .frame(width: metrics.isRegularPad ? 42 : 36, height: metrics.stripHeight)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -219,17 +502,36 @@ struct KeyboardRootView: View {
             }
 
             Button {
+                viewModel.handleKey(.toggleTextEditing)
+            } label: {
+                Image(systemName: "text.cursor")
+                    .font(.system(size: 16, weight: isTextEditingActive ? .semibold : .medium))
+                    .foregroundStyle(isTextEditingActive ? palette.primaryChipBackground : palette.subtleText)
+                    .frame(width: 30, height: metrics.isCompactHeight ? 26 : 30)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(isTextEditingActive ? palette.primaryChipBackground.opacity(0.18) : Color.clear)
+                    )
+                    .frame(width: 36, height: metrics.stripHeight)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Text editing panel")
+            .accessibilityValueIfPresent(isTextEditingActive ? "Selected" : nil)
+            .accessibilityHint(isTextEditingActive ? "Switch to letters" : "Switch to cursor editing controls")
+
+            Button {
                 viewModel.handleKey(.toggleEmoji)
             } label: {
                 Image(systemName: "face.smiling")
-                    .font(.system(size: 17, weight: isEmojiActive ? .semibold : .medium))
+                    .font(.system(size: metrics.stripIconFontSize, weight: isEmojiActive ? .semibold : .medium))
                     .foregroundStyle(isEmojiActive ? palette.primaryChipBackground : palette.subtleText)
-                    .frame(width: 32, height: isCompactHeight ? 26 : 30)
+                    .frame(width: metrics.isRegularPad ? 36 : 32, height: metrics.isCompactHeight ? 26 : (metrics.isRegularPad ? 34 : 30))
                     .background(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
                             .fill(isEmojiActive ? palette.primaryChipBackground.opacity(0.18) : Color.clear)
                     )
-                    .frame(width: 38, height: stripHeight)
+                    .frame(width: metrics.isRegularPad ? 44 : 38, height: metrics.stripHeight)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -241,21 +543,23 @@ struct KeyboardRootView: View {
                 viewModel.toggleSettings()
             } label: {
                 Image(systemName: "gearshape")
-                    .font(.system(size: 17, weight: .medium))
+                    .font(.system(size: metrics.stripIconFontSize, weight: .medium))
                     .foregroundStyle(palette.subtleText)
-                    .frame(width: 38, height: stripHeight)
+                    .frame(width: metrics.isRegularPad ? 44 : 38, height: metrics.stripHeight)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Keyboard Settings")
         }
-        .frame(height: stripHeight)
+        .frame(height: metrics.stripHeight)
         .background(palette.stripBackground)
+        .dynamicTypeSize(.xSmall ... metrics.maxDynamicTypeSize)
     }
 
     private func pendingDictationBanner(
         pending: DictationPendingTranscript,
-        palette: KeyboardTheme.Palette
+        palette: KeyboardTheme.Palette,
+        metrics: KeyboardMetrics
     ) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "waveform.circle.fill")
@@ -305,9 +609,44 @@ struct KeyboardRootView: View {
                 .fill(palette.calloutBorder)
                 .frame(height: 0.5)
         }
+        .dynamicTypeSize(.xSmall ... metrics.maxDynamicTypeSize)
     }
 
-    private func dictationSetupHintBanner(palette: KeyboardTheme.Palette) -> some View {
+    private func clipboardSetupHintBanner(palette: KeyboardTheme.Palette) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "doc.on.clipboard")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(palette.primaryChipBackground)
+
+            Text("Enable Full Access in Settings → Keyboards → Nepali Keyboard to use Cut, Copy, and Paste.")
+                .font(.caption2)
+                .foregroundStyle(palette.keyText)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button {
+                viewModel.dismissClipboardSetupHint()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(palette.subtleText)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss Clipboard Setup Hint")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(palette.keyFace)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(palette.calloutBorder)
+                .frame(height: 0.5)
+        }
+    }
+
+    private func dictationSetupHintBanner(palette: KeyboardTheme.Palette, metrics: KeyboardMetrics) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "mic.slash.fill")
                 .font(.system(size: 14, weight: .semibold))
@@ -339,40 +678,54 @@ struct KeyboardRootView: View {
                 .fill(palette.calloutBorder)
                 .frame(height: 0.5)
         }
+        .dynamicTypeSize(.xSmall ... metrics.maxDynamicTypeSize)
     }
 
-    private func settingsHeaderStrip(palette: KeyboardTheme.Palette) -> some View {
+    private func settingsHeaderStrip(palette: KeyboardTheme.Palette, metrics: KeyboardMetrics) -> some View {
         HStack(spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "gearshape")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(palette.primaryChipBackground)
+                    .font(.system(size: metrics.isCompactHeight ? 15 : 16, weight: .semibold))
+                    .foregroundStyle(palette.subtleText)
                 Text("Keyboard Settings")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(palette.keyText)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
             Spacer()
             Button {
                 viewModel.closeSettings()
             } label: {
                 Text("Done")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(palette.primaryChipBackground)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .contentShape(Rectangle())
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(palette.primaryChipText)
+                    .padding(.horizontal, metrics.isCompactHeight ? 12 : 14)
+                    .padding(.vertical, metrics.isCompactHeight ? 4 : 5)
+                    .background(
+                        Capsule(style: .continuous)
+                            .fill(palette.primaryChipBackground)
+                    )
+                    .contentShape(Capsule(style: .continuous))
             }
             .buttonStyle(.plain)
         }
-        .padding(.horizontal, 12)
-        .frame(height: 44)
+        .padding(.horizontal, metrics.isRegularPad ? 16 : 12)
+        .frame(height: metrics.stripHeight)
         .background(palette.stripBackground)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(palette.calloutBorder)
+                .frame(height: 0.5)
+        }
+        .dynamicTypeSize(.xSmall ... metrics.maxDynamicTypeSize)
     }
 
-    private func settingsPanel(palette: KeyboardTheme.Palette) -> some View {
-        ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 12) {
-                VStack(alignment: .leading, spacing: 6) {
+    private func settingsPanel(palette: KeyboardTheme.Palette, metrics: KeyboardMetrics) -> some View {
+        let cardVerticalPadding: CGFloat = metrics.isCompactHeight ? 8 : 10
+        return ScrollView(.vertical, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: metrics.isCompactHeight ? 8 : 10) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text("Default Input Mode")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(palette.subtleText)
@@ -389,7 +742,7 @@ struct KeyboardRootView: View {
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.8)
                                     .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 8)
+                                    .padding(.vertical, metrics.isCompactHeight ? 6 : 8)
                                     .padding(.horizontal, 4)
                                     .foregroundStyle(isSelected ? palette.primaryChipText : palette.keyText)
                                     .background(
@@ -407,7 +760,7 @@ struct KeyboardRootView: View {
                     )
                 }
 
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text("Theme")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(palette.subtleText)
@@ -424,7 +777,7 @@ struct KeyboardRootView: View {
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.8)
                                     .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 8)
+                                    .padding(.vertical, metrics.isCompactHeight ? 6 : 8)
                                     .padding(.horizontal, 4)
                                     .foregroundStyle(isSelected ? palette.primaryChipText : palette.keyText)
                                     .background(
@@ -457,10 +810,11 @@ struct KeyboardRootView: View {
                 }
                 .tint(palette.primaryChipBackground)
                 .padding(.horizontal, 12)
-                .padding(.vertical, 10)
+                .padding(.vertical, cardVerticalPadding)
                 .background(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(palette.keyFace)
+                        .shadow(color: palette.keyShadow.opacity(0.35), radius: 0, x: 0, y: 1)
                 )
 
                 Toggle(
@@ -478,10 +832,11 @@ struct KeyboardRootView: View {
                 }
                 .tint(palette.primaryChipBackground)
                 .padding(.horizontal, 12)
-                .padding(.vertical, 10)
+                .padding(.vertical, cardVerticalPadding)
                 .background(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(palette.keyFace)
+                        .shadow(color: palette.keyShadow.opacity(0.35), radius: 0, x: 0, y: 1)
                 )
 
                 Toggle(
@@ -499,10 +854,11 @@ struct KeyboardRootView: View {
                 }
                 .tint(palette.primaryChipBackground)
                 .padding(.horizontal, 12)
-                .padding(.vertical, 10)
+                .padding(.vertical, cardVerticalPadding)
                 .background(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(palette.keyFace)
+                        .shadow(color: palette.keyShadow.opacity(0.35), radius: 0, x: 0, y: 1)
                 )
 
                 Toggle(
@@ -520,10 +876,11 @@ struct KeyboardRootView: View {
                 }
                 .tint(palette.primaryChipBackground)
                 .padding(.horizontal, 12)
-                .padding(.vertical, 10)
+                .padding(.vertical, cardVerticalPadding)
                 .background(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(palette.keyFace)
+                        .shadow(color: palette.keyShadow.opacity(0.35), radius: 0, x: 0, y: 1)
                 )
 
                 HStack(spacing: 4) {
@@ -536,13 +893,14 @@ struct KeyboardRootView: View {
                 .frame(maxWidth: .infinity, alignment: .center)
                 .padding(.top, 2)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .padding(.horizontal, metrics.isRegularPad ? 16 : 12)
+            .padding(.vertical, metrics.isCompactHeight ? 8 : 10)
         }
-        .frame(height: Self.keyGridHeight)
+        .frame(height: metrics.panelHeight)
+        .dynamicTypeSize(.xSmall ... metrics.maxDynamicTypeSize)
     }
 
-    private func keyGrid(palette: KeyboardTheme.Palette) -> some View {
+    private func keyGrid(palette: KeyboardTheme.Palette, metrics: KeyboardMetrics) -> some View {
         let rows = KeyboardLayoutCatalog.rows(
             page: viewModel.page,
             shift: viewModel.shift,
@@ -553,37 +911,38 @@ struct KeyboardRootView: View {
             keyboardType: viewModel.keyboardType,
             devanagariNumerals: viewModel.devanagariNumerals
         )
-        let totalGridHeight = CGFloat(rows.count) * keyHeight
-            + CGFloat(max(0, rows.count - 1)) * rowSpacing
+        let totalGridHeight = CGFloat(rows.count) * metrics.keyHeight
+            + CGFloat(max(0, rows.count - 1)) * metrics.rowSpacing
 
         return GeometryReader { geo in
             let totalWidth = geo.size.width
-            let unitKeyWidth = max(0, (totalWidth - 9 * keySpacing) / 10)
-            let halfKeyInset = (unitKeyWidth + keySpacing) / 2
+            let unitKeyWidth = max(0, (totalWidth - 9 * metrics.keySpacing) / 10)
+            let halfKeyInset = (unitKeyWidth + metrics.keySpacing) / 2
 
-            VStack(spacing: rowSpacing) {
+            VStack(spacing: metrics.rowSpacing) {
                 ForEach(rows) { row in
                     let horizontalInset: CGFloat = row.hasHalfKeyInset ? halfKeyInset : 0
                     let rowWidth = max(0, totalWidth - horizontalInset * 2)
                     let totalWeight = row.keys.reduce(CGFloat(0)) { $0 + $1.weight }
-                    let totalSpacing = keySpacing * CGFloat(max(0, row.keys.count - 1))
+                    let totalSpacing = metrics.keySpacing * CGFloat(max(0, row.keys.count - 1))
                     let usableWidth = max(0, rowWidth - totalSpacing)
                     let positionedKeys = Self.layoutRowKeys(
                         row.keys,
                         horizontalInset: horizontalInset,
                         usableWidth: usableWidth,
                         totalWeight: totalWeight,
-                        keySpacing: keySpacing
+                        keySpacing: metrics.keySpacing
                     )
 
-                    HStack(spacing: keySpacing) {
+                    HStack(spacing: metrics.keySpacing) {
                         ForEach(positionedKeys, id: \.key.id) { item in
                             let key = item.key
                             let keyWidth = item.width
                             if key.action == .nextKeyboard {
                                 GlobeKeyView(
                                     palette: palette,
-                                    iconSize: isCompactHeight ? 15 : 18,
+                                    iconSize: metrics.keySymbolFontSize,
+                                    cornerRadius: metrics.keyCornerRadius,
                                     onPressDown: {
                                         viewModel.triggerKeyPressHaptic()
                                     },
@@ -591,14 +950,14 @@ struct KeyboardRootView: View {
                                         viewModel.attachGlobeKeyTarget(to: button)
                                     }
                                 )
-                                .frame(width: keyWidth, height: keyHeight)
+                                .frame(width: keyWidth, height: metrics.keyHeight)
                             } else if key.action == .space {
                                 SpacebarKeyView(
                                     key: key,
                                     palette: palette,
+                                    metrics: metrics,
                                     width: keyWidth,
-                                    height: keyHeight,
-                                    isCompactHeight: isCompactHeight,
+                                    height: metrics.keyHeight,
                                     isTrackpadMode: viewModel.isTrackpadMode,
                                     onPressDown: {
                                         viewModel.triggerKeyPressHaptic()
@@ -625,11 +984,11 @@ struct KeyboardRootView: View {
                                 KeyCapView(
                                     key: key,
                                     palette: palette,
+                                    metrics: metrics,
                                     width: keyWidth,
-                                    height: keyHeight,
+                                    height: metrics.keyHeight,
                                     keyMinX: item.minX,
                                     containerWidth: totalWidth,
-                                    isCompactHeight: isCompactHeight,
                                     calloutAlignment: calloutAlignment,
                                     cancelToken: viewModel.transientCancelToken,
                                     onPressChange: { pressed in
@@ -671,15 +1030,15 @@ struct KeyboardRootView: View {
                         }
                     }
                     .padding(.horizontal, horizontalInset)
-                    .frame(width: totalWidth, height: keyHeight)
+                    .frame(width: totalWidth, height: metrics.keyHeight)
                     .zIndex(pressedRowID == row.id ? 100 : 0)
                 }
             }
         }
         .frame(height: totalGridHeight)
-        .padding(.horizontal, gridHorizontalPadding)
-        .padding(.top, gridTopPadding)
-        .padding(.bottom, gridBottomPadding)
+        .padding(.horizontal, metrics.gridHorizontalPadding)
+        .padding(.top, metrics.gridTopPadding)
+        .padding(.bottom, metrics.gridBottomPadding)
     }
 
     private struct PositionedKey {
@@ -722,11 +1081,11 @@ struct KeyboardRootView: View {
 private struct KeyCapView: View {
     let key: KeyboardKeyDef
     let palette: KeyboardTheme.Palette
+    let metrics: KeyboardMetrics
     let width: CGFloat
     let height: CGFloat
     let keyMinX: CGFloat
     let containerWidth: CGFloat
-    let isCompactHeight: Bool
     let calloutAlignment: Alignment
     let cancelToken: UInt64
     let onPressChange: (Bool) -> Void
@@ -758,12 +1117,12 @@ private struct KeyCapView: View {
             return isPressed ? palette.primaryChipBackground.opacity(0.32) : palette.primaryChipBackground.opacity(0.20)
         }
         if key.isActive {
-            return isPressed ? palette.pressedKeyFace : palette.activeModifierKeyFace
+            return isPressed ? palette.keyFacePressed : palette.activeModifierKeyFace
         }
         if key.isFunction {
-            return isPressed ? palette.pressedActionKeyFace : palette.actionKeyFace
+            return isPressed ? palette.actionKeyFacePressed : palette.actionKeyFace
         }
-        return isPressed ? palette.pressedKeyFace : palette.keyFace
+        return isPressed ? palette.keyFacePressed : palette.keyFace
     }
 
     private var foregroundColor: Color {
@@ -781,9 +1140,9 @@ private struct KeyCapView: View {
 
     private var fontSize: CGFloat {
         if key.action == .space || key.isFunction {
-            return isCompactHeight ? 13 : 15
+            return metrics.functionKeyFontSize
         }
-        return isCompactHeight ? 18 : 22
+        return metrics.characterKeyFontSize
     }
 
     private var fontWeight: Font.Weight {
@@ -797,20 +1156,20 @@ private struct KeyCapView: View {
     }
 
     var body: some View {
-        let calloutHeight: CGFloat = isCompactHeight ? 36 : 48
-        let calloutWidth: CGFloat = max(width + (isCompactHeight ? 10 : 14), isCompactHeight ? 38 : 44)
-        let trayHeight: CGFloat = isCompactHeight ? 34 : 44
+        let calloutHeight: CGFloat = metrics.calloutHeight
+        let calloutWidth: CGFloat = max(width + metrics.calloutExtraWidth, metrics.calloutMinWidth)
+        let trayHeight: CGFloat = metrics.trayHeight
         let trayGeometry = AlternateTrayGeometry(
             keyMinX: keyMinX,
             keyWidth: width,
             containerWidth: containerWidth,
             cellCount: max(1, key.alternates.count),
-            idealCellWidth: isCompactHeight ? 36 : 42,
+            idealCellWidth: metrics.trayIdealCellWidth,
             horizontalPadding: 4
         )
 
         ZStack {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
+            RoundedRectangle(cornerRadius: metrics.keyCornerRadius, style: .continuous)
                 .fill(backgroundColor)
                 .overlay(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -820,7 +1179,7 @@ private struct KeyCapView: View {
 
             if let symbol = key.systemImage {
                 Image(systemName: symbol)
-                    .font(.system(size: isCompactHeight ? 15 : 18, weight: key.isActive ? .semibold : .medium))
+                    .font(.system(size: metrics.keySymbolFontSize, weight: key.isActive ? .semibold : .medium))
                     .foregroundStyle(foregroundColor)
             } else {
                 Text(key.label)
@@ -836,7 +1195,7 @@ private struct KeyCapView: View {
         .overlay(alignment: calloutAlignment) {
             if isPressed && !isTrayOpen && key.showsCallout {
                 Text(key.label)
-                    .font(.system(size: isCompactHeight ? 24 : 30, weight: .regular))
+                    .font(.system(size: metrics.calloutFontSize, weight: .regular))
                     .foregroundStyle(palette.keyText)
                     .frame(width: calloutWidth, height: calloutHeight)
                     .background(
@@ -858,7 +1217,7 @@ private struct KeyCapView: View {
                     ForEach(Array(key.alternates.enumerated()), id: \.offset) { index, alternate in
                         let isSelected = index == selectedAlternateIndex
                         Text(alternate)
-                            .font(.system(size: isCompactHeight ? 16 : 20, weight: isSelected ? .semibold : .regular))
+                            .font(.system(size: metrics.trayFontSize, weight: isSelected ? .semibold : .regular))
                             .lineLimit(1)
                             .minimumScaleFactor(0.7)
                             .foregroundStyle(isSelected ? palette.primaryChipText : palette.keyText)
@@ -1017,9 +1376,9 @@ private struct KeyCapView: View {
 private struct SpacebarKeyView: View {
     let key: KeyboardKeyDef
     let palette: KeyboardTheme.Palette
+    let metrics: KeyboardMetrics
     let width: CGFloat
     let height: CGFloat
-    let isCompactHeight: Bool
     let isTrackpadMode: Bool
     let onPressDown: () -> Void
     let onTap: () -> Void
@@ -1036,12 +1395,12 @@ private struct SpacebarKeyView: View {
     var body: some View {
         let trackpadVisual = isTrackpadActive || isTrackpadMode
         ZStack {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
+            RoundedRectangle(cornerRadius: metrics.keyCornerRadius, style: .continuous)
                 .fill(isPressed || isTrackpadActive ? palette.keyFacePressed : palette.keyFace)
                 .shadow(color: (isPressed || isTrackpadActive) ? .clear : palette.keyShadow, radius: 0, x: 0, y: 1)
 
             Text(trackpadVisual ? "◀  ●  ▶" : key.label)
-                .font(.system(size: isCompactHeight ? 13 : (trackpadVisual ? 13 : 15), weight: .medium))
+                .font(.system(size: trackpadVisual ? metrics.trackpadLabelFontSize : metrics.functionKeyFontSize, weight: .medium))
                 .foregroundStyle(trackpadVisual ? palette.subtleText : palette.keyText)
                 .lineLimit(1)
                 .minimumScaleFactor(0.72)
@@ -1202,6 +1561,7 @@ private final class GlobeKeyButton: UIButton {
 private struct GlobeKeyView: UIViewRepresentable {
     let palette: KeyboardTheme.Palette
     let iconSize: CGFloat
+    let cornerRadius: CGFloat
     let onPressDown: () -> Void
     let attachTarget: (UIButton) -> Void
 
@@ -1222,9 +1582,10 @@ private struct GlobeKeyView: UIViewRepresentable {
         let image = UIImage(systemName: "globe", withConfiguration: symbolConfig)?
             .withRenderingMode(.alwaysTemplate)
         button.setImage(image, for: .normal)
+        button.layer.cornerRadius = cornerRadius
         button.tintColor = UIColor(palette.keyText)
         button.normalBackgroundColor = UIColor(palette.actionKeyFace)
-        button.pressedBackgroundColor = UIColor(palette.pressedActionKeyFace)
+        button.pressedBackgroundColor = UIColor(palette.actionKeyFacePressed)
         button.shadowUIColor = UIColor(palette.keyShadow)
         button.onPressDown = onPressDown
     }

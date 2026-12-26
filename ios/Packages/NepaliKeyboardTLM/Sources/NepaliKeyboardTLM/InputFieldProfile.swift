@@ -7,6 +7,7 @@ public enum KeyboardPage: String, Equatable, Hashable, Sendable, CaseIterable {
     case numbers
     case symbols
     case emoji
+    case textEditing
 
     /// True when this page displays a primary letter layout (Latin QWERTY or Traditional Devanagari).
     public var isLettersPage: Bool {

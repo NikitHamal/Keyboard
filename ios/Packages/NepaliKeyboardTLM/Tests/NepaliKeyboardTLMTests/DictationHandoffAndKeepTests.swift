@@ -78,6 +78,7 @@ final class DictationHandoffAndKeepTests: XCTestCase {
 
     func testKeepStemSuffixSplittingAndInformalSuffixes() throws {
         final class SpyNeural: TlmNeuralProtocol {
+            var stale: (() -> Bool)?
             var scoredTargets: [String] = []
             func encode(word: String, lang: String) throws -> Any { word }
             func score(enc: Any, cands: [String]) throws -> [Float] {

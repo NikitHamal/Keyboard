@@ -8,11 +8,9 @@ public extension KeyboardTheme {
         public let keyFace: Color
         public let keyFacePressed: Color
         public let actionKeyFace: Color
+        public let actionKeyFacePressed: Color
         public let activeModifierKeyFace: Color
         public let activeModifierKeyText: Color
-        public let pressedKeyFace: Color
-        public let pressedActionKeyFace: Color
-        public let actionKeyFacePressed: Color
         public let keyText: Color
         public let keyShadow: Color
         public let calloutBackground: Color
@@ -35,11 +33,9 @@ public extension KeyboardTheme {
                 keyFace: .white,
                 keyFacePressed: Color(red: 0.78, green: 0.80, blue: 0.84),
                 actionKeyFace: Color(red: 0.68, green: 0.71, blue: 0.76),
+                actionKeyFacePressed: Color(red: 0.56, green: 0.60, blue: 0.66),
                 activeModifierKeyFace: .white,
                 activeModifierKeyText: Color(red: 0.10, green: 0.11, blue: 0.13),
-                pressedKeyFace: Color(red: 0.85, green: 0.87, blue: 0.90),
-                pressedActionKeyFace: Color(red: 0.92, green: 0.93, blue: 0.96),
-                actionKeyFacePressed: Color(red: 0.56, green: 0.60, blue: 0.66),
                 keyText: Color(red: 0.10, green: 0.11, blue: 0.13),
                 keyShadow: Color.black.opacity(0.28),
                 calloutBackground: .white,
@@ -58,11 +54,9 @@ public extension KeyboardTheme {
                 keyFace: Color(red: 0.24, green: 0.25, blue: 0.28),
                 keyFacePressed: Color(red: 0.38, green: 0.40, blue: 0.45),
                 actionKeyFace: Color(red: 0.18, green: 0.19, blue: 0.22),
+                actionKeyFacePressed: Color(red: 0.30, green: 0.32, blue: 0.36),
                 activeModifierKeyFace: Color(red: 0.90, green: 0.91, blue: 0.94),
                 activeModifierKeyText: Color(red: 0.10, green: 0.11, blue: 0.13),
-                pressedKeyFace: Color(red: 0.36, green: 0.38, blue: 0.42),
-                pressedActionKeyFace: Color(red: 0.30, green: 0.31, blue: 0.35),
-                actionKeyFacePressed: Color(red: 0.30, green: 0.32, blue: 0.36),
                 keyText: .white,
                 keyShadow: Color.black.opacity(0.55),
                 calloutBackground: Color(red: 0.32, green: 0.33, blue: 0.37),
@@ -81,11 +75,9 @@ public extension KeyboardTheme {
                 keyFace: Color(red: 0.99, green: 0.98, blue: 0.95),
                 keyFacePressed: Color(red: 0.85, green: 0.81, blue: 0.74),
                 actionKeyFace: Color(red: 0.82, green: 0.77, blue: 0.70),
+                actionKeyFacePressed: Color(red: 0.71, green: 0.65, blue: 0.57),
                 activeModifierKeyFace: Color(red: 0.99, green: 0.98, blue: 0.95),
                 activeModifierKeyText: Color(red: 0.17, green: 0.14, blue: 0.11),
-                pressedKeyFace: Color(red: 0.89, green: 0.85, blue: 0.78),
-                pressedActionKeyFace: Color(red: 0.93, green: 0.90, blue: 0.84),
-                actionKeyFacePressed: Color(red: 0.71, green: 0.65, blue: 0.57),
                 keyText: Color(red: 0.17, green: 0.14, blue: 0.11),
                 keyShadow: Color(red: 0.25, green: 0.20, blue: 0.14).opacity(0.28),
                 calloutBackground: Color(red: 1.0, green: 0.99, blue: 0.97),
