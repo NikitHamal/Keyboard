@@ -357,5 +357,41 @@ class SlangAndTieredKeepTest {
         assertEquals("vet", np.com.nepalikeyboard.tlm.altRoman("vet"))
         assertEquals("vip", np.com.nepalikeyboard.tlm.altRoman("vip"))
     }
+
+    @Test
+    fun hyphenatedKeepCompoundsAndNepaliReduplications() {
+        val (engine, _) = buildEngine()
+        val baseHyphen = listOf("gen-z", "wi-fi", "t-shirt", "pre-payment", "check-in", "e-commerce", "x-ray")
+
+        for (tok in baseHyphen + listOf("e-sewa", "Gen-Z", "E-Sewa", "Wi-Fi", "T-Shirt", "X-Ray")) {
+            assertTrue("Expected $tok to stay Latin when chatKeepEnabled=true", engine.keepsLatin(tok))
+            assertEquals(tok, engine.transliterate(tok))
+        }
+
+        val reduplications = mapOf(
+            "ram-ram" to "राम-राम",
+            "ghar-ghar" to "घर-घर",
+            "sano-sano" to "सानो-सानो",
+            "aaja-bholi" to "आज-भोलि",
+        )
+        for ((rom, dev) in reduplications) {
+            assertFalse("Expected Nepali reduplication $rom not to stay Latin", engine.keepsLatin(rom))
+            assertEquals(dev, engine.transliterate(rom))
+        }
+
+        // Leading, trailing, and double hyphens remain separate punctuation tokens
+        assertEquals("-घर", engine.transliterate("-ghar"))
+        assertEquals("घर-", engine.transliterate("ghar-"))
+        assertEquals("घर--घर", engine.transliterate("ghar--ghar"))
+
+        // Disabling chatKeepEnabled respects active keep tier for e-sewa while base compounds stay Latin
+        engine.chatKeepEnabled = false
+        for (tok in baseHyphen) {
+            assertTrue("Expected base compound $tok to stay Latin when chatKeepEnabled=false", engine.keepsLatin(tok))
+            assertEquals(tok, engine.transliterate(tok))
+        }
+        assertFalse("Expected e-sewa not to stay Latin when chatKeepEnabled=false", engine.keepsLatin("e-sewa"))
+        assertTrue(engine.transliterate("e-sewa") != "e-sewa")
+    }
 }
 
