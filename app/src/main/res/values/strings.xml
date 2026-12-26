@@ -48,12 +48,10 @@
 
     <string name="handwriting_title">Handwriting</string>
     <string name="handwriting_status_ready">Draw in Devanagari</string>
-    <string name="handwriting_status_error">Handwriting error</string>
     <string name="handwriting_canvas_description">Devanagari handwriting pad</string>
     <string name="handwriting_hint_draw">Draw Devanagari letters here…</string>
     <string name="handwriting_undo">Undo stroke</string>
     <string name="handwriting_clear">Clear pad</string>
-    <string name="handwriting_error_recognition">Could not recognize the strokes. Clear the pad and try drawing again.</string>
 
     <string name="voice_title">Voice typing</string>
     <string name="voice_status_download_needed">Model not downloaded</string>
@@ -70,7 +68,9 @@
     <string name="voice_download_action">Download (~30 MB)</string>
     <string name="voice_downloading_progress">Downloading voice model… %1$d / %2$d MB</string>
     <string name="voice_downloading_hint">You can switch back to ABC while this finishes.</string>
-    <string name="voice_waiting_wifi_hint">Connect to Wi-Fi or turn off Wi-Fi-only in Voice settings.</string>
+    <string name="voice_waiting_wifi_hint">Connect to Wi-Fi or continue on mobile data.</string>
+    <string name="voice_use_mobile_data">Use mobile data</string>
+    <string name="voice_open_settings">Voice settings</string>
     <string name="voice_cancel_download">Cancel download</string>
     <string name="voice_permission_body">Allow microphone access for fast, offline Nepali voice typing. Audio never leaves your phone.</string>
     <string name="voice_permission_denied_body">Microphone permission was denied. Open App Settings to enable microphone access for voice typing.</string>
@@ -140,6 +140,7 @@
     <string name="emoji_search_clear">Clear search</string>
     <string name="emoji_search_back">Back to emoji</string>
     <string name="emoji_skin_tone_picker">Choose skin tone</string>
+    <string name="emoji_suggestion_chip_desc">Insert emoji %1$s</string>
     <string name="emoji_empty">No emoji match that search.</string>
     <string name="emoji_category_recent">Recent</string>
     <string name="emoji_category_smileys">Smileys</string>
@@ -207,6 +208,8 @@
     <string name="setting_one_handed_desc">Pin a compact keyboard to one edge for thumb typing.</string>
     <string name="setting_suggestions">Suggestions and predictions</string>
     <string name="setting_suggestions_desc">Show the candidate strip above the keyboard.</string>
+    <string name="setting_emoji_suggestions">Emoji suggestions</string>
+    <string name="setting_emoji_suggestions_desc">Show matching emoji chips in the suggestion strip while typing.</string>
     <string name="setting_smart_utilities">Nepali smart utilities</string>
     <string name="setting_smart_utilities_desc">Show inline suggestions for Bikram Sambat dates, rupee cheque words, and land unit conversions.</string>
     <string name="setting_auto_capitalization">Auto-capitalization</string>
@@ -336,7 +339,6 @@
     <string name="engine_title">Typing engine</string>
     <string name="engine_model">On-device engine</string>
     <string name="engine_waiting">Loading…</string>
-    <string name="engine_ensemble">Ready (Enhanced)</string>
     <string name="engine_pro">Ready (Compact)</string>
     <string name="engine_count">%1$d built in · %2$d learned</string>
     <string name="engine_speed">Suggestion latency</string>

@@ -243,8 +243,13 @@ internal class CompositionController(
 
     private var lastReopenAt = 0L
 
-    fun reopenComposition(ic: InputConnection, word: String, roman: String): Boolean {
-        if (word.isEmpty() || roman.isEmpty()) return false
+    fun reopenComposition(
+        ic: InputConnection,
+        word: String,
+        roman: String,
+        composingText: String = word,
+    ): Boolean {
+        if (word.isEmpty() || roman.isEmpty() || composingText.isEmpty()) return false
         return try {
             var deleted = false
             var setOk = false
@@ -252,7 +257,7 @@ internal class CompositionController(
             try {
                 deleted = ic.deleteSurroundingText(word.length, 0)
                 if (deleted) {
-                    setOk = ic.setComposingText(word, 1)
+                    setOk = ic.setComposingText(composingText, 1)
                     if (!setOk) {
                         ic.commitText(word, 1)
                     }
@@ -270,7 +275,7 @@ internal class CompositionController(
             mirrorDeleteLast(word.length)
             buffer.setLength(0)
             buffer.append(roman)
-            fieldText = word
+            fieldText = composingText
             composingActive = true
             true
         } catch (_: RuntimeException) {

@@ -1,9 +1,11 @@
 package np.com.nepalikeyboard.settings
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -54,6 +56,7 @@ import np.com.nepalikeyboard.asr.ModelDownloadProgress
 import np.com.nepalikeyboard.asr.VoicePermissionActivity
 import np.com.nepalikeyboard.data.SettingsSnapshot
 import np.com.nepalikeyboard.ime.ImeRuntime
+import np.com.nepalikeyboard.ime.VoiceErrorCode
 import np.com.nepalikeyboard.keyboard.voiceErrorMessageRes
 import java.util.Locale
 
@@ -136,344 +139,102 @@ fun VoiceSettingsScreen(
         Spacer(Modifier.height(8.dp))
 
         // Primary card: Shrota Swara Nepali voice model status & background download progress
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
-                .background(colors.surfaceContainerLow)
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = stringResource(R.string.voice_model_card_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.onSurface,
+        VoiceModelDownloadCard(
+            title = stringResource(R.string.voice_model_card_title),
+            subtitle = stringResource(R.string.voice_model_card_subtitle, expectedSizeLabel),
+            progress = progress,
+            modelReady = modelReady,
+            modelSizeBytes = modelSizeBytes,
+            expectedSizeBytes = AsrModelStore.MODEL_SIZE_BYTES,
+            partialBytes = partialBytes,
+            wifiOnly = snapshot.voiceDownloadWifiOnly,
+            downloadingStatusText = { current ->
+                stringResource(
+                    R.string.voice_downloading_progress,
+                    current.downloadedMb,
+                    current.totalMb,
                 )
-                Text(
-                    text = stringResource(R.string.voice_model_card_subtitle, expectedSizeLabel),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant,
+            },
+            waitingWifiStatusText = { current ->
+                stringResource(
+                    R.string.voice_model_status_waiting_wifi,
+                    current.downloadedMb,
+                    current.totalMb,
                 )
-            }
-
-            when {
-                isDownloading -> {
-                    val statusLine = if (
-                        progress.phase == ModelDownloadPhase.ENQUEUED && snapshot.voiceDownloadWifiOnly
-                    ) {
-                        stringResource(
-                            R.string.voice_model_status_waiting_wifi,
-                            progress.downloadedMb,
-                            progress.totalMb,
-                        )
-                    } else {
-                        stringResource(
-                            R.string.voice_downloading_progress,
-                            progress.downloadedMb,
-                            progress.totalMb,
-                        )
-                    }
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = statusLine,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.onSurface,
-                        )
-                        LinearProgressIndicator(
-                            progress = { progress.fraction.coerceIn(0f, 1f) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(8.dp)
-                                .clip(RoundedCornerShape(4.dp)),
-                            color = colors.primary,
-                            trackColor = colors.secondaryContainer,
-                        )
-                        Text(
-                            text = stringResource(R.string.voice_model_background_hint),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant,
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = { runtime.cancelVoiceModelDownload() },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(999.dp),
-                    ) {
-                        Text(stringResource(R.string.voice_cancel_download))
-                    }
-                }
-
-                modelReady -> {
-                    val sizeText = formatMb(
-                        modelSizeBytes.takeIf { it > 0L } ?: AsrModelStore.MODEL_SIZE_BYTES,
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.CheckCircle,
-                            contentDescription = null,
-                            tint = colors.primary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Text(
-                            text = stringResource(R.string.voice_model_status_ready, sizeText),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.onSurface,
-                        )
-                    }
-                }
-
-                progress.phase == ModelDownloadPhase.FAILED -> {
-                    val errorText = progress.errorCode?.let { code ->
-                        stringResource(voiceErrorMessageRes(code))
-                    } ?: progress.errorMessage ?: stringResource(R.string.voice_status_error)
-                    Text(
-                        text = errorText,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.error,
-                    )
-                    Button(
-                        onClick = {
-                            deletedNotice = false
-                            runtime.startVoiceModelDownload(wifiOnly = snapshot.voiceDownloadWifiOnly)
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(999.dp),
-                    ) {
-                        Text(stringResource(R.string.voice_model_retry_action))
-                    }
-                }
-
-                else -> {
-                    val statusText = if (partialBytes > 0L) {
-                        stringResource(R.string.voice_model_status_partial, formatMb(partialBytes))
-                    } else {
-                        stringResource(R.string.voice_model_status_not_downloaded)
-                    }
-                    Text(
-                        text = statusText,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.onSurfaceVariant,
-                    )
-                    Button(
-                        onClick = {
-                            deletedNotice = false
-                            runtime.startVoiceModelDownload(wifiOnly = snapshot.voiceDownloadWifiOnly)
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(999.dp),
-                    ) {
-                        Text(
-                            stringResource(
-                                if (partialBytes > 0L) {
-                                    R.string.voice_model_resume_action
-                                } else {
-                                    R.string.voice_model_download_action
-                                },
-                            ),
-                        )
-                    }
-                }
-            }
-        }
+            },
+            downloadActionLabel = stringResource(R.string.voice_model_download_action),
+            errorFallbackText = stringResource(R.string.voice_status_error),
+            onStartDownload = {
+                deletedNotice = false
+                runtime.startVoiceModelDownload(wifiOnly = snapshot.voiceDownloadWifiOnly)
+            },
+            onCancelDownload = { runtime.cancelVoiceModelDownload() },
+        )
 
         Spacer(Modifier.height(16.dp))
 
         // Accuracy boost card: optional offline rescorer pack (~4.8 MB)
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
-                .background(colors.surfaceContainerLow)
-                .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = stringResource(R.string.voice_accuracy_card_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.onSurface,
+        VoiceModelDownloadCard(
+            title = stringResource(R.string.voice_accuracy_card_title),
+            subtitle = stringResource(R.string.voice_accuracy_card_subtitle, expectedAedSizeLabel),
+            progress = aedProgress,
+            modelReady = aedReady,
+            modelSizeBytes = aedSizeBytes,
+            expectedSizeBytes = AsrModelStore.AED_SIZE_BYTES,
+            partialBytes = aedPartialBytes,
+            wifiOnly = snapshot.voiceDownloadWifiOnly,
+            downloadingStatusText = { current ->
+                val downloadedLabel = formatMb(current.downloadedBytes)
+                val totalLabel = formatMb(
+                    current.totalBytes.takeIf { it > 0L } ?: AsrModelStore.AED_SIZE_BYTES,
                 )
-                Text(
-                    text = stringResource(R.string.voice_accuracy_card_subtitle, expectedAedSizeLabel),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant,
+                stringResource(
+                    R.string.voice_accuracy_downloading_progress,
+                    downloadedLabel,
+                    totalLabel,
                 )
-            }
-
-            when {
-                isAedDownloading -> {
-                    val downloadedLabel = formatMb(aedProgress.downloadedBytes)
-                    val totalLabel = formatMb(
-                        aedProgress.totalBytes.takeIf { it > 0L } ?: AsrModelStore.AED_SIZE_BYTES,
-                    )
-                    val statusLine = if (
-                        aedProgress.phase == ModelDownloadPhase.ENQUEUED && snapshot.voiceDownloadWifiOnly
-                    ) {
-                        stringResource(
-                            R.string.voice_accuracy_status_waiting_wifi,
-                            downloadedLabel,
-                            totalLabel,
-                        )
-                    } else {
-                        stringResource(
-                            R.string.voice_accuracy_downloading_progress,
-                            downloadedLabel,
-                            totalLabel,
-                        )
-                    }
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = statusLine,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.onSurface,
-                        )
-                        LinearProgressIndicator(
-                            progress = { aedProgress.fraction.coerceIn(0f, 1f) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(8.dp)
-                                .clip(RoundedCornerShape(4.dp)),
-                            color = colors.primary,
-                            trackColor = colors.secondaryContainer,
-                        )
-                        Text(
-                            text = stringResource(R.string.voice_model_background_hint),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant,
-                        )
-                    }
+            },
+            waitingWifiStatusText = { current ->
+                val downloadedLabel = formatMb(current.downloadedBytes)
+                val totalLabel = formatMb(
+                    current.totalBytes.takeIf { it > 0L } ?: AsrModelStore.AED_SIZE_BYTES,
+                )
+                stringResource(
+                    R.string.voice_accuracy_status_waiting_wifi,
+                    downloadedLabel,
+                    totalLabel,
+                )
+            },
+            downloadActionLabel = stringResource(R.string.voice_accuracy_download_action),
+            errorFallbackText = stringResource(R.string.voice_accuracy_error_default),
+            onStartDownload = {
+                aedDeletedNotice = false
+                runtime.startAedModelDownload(wifiOnly = snapshot.voiceDownloadWifiOnly)
+            },
+            onCancelDownload = { runtime.cancelAedModelDownload() },
+            footer = {
+                if (canDeleteAed) {
                     OutlinedButton(
-                        onClick = { runtime.cancelAedModelDownload() },
+                        onClick = { confirmDeleteAed = true },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(999.dp),
-                    ) {
-                        Text(stringResource(R.string.voice_cancel_download))
-                    }
-                }
-
-                aedReady -> {
-                    val sizeText = formatMb(
-                        aedSizeBytes.takeIf { it > 0L } ?: AsrModelStore.AED_SIZE_BYTES,
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.CheckCircle,
-                            contentDescription = null,
-                            tint = colors.primary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Text(
-                            text = stringResource(R.string.voice_model_status_ready, sizeText),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.onSurface,
-                        )
-                    }
-                    if (canDeleteAed) {
-                        OutlinedButton(
-                            onClick = { confirmDeleteAed = true },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(999.dp),
-                            border = BorderStroke(1.dp, colors.outlineVariant),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.voice_accuracy_delete_action),
-                                color = colors.error,
-                            )
-                        }
-                    }
-                }
-
-                aedProgress.phase == ModelDownloadPhase.FAILED -> {
-                    Text(
-                        text = aedProgress.errorMessage ?: stringResource(R.string.voice_accuracy_error_default),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.error,
-                    )
-                    Button(
-                        onClick = {
-                            aedDeletedNotice = false
-                            runtime.startAedModelDownload(wifiOnly = snapshot.voiceDownloadWifiOnly)
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(999.dp),
-                    ) {
-                        Text(stringResource(R.string.voice_model_retry_action))
-                    }
-                    if (canDeleteAed) {
-                        OutlinedButton(
-                            onClick = { confirmDeleteAed = true },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(999.dp),
-                            border = BorderStroke(1.dp, colors.outlineVariant),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.voice_accuracy_delete_action),
-                                color = colors.error,
-                            )
-                        }
-                    }
-                }
-
-                else -> {
-                    val statusText = if (aedPartialBytes > 0L) {
-                        stringResource(R.string.voice_model_status_partial, formatMb(aedPartialBytes))
-                    } else {
-                        stringResource(R.string.voice_model_status_not_downloaded)
-                    }
-                    Text(
-                        text = statusText,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.onSurfaceVariant,
-                    )
-                    Button(
-                        onClick = {
-                            aedDeletedNotice = false
-                            runtime.startAedModelDownload(wifiOnly = snapshot.voiceDownloadWifiOnly)
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(999.dp),
+                        border = BorderStroke(1.dp, colors.outlineVariant),
                     ) {
                         Text(
-                            stringResource(
-                                if (aedPartialBytes > 0L) {
-                                    R.string.voice_model_resume_action
-                                } else {
-                                    R.string.voice_accuracy_download_action
-                                },
-                            ),
+                            text = stringResource(R.string.voice_accuracy_delete_action),
+                            color = colors.error,
                         )
                     }
-                    if (canDeleteAed) {
-                        OutlinedButton(
-                            onClick = { confirmDeleteAed = true },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(999.dp),
-                            border = BorderStroke(1.dp, colors.outlineVariant),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.voice_accuracy_delete_action),
-                                color = colors.error,
-                            )
-                        }
-                    }
                 }
-            }
-
-            if (aedDeletedNotice && !aedReady && !isAedDownloading) {
-                Text(
-                    text = stringResource(R.string.voice_accuracy_deleted),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.primary,
-                )
-            }
-        }
+                if (aedDeletedNotice && !aedReady && !isAedDownloading) {
+                    Text(
+                        text = stringResource(R.string.voice_accuracy_deleted),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.primary,
+                    )
+                }
+            },
+        )
 
         Spacer(Modifier.height(16.dp))
 
@@ -653,6 +414,158 @@ fun VoiceSettingsScreen(
                 refreshTick++
             },
         )
+    }
+}
+
+@StringRes
+internal fun resolveAedDownloadErrorMessageRes(errorCode: VoiceErrorCode?): Int =
+    errorCode?.let(::voiceErrorMessageRes) ?: R.string.voice_accuracy_error_default
+
+@Composable
+private fun VoiceModelDownloadCard(
+    title: String,
+    subtitle: String,
+    progress: ModelDownloadProgress,
+    modelReady: Boolean,
+    modelSizeBytes: Long,
+    expectedSizeBytes: Long,
+    partialBytes: Long,
+    wifiOnly: Boolean,
+    downloadingStatusText: @Composable (ModelDownloadProgress) -> String,
+    waitingWifiStatusText: @Composable (ModelDownloadProgress) -> String,
+    downloadActionLabel: String,
+    errorFallbackText: String,
+    onStartDownload: () -> Unit,
+    onCancelDownload: () -> Unit,
+    footer: (@Composable ColumnScope.() -> Unit)? = null,
+) {
+    val colors = MaterialTheme.colorScheme
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(colors.surfaceContainerLow)
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                color = colors.onSurface,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+        }
+
+        when {
+            progress.isActive -> {
+                val statusLine = if (progress.phase == ModelDownloadPhase.ENQUEUED && wifiOnly) {
+                    waitingWifiStatusText(progress)
+                } else {
+                    downloadingStatusText(progress)
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = statusLine,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.onSurface,
+                    )
+                    LinearProgressIndicator(
+                        progress = { progress.fraction.coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(4.dp)),
+                        color = colors.primary,
+                        trackColor = colors.secondaryContainer,
+                    )
+                    Text(
+                        text = stringResource(R.string.voice_model_background_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+                OutlinedButton(
+                    onClick = onCancelDownload,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(999.dp),
+                ) {
+                    Text(stringResource(R.string.voice_cancel_download))
+                }
+            }
+
+            modelReady -> {
+                val sizeText = formatMb(
+                    modelSizeBytes.takeIf { it > 0L } ?: expectedSizeBytes,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        tint = colors.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = stringResource(R.string.voice_model_status_ready, sizeText),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.onSurface,
+                    )
+                }
+            }
+
+            progress.phase == ModelDownloadPhase.FAILED -> {
+                val errorText = progress.errorCode?.let { code ->
+                    stringResource(voiceErrorMessageRes(code))
+                } ?: progress.errorMessage ?: errorFallbackText
+                Text(
+                    text = errorText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.error,
+                )
+                Button(
+                    onClick = onStartDownload,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(999.dp),
+                ) {
+                    Text(stringResource(R.string.voice_model_retry_action))
+                }
+            }
+
+            else -> {
+                val statusText = if (partialBytes > 0L) {
+                    stringResource(R.string.voice_model_status_partial, formatMb(partialBytes))
+                } else {
+                    stringResource(R.string.voice_model_status_not_downloaded)
+                }
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onSurfaceVariant,
+                )
+                Button(
+                    onClick = onStartDownload,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(999.dp),
+                ) {
+                    Text(
+                        if (partialBytes > 0L) {
+                            stringResource(R.string.voice_model_resume_action)
+                        } else {
+                            downloadActionLabel
+                        },
+                    )
+                }
+            }
+        }
+
+        footer?.invoke(this)
     }
 }
 
