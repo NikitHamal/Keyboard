@@ -7,13 +7,16 @@ public enum AutoCapitalizationShift: Equatable, Sendable {
     case capsLock
 }
 
-/// Pure-Swift controller managing language-mode resolution/restore, English auto-capitalization,
-/// and English double-space period ergonomics.
+/// Pure-Swift controller managing language-mode resolution/restore, timed Shift/Caps Lock,
+/// English auto-capitalization, double-space sentence punctuation, and Space page return.
 ///
 /// Designed around `TextDocumentSink` so all transitions and edge cases are 100% unit-testable off-device.
 public final class InputErgonomicsController {
-    /// Maximum interval (in seconds) between two consecutive Space taps to trigger `". "`.
+    /// Maximum interval (in seconds) between two consecutive Space taps to trigger sentence punctuation (`". "` or `"। "`).
     public static let doubleSpaceThreshold: TimeInterval = 0.5
+
+    /// Maximum interval (in seconds) between two consecutive manual Shift taps to lock Caps Lock.
+    public static let doubleTapShiftThreshold: TimeInterval = 0.35
 
     /// The user's preferred language outside forced-ASCII fields (`true` = Romanized Nepali, `false` = English).
     public private(set) var preferredRomanizedNepali: Bool
@@ -27,8 +30,11 @@ public final class InputErgonomicsController {
     /// Optional per-field manual language override while focused on a non-secure forced-ASCII field.
     private var manualOverrideInForcedField: Bool? = nil
 
-    /// Monotonic timestamp of the immediately preceding qualifying single Space tap in English mode.
+    /// Monotonic timestamp of the immediately preceding qualifying single Space tap.
     private var lastSingleSpaceTimestamp: TimeInterval? = nil
+
+    /// Monotonic timestamp of the immediately preceding manual `.lower -> .shifted` Shift tap.
+    private var lastShiftTapTimestamp: TimeInterval? = nil
 
     public init(preferredRomanizedNepali: Bool = true) {
         self.preferredRomanizedNepali = preferredRomanizedNepali
@@ -76,6 +82,7 @@ public final class InputErgonomicsController {
             fieldProfile = profile
             manualOverrideInForcedField = nil
             lastSingleSpaceTimestamp = nil
+            lastShiftTapTimestamp = nil
             activePage = profile.initialPage
             return true
         }
@@ -85,6 +92,7 @@ public final class InputErgonomicsController {
     /// Updates the active page in response to a manual page-switch key tap.
     public func switchPage(_ page: KeyboardPage) {
         lastSingleSpaceTimestamp = nil
+        lastShiftTapTimestamp = nil
         activePage = page
     }
 
@@ -95,6 +103,7 @@ public final class InputErgonomicsController {
     /// - In general fields, updates `preferredRomanizedNepali`.
     public func toggleLanguage() {
         lastSingleSpaceTimestamp = nil
+        lastShiftTapTimestamp = nil
         if fieldProfile.isSecureTextEntry {
             return
         }
@@ -108,6 +117,41 @@ public final class InputErgonomicsController {
     /// Clears pending double-space tracking (call on any non-Space key or external edit).
     public func resetSpaceTracking() {
         lastSingleSpaceTimestamp = nil
+    }
+
+    /// Clears pending Shift double-tap tracking (call on any non-Shift key or external edit).
+    public func resetShiftTracking() {
+        lastShiftTapTimestamp = nil
+    }
+
+    /// Handles a manual Shift key tap using standard iOS timed double-tap Caps Lock semantics.
+    ///
+    /// - `.lower` transitions to `.shifted` and records the tap timestamp.
+    /// - `.shifted` transitions to `.capsLock` only if a prior manual Shift tap occurred within
+    ///   `doubleTapShiftThreshold`; otherwise (including auto-shifted states or slow taps) it transitions to `.lower`.
+    /// - `.capsLock` transitions to `.lower`.
+    public func handleShiftTap(
+        currentShift: AutoCapitalizationShift,
+        now: TimeInterval = ProcessInfo.processInfo.systemUptime
+    ) -> AutoCapitalizationShift {
+        lastSingleSpaceTimestamp = nil
+        switch currentShift {
+        case .lower:
+            lastShiftTapTimestamp = now
+            return .shifted
+        case .shifted:
+            if let lastTap = lastShiftTapTimestamp,
+               now >= lastTap,
+               (now - lastTap) <= Self.doubleTapShiftThreshold {
+                lastShiftTapTimestamp = nil
+                return .capsLock
+            }
+            lastShiftTapTimestamp = nil
+            return .lower
+        case .capsLock:
+            lastShiftTapTimestamp = nil
+            return .lower
+        }
     }
 
     /// Computes the recommended shift state given `documentContextBeforeInput` and the current shift state.
@@ -130,19 +174,27 @@ public final class InputErgonomicsController {
         ) ? .shifted : .lower
     }
 
-    /// Handles a Space tap in English mode, converting two consecutive Space taps within 500 ms
-    /// after an alphanumeric character into `". "` when permitted by the active field traits.
+    /// Handles a Space tap, converting two consecutive Space taps within 500 ms
+    /// after an alphanumeric character into `"। "` (Romanized Nepali) or `". "` (English)
+    /// when permitted by the active field traits, and returning `.numbers` / `.symbols`
+    /// back to `.qwerty` for letter-first fields.
     ///
     /// - Parameters:
     ///   - sink: Document sink to read context from and write edits to.
     ///   - now: Monotonic timestamp in seconds (defaults to `ProcessInfo.processInfo.systemUptime`).
-    /// - Returns: `true` if the trailing space was replaced with `". "`, `false` if a plain `" "` was inserted.
+    /// - Returns: `true` if the trailing space was replaced with sentence punctuation,
+    ///   `false` if a plain `" "` was inserted.
     @discardableResult
-    public func handleEnglishSpace(
+    public func handleSpace(
         in sink: TextDocumentSink,
         now: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) -> Bool {
-        guard !isRomanizedNepali, fieldProfile.allowsDoubleSpacePeriod else {
+        lastShiftTapTimestamp = nil
+        if (activePage == .numbers || activePage == .symbols) && fieldProfile.initialPage == .qwerty {
+            activePage = .qwerty
+        }
+
+        guard fieldProfile.allowsDoubleSpacePeriod else {
             lastSingleSpaceTimestamp = nil
             sink.insertText(" ")
             return false
@@ -155,7 +207,7 @@ public final class InputErgonomicsController {
            (now - lastTime) <= Self.doubleSpaceThreshold,
            Self.canReplaceTrailingSpaceWithPeriod(contextBeforeInput: before) {
             sink.deleteBackward()
-            sink.insertText(". ")
+            sink.insertText(isRomanizedNepali ? "। " : ". ")
             lastSingleSpaceTimestamp = nil
             return true
         }
