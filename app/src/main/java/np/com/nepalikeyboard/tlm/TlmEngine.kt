@@ -894,6 +894,10 @@ class HybridEngine(
             if (NEPALI_NUM_WORD_RE.matches(w) && !direct.containsKey(w)) {
                 return rankWord(altRoman(w), topn, lang, sent, deep)
             }
+            if (NEPALI_6_RE.matches(w) && w !in NEPALI_6_EXCL && !direct.containsKey(w)) {
+                val a = altRoman(w)
+                if (a != w) return rankWord(a, topn, lang, sent, deep)
+            }
         }
         val ens = ensemble
         val deepKey = cacheKey(lang, sent, w)
