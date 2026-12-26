@@ -386,10 +386,11 @@ class EnglishLexiconAndAutocorrectTest {
         )
         assertEquals(
             UndoSnapshot(
-                kind = UndoKind.AUTO_CORRECT,
+                kind = UndoKind.AUTOCORRECT,
                 originalText = "teh",
-                replacementText = "the ",
-                replacementLength = 4,
+                replacementText = "the",
+                replacementLength = 3,
+                trailingSpace = true,
             ),
             spaceSnapshot,
         )
@@ -401,13 +402,15 @@ class EnglishLexiconAndAutocorrectTest {
             addSpaceAfter = false,
             sensitive = false,
         )
-        val punctSnapshot = KeyboardController.appendAutoCorrectUndoSeparator(wordOnlySnapshot, ".")
+        val punctSnapshot = KeyboardController.appendTrailingToAutocorrectUndo(wordOnlySnapshot, ".")
         assertEquals(
             UndoSnapshot(
-                kind = UndoKind.AUTO_CORRECT,
-                originalText = "recieve",
+                kind = UndoKind.AUTOCORRECT,
+                originalText = "recieve.",
                 replacementText = "receive.",
                 replacementLength = 8,
+                trailingSpace = false,
+                trailingSeparator = ".",
             ),
             punctSnapshot,
         )
@@ -421,10 +424,11 @@ class EnglishLexiconAndAutocorrectTest {
         )
         assertEquals(
             UndoSnapshot(
-                kind = UndoKind.AUTO_CORRECT,
+                kind = UndoKind.AUTOCORRECT,
                 originalText = "नेपल",
-                replacementText = "नेपाल ",
-                replacementLength = "नेपाल ".length,
+                replacementText = "नेपाल",
+                replacementLength = "नेपाल".length,
+                trailingSpace = true,
             ),
             nepaliSnapshot,
         )
@@ -453,9 +457,10 @@ class EnglishLexiconAndAutocorrectTest {
     @Test
     fun shouldRevertAutoCorrectOnBackspaceGuardsRomanSelectionSensitiveAndKind() {
         val autoCorrectUndo = UndoSnapshot(
-            kind = UndoKind.AUTO_CORRECT,
+            kind = UndoKind.AUTOCORRECT,
             originalText = "teh",
-            replacementText = "the ",
+            replacementText = "the",
+            trailingSpace = true,
         )
         val swipeDeleteUndo = UndoSnapshot(
             kind = UndoKind.SWIPE_DELETE,

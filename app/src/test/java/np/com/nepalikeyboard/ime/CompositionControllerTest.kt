@@ -561,14 +561,14 @@ class CompositionControllerTest {
             addSpaceAfter = false,
             sensitive = false,
         )
-        val snapshot = KeyboardController.appendAutoCorrectUndoSeparator(base, ".")
+        val snapshot = KeyboardController.appendTrailingToAutocorrectUndo(base, ".")
         assertNotNull(snapshot)
 
         assertTrue(KeyboardController.revertAutoCorrectSnapshot(controller, ic, snapshot!!))
         assertEquals("recieve", ic.text)
         assertFalse(controller.hasRomanInput)
 
-        // Undo chip uses the same revert path for Nepali Roman bestCommitForm autocorrections.
+        // Backspace revert path also handles Nepali Roman bestCommitForm autocorrections.
         val nepaliIc = FakeInputConnection(initialText = "")
         val nepaliController = CompositionController(FakeImeHost(nepaliIc))
         nepaliController.typeRoman(nepaliIc, "nepal")
@@ -576,7 +576,7 @@ class CompositionControllerTest {
         nepaliController.commitText(nepaliIc, "\u0964", addSpaceAfter = false, devanagariDigits = false)
         assertEquals("नेपाल\u0964", nepaliIc.text)
 
-        val nepaliSnapshot = KeyboardController.appendAutoCorrectUndoSeparator(
+        val nepaliSnapshot = KeyboardController.appendTrailingToAutocorrectUndo(
             KeyboardController.buildAutoCorrectUndoSnapshot(
                 originalText = "नेपल",
                 committedText = "नेपाल",

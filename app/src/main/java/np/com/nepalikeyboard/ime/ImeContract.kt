@@ -67,12 +67,6 @@ enum class HandwritingStatus {
     IDLE,
     READY,
     RECOGNIZING,
-    ERROR,
-}
-
-/** Typed error codes for handwriting recognition. */
-enum class HandwritingErrorCode {
-    RECOGNITION_FAILED,
 }
 
 /** UI state rendered by the in-window HandwritingPanel. */
@@ -80,7 +74,6 @@ enum class HandwritingErrorCode {
 data class HandwritingState(
     val status: HandwritingStatus = HandwritingStatus.IDLE,
     val strokeCount: Int = 0,
-    val errorCode: HandwritingErrorCode? = null,
     /** Monotonic counter incremented when the controller requests clearing the canvas. */
     val clearToken: Int = 0,
     /** Monotonic counter incremented when the controller requests popping the last stroke. */
@@ -129,7 +122,6 @@ data class VoiceEnglishRevert(
 data class VoiceTypingState(
     val status: VoiceStatus = VoiceStatus.IDLE,
     val partialText: String = "",
-    val meterLevel: Float = 0f,
     val isSpeaking: Boolean = false,
     val errorCode: VoiceErrorCode? = null,
     val systemFallbackAvailable: Boolean = false,
@@ -187,7 +179,7 @@ enum class UndoKind {
     VOICE_ENGLISH_KEEP,
 
     /** Automatic spelling correction applied on Space or punctuation commit. */
-    AUTO_CORRECT,
+    AUTOCORRECT,
 }
 
 /**
@@ -198,16 +190,20 @@ enum class UndoKind {
 @Immutable
 data class UndoSnapshot(
     val kind: UndoKind,
-    /** Text to restore: deleted substring for [UndoKind.SWIPE_DELETE], original tool target for [UndoKind.WRITE_REPLACE], or the typed text for [UndoKind.AUTO_CORRECT]. */
+    /** Text to restore: deleted substring for [UndoKind.SWIPE_DELETE], original tool target for [UndoKind.WRITE_REPLACE], or original typed text / phonetic transliteration for [UndoKind.AUTOCORRECT]. */
     val originalText: String,
     /** Absolute start offset in the document where a writing-tool replacement was written. */
     val startOffset: Int = 0,
-    /** Replacement text written by a writing tool, voice restoration, or committed autocorrection plus its trailing separator, used to verify the field before reverting. */
+    /** Replacement text written into the field, used to verify the field before reverting. */
     val replacementText: String = "",
     /** Length of the replacement text written into the field. */
     val replacementLength: Int = replacementText.length,
     /** True when the original writing-tool target was a selection rather than the whole field. */
     val selection: Boolean = false,
+    /** True when a trailing space was committed after [replacementText] (used by [UndoKind.AUTOCORRECT]). */
+    val trailingSpace: Boolean = false,
+    /** Trailing punctuation separator appended after [replacementText] when committed without a space (used by [UndoKind.AUTOCORRECT]). */
+    val trailingSeparator: String = "",
 )
 
 /**
@@ -326,6 +322,12 @@ interface ImeKeySink {
     /** Swipe-to-delete: [words] word clusters consumed. */
     fun onSwipeDelete(words: Int)
 
+    /** User pressed `?123` and slid past touch slop to temporarily open the symbols layer. */
+    fun onSymbolsSlideStarted() = Unit
+
+    /** User finished a temporary `?123` press-and-slide gesture; return to the letter layer. */
+    fun onSymbolsSlideEnded() = Unit
+
     /** Gesture finished (used to settle preview state). */
     fun onGestureFinished()
 }
@@ -410,6 +412,9 @@ interface KeyboardActionSink : ImeKeySink {
 
     /** Downloads the Shrota Swara Nepali voice model (~30 MB) on demand. */
     fun onVoiceDownloadRequested() = Unit
+
+    /** Replaces a queued Wi-Fi-only model download with a one-time mobile-data download. */
+    fun onVoiceUseMobileDataRequested() = Unit
 
     /** Toggles post-ASR English-keep restoration on/off from inside the voice panel. */
     fun onVoiceKeepEnglishToggled() = Unit
