@@ -456,6 +456,20 @@ final class TlmWeights {
 
 /// Linear layer `y = W x + b` operating directly over memory-mapped int8 (or float32) weights.
 final class TlmLin {
+    static let tileRows = 64
+
+    // Lightweight internal counters for verifying int8 dequantization pass counts in tests.
+    static var trackDequantization: Bool = false
+    static var dequantizedInt8Elements: Int = 0
+    static var dequantizedInt8Rows: Int = 0
+    static var int8ProjectionCalls: Int = 0
+
+    static func resetDequantizationCounters() {
+        dequantizedInt8Elements = 0
+        dequantizedInt8Rows = 0
+        int8ProjectionCalls = 0
+    }
+
     private let data: Data
     private let qOffset: Int
     private let scale: Float
@@ -497,6 +511,11 @@ final class TlmLin {
         }
 
         // Memory-mapped int8 fast path (zero dirty weight RAM).
+        if TlmLin.trackDequantization {
+            TlmLin.dequantizedInt8Elements += nOut * nIn
+            TlmLin.dequantizedInt8Rows += nOut
+            TlmLin.int8ProjectionCalls += 1
+        }
         let qOff = self.qOffset
         let sc = self.scale
         data.withUnsafeBytes { raw in
@@ -541,6 +560,203 @@ final class TlmLin {
                     y[yo + o] = bias[o] + dot * sc
                 }
                 #endif
+            }
+        }
+    }
+
+    /// Batched linear projection `Y = X * W^T + b` for `batch` contiguous input vectors of width `nIn`.
+    /// On Accelerate platforms, memory-mapped int8 weights are dequantized in reusable strips of
+    /// `tileRows` output rows via `vDSP_vflt8` and multiplied against all `batch` vectors with `cblas_sgemm`.
+    func mm(
+        _ x: [Float], _ xo: Int,
+        batch: Int,
+        _ y: inout [Float], _ yo: Int,
+        stripScratch: inout [Float]
+    ) {
+        guard batch > 0 else { return }
+        let nIn = self.nIn
+        let nOut = self.nOut
+        guard nIn > 0, nOut > 0 else { return }
+
+        if let wf = floatWeights {
+            wf.withUnsafeBufferPointer { wBuf in
+                x.withUnsafeBufferPointer { xBuf in
+                    y.withUnsafeMutableBufferPointer { yBuf in
+                        bias.withUnsafeBufferPointer { bBuf in
+                            guard let wBase = wBuf.baseAddress,
+                                  let xPtr = xBuf.baseAddress?.advanced(by: xo),
+                                  let yPtr = yBuf.baseAddress?.advanced(by: yo),
+                                  let bPtr = bBuf.baseAddress else { return }
+                            #if canImport(Accelerate)
+                            let biasBytes = nOut * MemoryLayout<Float>.size
+                            for b in 0..<batch {
+                                memcpy(yPtr.advanced(by: b * nOut), bPtr, biasBytes)
+                            }
+                            cblas_sgemm(
+                                CblasRowMajor,
+                                CblasNoTrans,
+                                CblasTrans,
+                                Int32(batch),
+                                Int32(nOut),
+                                Int32(nIn),
+                                1.0,
+                                xPtr,
+                                Int32(nIn),
+                                wBase,
+                                Int32(nIn),
+                                1.0,
+                                yPtr,
+                                Int32(nOut)
+                            )
+                            #else
+                            for b in 0..<batch {
+                                let xRow = xPtr.advanced(by: b * nIn)
+                                let yRow = yPtr.advanced(by: b * nOut)
+                                for o in 0..<nOut {
+                                    yRow[o] = bPtr[o] + TlmNn.dotPtr(wBase.advanced(by: o * nIn), xRow, nIn)
+                                }
+                            }
+                            #endif
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        // Memory-mapped int8 tiled fast path (zero persistent dirty weight RAM).
+        let tileRows = Self.tileRows
+        let neededScratch = min(tileRows, nOut) * nIn
+        if stripScratch.count < neededScratch {
+            stripScratch = [Float](repeating: 0, count: neededScratch)
+        }
+        if TlmLin.trackDequantization {
+            TlmLin.dequantizedInt8Elements += nOut * nIn
+            TlmLin.dequantizedInt8Rows += nOut
+            TlmLin.int8ProjectionCalls += 1
+        }
+        let qOff = self.qOffset
+        let sc = self.scale
+        data.withUnsafeBytes { raw in
+            guard let qBase = raw.baseAddress?.assumingMemoryBound(to: Int8.self).advanced(by: qOff) else { return }
+            x.withUnsafeBufferPointer { xBuf in
+                y.withUnsafeMutableBufferPointer { yBuf in
+                    bias.withUnsafeBufferPointer { bBuf in
+                        stripScratch.withUnsafeMutableBufferPointer { sBuf in
+                            guard let xPtr = xBuf.baseAddress?.advanced(by: xo),
+                                  let yPtr = yBuf.baseAddress?.advanced(by: yo),
+                                  let bPtr = bBuf.baseAddress,
+                                  let sPtr = sBuf.baseAddress else { return }
+                            #if canImport(Accelerate)
+                            let biasBytes = nOut * MemoryLayout<Float>.size
+                            for b in 0..<batch {
+                                memcpy(yPtr.advanced(by: b * nOut), bPtr, biasBytes)
+                            }
+                            var rowStart = 0
+                            while rowStart < nOut {
+                                let stripRows = min(tileRows, nOut - rowStart)
+                                let count = stripRows * nIn
+                                vDSP_vflt8(qBase.advanced(by: rowStart * nIn), 1, sPtr, 1, vDSP_Length(count))
+                                cblas_sgemm(
+                                    CblasRowMajor,
+                                    CblasNoTrans,
+                                    CblasTrans,
+                                    Int32(batch),
+                                    Int32(stripRows),
+                                    Int32(nIn),
+                                    sc,
+                                    xPtr,
+                                    Int32(nIn),
+                                    sPtr,
+                                    Int32(nIn),
+                                    1.0,
+                                    yPtr.advanced(by: rowStart),
+                                    Int32(nOut)
+                                )
+                                rowStart += stripRows
+                            }
+                            #else
+                            let n4 = nIn & ~3
+                            let n8 = nIn & ~7
+                            var rowStart = 0
+                            while rowStart < nOut {
+                                let stripRows = min(tileRows, nOut - rowStart)
+                                let count = stripRows * nIn
+                                let qStrip = qBase.advanced(by: rowStart * nIn)
+                                for idx in 0..<count {
+                                    sPtr[idx] = Float(qStrip[idx])
+                                }
+                                for r in 0..<stripRows {
+                                    let wRow = sPtr.advanced(by: r * nIn)
+                                    let outCol = rowStart + r
+                                    let biasVal = bPtr[outCol]
+                                    var b = 0
+                                    while b + 3 < batch {
+                                        let x0 = xPtr.advanced(by: b * nIn)
+                                        let x1 = xPtr.advanced(by: (b + 1) * nIn)
+                                        let x2 = xPtr.advanced(by: (b + 2) * nIn)
+                                        let x3 = xPtr.advanced(by: (b + 3) * nIn)
+                                        var acc0 = SIMD4<Float>.zero
+                                        var acc1 = SIMD4<Float>.zero
+                                        var acc2 = SIMD4<Float>.zero
+                                        var acc3 = SIMD4<Float>.zero
+                                        var i = 0
+                                        while i < n4 {
+                                            let wv = SIMD4<Float>(wRow[i], wRow[i + 1], wRow[i + 2], wRow[i + 3])
+                                            acc0 += wv * SIMD4<Float>(x0[i], x0[i + 1], x0[i + 2], x0[i + 3])
+                                            acc1 += wv * SIMD4<Float>(x1[i], x1[i + 1], x1[i + 2], x1[i + 3])
+                                            acc2 += wv * SIMD4<Float>(x2[i], x2[i + 1], x2[i + 2], x2[i + 3])
+                                            acc3 += wv * SIMD4<Float>(x3[i], x3[i + 1], x3[i + 2], x3[i + 3])
+                                            i += 4
+                                        }
+                                        var d0 = (acc0[0] + acc0[1]) + (acc0[2] + acc0[3])
+                                        var d1 = (acc1[0] + acc1[1]) + (acc1[2] + acc1[3])
+                                        var d2 = (acc2[0] + acc2[1]) + (acc2[2] + acc2[3])
+                                        var d3 = (acc3[0] + acc3[1]) + (acc3[2] + acc3[3])
+                                        while i < nIn {
+                                            let w = wRow[i]
+                                            d0 += w * x0[i]
+                                            d1 += w * x1[i]
+                                            d2 += w * x2[i]
+                                            d3 += w * x3[i]
+                                            i += 1
+                                        }
+                                        yPtr[b * nOut + outCol] = biasVal + d0 * sc
+                                        yPtr[(b + 1) * nOut + outCol] = biasVal + d1 * sc
+                                        yPtr[(b + 2) * nOut + outCol] = biasVal + d2 * sc
+                                        yPtr[(b + 3) * nOut + outCol] = biasVal + d3 * sc
+                                        b += 4
+                                    }
+                                    while b < batch {
+                                        let xRow = xPtr.advanced(by: b * nIn)
+                                        var acc0 = SIMD4<Float>.zero
+                                        var acc1 = SIMD4<Float>.zero
+                                        var i = 0
+                                        while i < n8 {
+                                            let w0 = SIMD4<Float>(wRow[i], wRow[i + 1], wRow[i + 2], wRow[i + 3])
+                                            let x0 = SIMD4<Float>(xRow[i], xRow[i + 1], xRow[i + 2], xRow[i + 3])
+                                            acc0 += w0 * x0
+                                            let w1 = SIMD4<Float>(wRow[i + 4], wRow[i + 5], wRow[i + 6], wRow[i + 7])
+                                            let x1 = SIMD4<Float>(xRow[i + 4], xRow[i + 5], xRow[i + 6], xRow[i + 7])
+                                            acc1 += w1 * x1
+                                            i += 8
+                                        }
+                                        let sumVec = acc0 + acc1
+                                        var dot = (sumVec[0] + sumVec[1]) + (sumVec[2] + sumVec[3])
+                                        while i < nIn {
+                                            dot += wRow[i] * xRow[i]
+                                            i += 1
+                                        }
+                                        yPtr[b * nOut + outCol] = biasVal + dot * sc
+                                        b += 1
+                                    }
+                                }
+                                rowStart += stripRows
+                            }
+                            #endif
+                        }
+                    }
+                }
             }
         }
     }
@@ -828,6 +1044,16 @@ final class TlmSeq2Seq {
         var consumed: [Int]
         var consumedLen: Int = 0
 
+        // Reusable batched decoder scratch buffers (sized on demand for active beam count B <= k).
+        var bx: [Float] = []
+        var by: [Float] = []
+        var bq: [Float] = []
+        var bk: [Float] = []
+        var bv: [Float] = []
+        var ba: [Float] = []
+        var btmp: [Float] = []
+        var bff: [Float] = []
+
         init(d: Int, ffDim: Int, nDec: Int, maxPos: Int, nTgt: Int) {
             self.x = [Float](repeating: 0, count: d)
             self.y = [Float](repeating: 0, count: d)
@@ -841,11 +1067,35 @@ final class TlmSeq2Seq {
             self.lp = (0..<maxPos).map { _ in [Float](repeating: 0, count: nTgt) }
             self.consumed = [Int](repeating: 0, count: maxPos)
         }
+
+        func ensureBatchCapacity(_ batch: Int, d: Int, ffDim: Int) {
+            let bd = batch * d
+            if bx.count < bd {
+                bx = [Float](repeating: 0, count: bd)
+                by = [Float](repeating: 0, count: bd)
+                bq = [Float](repeating: 0, count: bd)
+                bk = [Float](repeating: 0, count: bd)
+                bv = [Float](repeating: 0, count: bd)
+                ba = [Float](repeating: 0, count: bd)
+                btmp = [Float](repeating: 0, count: bd)
+            }
+            let bffCount = batch * ffDim
+            if bff.count < bffCount {
+                bff = [Float](repeating: 0, count: bffCount)
+            }
+        }
     }
 
     private var encSc = [Float](repeating: 0, count: 64)
+    private var encX: [Float] = []
+    private var encY: [Float] = []
+    private var encQ: [Float] = []
+    private var encK: [Float] = []
+    private var encV: [Float] = []
+    private var encA: [Float] = []
+    private var encTmp: [Float] = []
     private var encFf: [Float]
-    private var encRowScratch: [Float]
+    private var encStripScratch: [Float]
 
     init(weights w: TlmWeights, d: Int, heads: Int, nEnc: Int, nDec: Int, nTgt: Int) throws {
         self.d = d
@@ -886,7 +1136,7 @@ final class TlmSeq2Seq {
         self.ffDim = encList[0].fa.nOut
         self.sqrtD = sqrtf(Float(d))
         self.encFf = [Float](repeating: 0, count: ffDim)
-        self.encRowScratch = [Float](repeating: 0, count: max(d, ffDim))
+        self.encStripScratch = [Float](repeating: 0, count: TlmLin.tileRows * max(d, ffDim))
     }
 
     func newDec() -> Dec { Dec(layers: nDec, positions: maxPos, d: d) }
@@ -894,55 +1144,64 @@ final class TlmSeq2Seq {
 
     func encode(_ src: [Int], stale: (() -> Bool)?) throws -> Enc {
         let s = src.count
-        var x = [Float](repeating: 0, count: s * d)
+        let sd = s * d
+        if encX.count < sd {
+            encX = [Float](repeating: 0, count: sd)
+            encY = [Float](repeating: 0, count: sd)
+            encQ = [Float](repeating: 0, count: sd)
+            encK = [Float](repeating: 0, count: sd)
+            encV = [Float](repeating: 0, count: sd)
+            encA = [Float](repeating: 0, count: sd)
+            encTmp = [Float](repeating: 0, count: sd)
+        }
+        let sff = s * ffDim
+        if encFf.count < sff {
+            encFf = [Float](repeating: 0, count: sff)
+        }
+        if encSc.count < s {
+            encSc = [Float](repeating: 0, count: s)
+        }
+
         for i in 0..<s {
             let srcBase = src[i] * d
             let posBase = i * d
             for j in 0..<d {
-                x[posBase + j] = se[srcBase + j] * sqrtD + sp[posBase + j]
+                encX[posBase + j] = se[srcBase + j] * sqrtD + sp[posBase + j]
             }
         }
-        var y = [Float](repeating: 0, count: s * d)
-        var q = [Float](repeating: 0, count: s * d)
-        var k = [Float](repeating: 0, count: s * d)
-        var v = [Float](repeating: 0, count: s * d)
-        var a = [Float](repeating: 0, count: s * d)
-        var tmp = [Float](repeating: 0, count: d)
         for l in enc {
             if stale?() == true { throw TlmStaleError() }
             for i in 0..<s {
                 let off = i * d
-                l.n1.apply(x, off, &y, off)
-                l.q.mv(y, off, &q, off, rowScratch: &encRowScratch)
-                l.k.mv(y, off, &k, off, rowScratch: &encRowScratch)
-                l.v.mv(y, off, &v, off, rowScratch: &encRowScratch)
+                l.n1.apply(encX, off, &encY, off)
             }
+            l.q.mm(encY, 0, batch: s, &encQ, 0, stripScratch: &encStripScratch)
+            l.k.mm(encY, 0, batch: s, &encK, 0, stripScratch: &encStripScratch)
+            l.v.mm(encY, 0, batch: s, &encV, 0, stripScratch: &encStripScratch)
             for i in 0..<s {
                 let off = i * d
-                TlmNn.attend(q: q, qo: off, k: k, v: v, n: s, out: &a, oo: off, heads: heads, d: d, sc: &encSc)
-                l.o.mv(a, off, &tmp, 0, rowScratch: &encRowScratch)
-                for j in 0..<d { x[off + j] += tmp[j] }
+                TlmNn.attend(q: encQ, qo: off, k: encK, v: encV, n: s, out: &encA, oo: off, heads: heads, d: d, sc: &encSc)
             }
+            l.o.mm(encA, 0, batch: s, &encTmp, 0, stripScratch: &encStripScratch)
+            for i in 0..<sd { encX[i] += encTmp[i] }
+
             for i in 0..<s {
                 let off = i * d
-                l.n2.apply(x, off, &y, off)
-                l.fa.mv(y, off, &encFf, 0, rowScratch: &encRowScratch)
-                TlmNn.geluInPlace(&encFf, ffDim)
-                l.fb.mv(encFf, 0, &tmp, 0, rowScratch: &encRowScratch)
-                for j in 0..<d { x[off + j] += tmp[j] }
+                l.n2.apply(encX, off, &encY, off)
             }
+            l.fa.mm(encY, 0, batch: s, &encFf, 0, stripScratch: &encStripScratch)
+            TlmNn.geluInPlace(&encFf, sff)
+            l.fb.mm(encFf, 0, batch: s, &encTmp, 0, stripScratch: &encStripScratch)
+            for i in 0..<sd { encX[i] += encTmp[i] }
         }
-        var mem = [Float](repeating: 0, count: s * d)
         for i in 0..<s {
-            ne.apply(x, i * d, &mem, i * d)
+            ne.apply(encX, i * d, &encY, i * d)
         }
-        var ck = (0..<nDec).map { _ in [Float](repeating: 0, count: s * d) }
-        var cv = (0..<nDec).map { _ in [Float](repeating: 0, count: s * d) }
+        var ck = (0..<nDec).map { _ in [Float](repeating: 0, count: sd) }
+        var cv = (0..<nDec).map { _ in [Float](repeating: 0, count: sd) }
         for l in 0..<nDec {
-            for i in 0..<s {
-                dec[l].ck.mv(mem, i * d, &ck[l], i * d, rowScratch: &encRowScratch)
-                dec[l].cv.mv(mem, i * d, &cv[l], i * d, rowScratch: &encRowScratch)
-            }
+            dec[l].ck.mm(encY, 0, batch: s, &ck[l], 0, stripScratch: &encStripScratch)
+            dec[l].cv.mm(encY, 0, batch: s, &cv[l], 0, stripScratch: &encStripScratch)
         }
         return Enc(ids: src, crossK: ck, crossV: cv)
     }
@@ -989,6 +1248,115 @@ final class TlmSeq2Seq {
         let lz = mx + logf(z)
         for i in 0..<nTgt {
             out[i] -= lz
+        }
+    }
+
+    /// Batched decoder step across `activeCount` active beams (`B <= k`).
+    /// Runs all 24 int8 decoder projections and `outL` via `TlmLin.mm` while preserving per-beam KV cache
+    /// attention and per-beam log-softmax outputs packed at `out[bi * nTgt ..< (bi + 1) * nTgt]`.
+    func stepBatch(
+        _ e: Enc,
+        states: [Dec],
+        activeIndices: [Int],
+        tokens: [Int],
+        activeCount: Int,
+        pos: Int,
+        _ r: Scr,
+        out: inout [Float],
+        stale: (() -> Bool)? = nil
+    ) throws {
+        guard activeCount > 0 else { return }
+        let B = activeCount
+        let bd = B * d
+        let bffCount = B * ffDim
+        r.ensureBatchCapacity(B, d: d, ffDim: ffDim)
+
+        let posBase = pos * d
+        for bi in 0..<B {
+            let tokBase = tokens[bi] * d
+            let off = bi * d
+            for j in 0..<d {
+                r.bx[off + j] = te[tokBase + j] * sqrtD + tp[posBase + j]
+            }
+        }
+        let s = e.ids.count
+        let dBytes = d * MemoryLayout<Float>.size
+        for li in 0..<nDec {
+            if stale?() == true { throw TlmStaleError() }
+            let l = dec[li]
+            for bi in 0..<B {
+                let off = bi * d
+                l.n1.apply(r.bx, off, &r.by, off)
+            }
+            l.sq.mm(r.by, 0, batch: B, &r.bq, 0, stripScratch: &encStripScratch)
+            l.sk.mm(r.by, 0, batch: B, &r.bk, 0, stripScratch: &encStripScratch)
+            l.sv.mm(r.by, 0, batch: B, &r.bv, 0, stripScratch: &encStripScratch)
+            for bi in 0..<B {
+                let st = states[activeIndices[bi]]
+                let off = bi * d
+                st.k[li].withUnsafeMutableBufferPointer { dst in
+                    r.bk.withUnsafeBufferPointer { src in
+                        if let dp = dst.baseAddress?.advanced(by: posBase),
+                           let sp = src.baseAddress?.advanced(by: off) {
+                            memcpy(dp, sp, dBytes)
+                        }
+                    }
+                }
+                st.v[li].withUnsafeMutableBufferPointer { dst in
+                    r.bv.withUnsafeBufferPointer { src in
+                        if let dp = dst.baseAddress?.advanced(by: posBase),
+                           let sp = src.baseAddress?.advanced(by: off) {
+                            memcpy(dp, sp, dBytes)
+                        }
+                    }
+                }
+                TlmNn.attend(q: r.bq, qo: off, k: st.k[li], v: st.v[li], n: pos + 1, out: &r.ba, oo: off, heads: heads, d: d, sc: &r.sc)
+            }
+            l.so.mm(r.ba, 0, batch: B, &r.btmp, 0, stripScratch: &encStripScratch)
+            for i in 0..<bd { r.bx[i] += r.btmp[i] }
+
+            for bi in 0..<B {
+                let off = bi * d
+                l.n2.apply(r.bx, off, &r.by, off)
+            }
+            l.cq.mm(r.by, 0, batch: B, &r.bq, 0, stripScratch: &encStripScratch)
+            for bi in 0..<B {
+                let off = bi * d
+                TlmNn.attend(q: r.bq, qo: off, k: e.crossK[li], v: e.crossV[li], n: s, out: &r.ba, oo: off, heads: heads, d: d, sc: &r.sc)
+            }
+            l.co.mm(r.ba, 0, batch: B, &r.btmp, 0, stripScratch: &encStripScratch)
+            for i in 0..<bd { r.bx[i] += r.btmp[i] }
+
+            for bi in 0..<B {
+                let off = bi * d
+                l.n3.apply(r.bx, off, &r.by, off)
+            }
+            l.fa.mm(r.by, 0, batch: B, &r.bff, 0, stripScratch: &encStripScratch)
+            TlmNn.geluInPlace(&r.bff, bffCount)
+            l.fb.mm(r.bff, 0, batch: B, &r.btmp, 0, stripScratch: &encStripScratch)
+            for i in 0..<bd { r.bx[i] += r.btmp[i] }
+        }
+
+        for bi in 0..<B {
+            let off = bi * d
+            nd.apply(r.bx, off, &r.by, off)
+        }
+        outL.mm(r.by, 0, batch: B, &out, 0, stripScratch: &encStripScratch)
+        for bi in 0..<B {
+            let outOff = bi * nTgt
+            var mx = out[outOff]
+            for i in 1..<nTgt {
+                let v = out[outOff + i]
+                if v > mx { mx = v }
+            }
+            var z: Float = 0
+            for i in 0..<nTgt {
+                z += expf(out[outOff + i] - mx)
+            }
+            let lz = mx + logf(z)
+            for i in 0..<nTgt {
+                out[outOff + i] -= lz
+            }
         }
     }
 }
@@ -1153,7 +1521,9 @@ public final class SwiftNeural: TlmNeuralProtocol, @unchecked Sendable {
         var cB = [Int](repeating: 0, count: capacity)
         var cV = [Int](repeating: 0, count: capacity)
         var picked = [Bool](repeating: false, count: capacity)
-        var lp = [Float](repeating: 0, count: V)
+        var lpBatch = [Float](repeating: 0, count: k * V)
+        var activeBeams = [Int](repeating: 0, count: k)
+        var activeTokens = [Int](repeating: 0, count: k)
         var topB = [Int](repeating: 0, count: k)
         var topV = [Int](repeating: 0, count: k)
         var topS = [Float](repeating: 0, count: k)
@@ -1163,6 +1533,7 @@ public final class SwiftNeural: TlmNeuralProtocol, @unchecked Sendable {
             if stale?() == true { throw TlmStaleError() }
             let l = len
             var m = 0
+            var activeCount = 0
             for b in 0..<k {
                 if fin[b] {
                     cScore[m] = sc[b]
@@ -1172,14 +1543,33 @@ public final class SwiftNeural: TlmNeuralProtocol, @unchecked Sendable {
                     continue
                 }
                 if sc[b] < -5e8 { continue }
+                activeBeams[activeCount] = b
+                activeTokens[activeCount] = ys[b][l - 1]
+                activeCount += 1
+            }
+            if activeCount > 0 {
                 if stale?() == true { throw TlmStaleError() }
-                net.step(e, states[b], token: ys[b][l - 1], pos: l - 1, r, out: &lp)
-                let base = sc[b]
-                for v in 2..<V {
-                    cScore[m] = base + lp[v]
-                    cB[m] = b
-                    cV[m] = v
-                    m += 1
+                try net.stepBatch(
+                    e,
+                    states: states,
+                    activeIndices: activeBeams,
+                    tokens: activeTokens,
+                    activeCount: activeCount,
+                    pos: l - 1,
+                    r,
+                    out: &lpBatch,
+                    stale: stale
+                )
+                for bi in 0..<activeCount {
+                    let b = activeBeams[bi]
+                    let base = sc[b]
+                    let lpOff = bi * V
+                    for v in 2..<V {
+                        cScore[m] = base + lpBatch[lpOff + v]
+                        cB[m] = b
+                        cV[m] = v
+                        m += 1
+                    }
                 }
             }
             if m == 0 { break }
@@ -1275,10 +1665,16 @@ public final class SwiftCtx: TlmCtxScorerProtocol, @unchecked Sendable {
     private var sc: [Float]
     private var ff: [Float]
     private var rowScratch: [Float]
+    private var stripScratch: [Float]
+    private var aBatch: [Float]
+    private var tmpBatch: [Float]
+    private var ffBatch: [Float]
+    private var activePos: [Int]
     private var skip: [Bool]
     private var hn: [Float]
     private var h: [Float]
     private var e: [Float]
+    private let ffDim: Int
 
     private let hCache = LRUCache<[Int], [Float]>(capacity: 96)
 
@@ -1317,6 +1713,7 @@ public final class SwiftCtx: TlmCtxScorerProtocol, @unchecked Sendable {
         self.centre = W / 2
 
         let ffDim = blks[0].f1.nOut
+        self.ffDim = ffDim
         self.x = [Float](repeating: 0, count: W * d)
         self.y = [Float](repeating: 0, count: W * d)
         self.qkv = [Float](repeating: 0, count: W * 3 * d)
@@ -1327,6 +1724,11 @@ public final class SwiftCtx: TlmCtxScorerProtocol, @unchecked Sendable {
         self.sc = [Float](repeating: 0, count: W + 1)
         self.ff = [Float](repeating: 0, count: ffDim)
         self.rowScratch = [Float](repeating: 0, count: max(3 * d, ffDim))
+        self.stripScratch = [Float](repeating: 0, count: TlmLin.tileRows * max(3 * d, ffDim))
+        self.aBatch = [Float](repeating: 0, count: W * d)
+        self.tmpBatch = [Float](repeating: 0, count: W * d)
+        self.ffBatch = [Float](repeating: 0, count: W * ffDim)
+        self.activePos = [Int](repeating: 0, count: W)
         self.skip = [Bool](repeating: false, count: W)
         self.hn = [Float](repeating: 0, count: d)
         self.h = [Float](repeating: 0, count: d)
@@ -1370,40 +1772,74 @@ public final class SwiftCtx: TlmCtxScorerProtocol, @unchecked Sendable {
         return out
     }
 
-    private func encodeWindow(_ win: [Int]) {
+    func encodeWindow(_ win: [Int]) {
         let n = W
-        for i in 0..<n { skip[i] = win[i] == 0 }
+        var activeCount = 0
+        var centreAi = -1
         for i in 0..<n {
-            if skip[i] { continue }
-            row(win[i], into: &x, off: i * d)
+            let isSkip = win[i] == 0
+            skip[i] = isSkip
+            if !isSkip {
+                if i == centre { centreAi = activeCount }
+                activePos[activeCount] = i
+                activeCount += 1
+            }
+        }
+        for ai in 0..<activeCount {
+            let i = activePos[ai]
             let base = i * d
+            row(win[i], into: &x, off: base)
             for j in 0..<d { x[base + j] += pos[base + j] }
         }
-        for (bi, b) in blocks.enumerated() {
-            let last = bi == nL - 1
-            for i in 0..<n {
-                if skip[i] { continue }
-                let off = i * d
-                let qkvOff = i * 3 * d
-                b.ln1.apply(x, off, &y, off)
-                b.qkv.mv(y, off, &qkv, qkvOff, rowScratch: &rowScratch)
-                for j in 0..<d {
-                    k[off + j] = qkv[qkvOff + d + j]
-                    v[off + j] = qkv[qkvOff + 2 * d + j]
+        if activeCount > 0 {
+            for (bi, b) in blocks.enumerated() {
+                let last = bi == nL - 1
+                for ai in 0..<activeCount {
+                    let i = activePos[ai]
+                    b.ln1.apply(x, i * d, &y, ai * d)
                 }
-            }
-            for i in 0..<n {
-                if last && i != centre { continue }
-                if skip[i] { continue }
-                let off = i * d
-                TlmNn.attend(q: qkv, qo: i * 3 * d, k: k, v: v, n: n, out: &a, oo: 0, heads: heads, d: d, sc: &sc, skip: skip)
-                b.o.mv(a, 0, &tmp, 0, rowScratch: &rowScratch)
-                for j in 0..<d { x[off + j] += tmp[j] }
-                b.ln2.apply(x, off, &y, off)
-                b.f1.mv(y, off, &ff, 0, rowScratch: &rowScratch)
-                TlmNn.geluInPlace(&ff, ff.count)
-                b.f2.mv(ff, 0, &tmp, 0, rowScratch: &rowScratch)
-                for j in 0..<d { x[off + j] += tmp[j] }
+                b.qkv.mm(y, 0, batch: activeCount, &qkv, 0, stripScratch: &stripScratch)
+                for ai in 0..<activeCount {
+                    let i = activePos[ai]
+                    let off = i * d
+                    let qkvOff = ai * 3 * d
+                    for j in 0..<d {
+                        k[off + j] = qkv[qkvOff + d + j]
+                        v[off + j] = qkv[qkvOff + 2 * d + j]
+                    }
+                }
+                if last {
+                    if centreAi >= 0 {
+                        let off = centre * d
+                        TlmNn.attend(q: qkv, qo: centreAi * 3 * d, k: k, v: v, n: n, out: &a, oo: 0, heads: heads, d: d, sc: &sc, skip: skip)
+                        b.o.mv(a, 0, &tmp, 0, rowScratch: &rowScratch)
+                        for j in 0..<d { x[off + j] += tmp[j] }
+                        b.ln2.apply(x, off, &y, 0)
+                        b.f1.mv(y, 0, &ff, 0, rowScratch: &rowScratch)
+                        TlmNn.geluInPlace(&ff, ffDim)
+                        b.f2.mv(ff, 0, &tmp, 0, rowScratch: &rowScratch)
+                        for j in 0..<d { x[off + j] += tmp[j] }
+                    }
+                } else {
+                    for ai in 0..<activeCount {
+                        TlmNn.attend(q: qkv, qo: ai * 3 * d, k: k, v: v, n: n, out: &aBatch, oo: ai * d, heads: heads, d: d, sc: &sc, skip: skip)
+                    }
+                    b.o.mm(aBatch, 0, batch: activeCount, &tmpBatch, 0, stripScratch: &stripScratch)
+                    for ai in 0..<activeCount {
+                        let off = activePos[ai] * d
+                        let bOff = ai * d
+                        for j in 0..<d { x[off + j] += tmpBatch[bOff + j] }
+                        b.ln2.apply(x, off, &y, bOff)
+                    }
+                    b.f1.mm(y, 0, batch: activeCount, &ffBatch, 0, stripScratch: &stripScratch)
+                    TlmNn.geluInPlace(&ffBatch, activeCount * ffDim)
+                    b.f2.mm(ffBatch, 0, batch: activeCount, &tmpBatch, 0, stripScratch: &stripScratch)
+                    for ai in 0..<activeCount {
+                        let off = activePos[ai] * d
+                        let bOff = ai * d
+                        for j in 0..<d { x[off + j] += tmpBatch[bOff + j] }
+                    }
+                }
             }
         }
         lnF.apply(x, centre * d, &hn, 0)
