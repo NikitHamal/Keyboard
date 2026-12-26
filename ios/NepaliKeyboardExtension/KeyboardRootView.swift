@@ -292,7 +292,7 @@ struct KeyboardRootView: View {
                 } else if viewModel.page == .textEditing {
                     TextEditingPanelView(
                         palette: palette,
-                        panelHeight: metrics.emojiPanelHeight,
+                        panelHeight: metrics.panelHeight,
                         isCompactHeight: metrics.isCompactHeight,
                         hasFullAccess: viewModel.hasFullAccess,
                         isSecureTextEntry: viewModel.isSecureTextEntry,

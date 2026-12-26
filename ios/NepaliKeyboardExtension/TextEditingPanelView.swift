@@ -378,9 +378,9 @@ private struct RepeatingEditingTile: View {
 
     private var backgroundColor: Color {
         if isFunctionStyle {
-            return isPressed ? palette.pressedActionKeyFace : palette.actionKeyFace
+            return isPressed ? palette.actionKeyFacePressed : palette.actionKeyFace
         }
-        return isPressed ? palette.pressedKeyFace : palette.keyFace
+        return isPressed ? palette.keyFacePressed : palette.keyFace
     }
 
     var body: some View {
