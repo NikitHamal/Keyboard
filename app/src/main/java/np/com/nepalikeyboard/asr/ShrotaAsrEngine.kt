@@ -239,6 +239,7 @@ data class StreamChunkResult(
     val totalAudioMs: Long,
     val originalDevanagariText: String = text,
     val englishKeepCount: Int = 0,
+    val englishKeepApplied: Boolean = false,
 )
 
 /**
@@ -332,6 +333,7 @@ class ShrotaAsrEngine private constructor(
         tokenizer: AsrTokenizerConfig,
         boundaryRules: CompiledBoundaryRules,
         enableWhisperAgc: Boolean,
+        private val conformerStreamStep: ((feats: FloatArray, tMel: Int, outLogp: FloatArray, outHidden: FloatArray?) -> Int)? = null,
     ) : AutoCloseable {
 
         private val agc = StreamingWhisperAGC(enabled = enableWhisperAgc)
@@ -361,11 +363,19 @@ class ShrotaAsrEngine private constructor(
         private var totalAudioSamples: Long = 0L
         private var closed: Boolean = false
 
+        // Memoized live-partial English-keep postprocessing result keyed by
+        // (raw partial text, isEnglishKeepEnabled, postprocessor instance reference).
+        private var cachedPartialRawText: String? = null
+        private var cachedPartialKeepEnabled: Boolean = false
+        private var cachedPartialPostprocessor: AsrEnglishKeepPostprocessor? = null
+        private var cachedPartialKeepResult: EnglishKeepResult? = null
+
         init {
             resetNativeStreamState()
         }
 
         private fun resetNativeStreamState() {
+            if (conformerStreamStep != null) return
             sessionLock.read {
                 if (!isEngineClosed()) {
                     val h = conformerHandleProvider()
@@ -381,12 +391,20 @@ class ShrotaAsrEngine private constructor(
             encFrames = 0
         }
 
+        private fun clearPartialKeepCache() {
+            cachedPartialRawText = null
+            cachedPartialKeepEnabled = false
+            cachedPartialPostprocessor = null
+            cachedPartialKeepResult = null
+        }
+
         fun reset() {
             check(!closed) { "StreamingSession is closed" }
             agc.reset()
             mel.reset()
             decoder.reset()
             clearAedBuffers()
+            clearPartialKeepCache()
             pcmPendingLen = 0
             totalAudioSamples = 0L
             resetNativeStreamState()
@@ -426,9 +444,32 @@ class ShrotaAsrEngine private constructor(
             }
 
             val rawPartial = decoder.currentText()
-            val partialKeep = if (isEnglishKeepEnabled() && rawPartial.isNotEmpty()) {
-                englishKeepPostprocessorProvider().apply(rawPartial)
+            val keepEnabled = isEnglishKeepEnabled()
+            val partialKeep = if (keepEnabled && rawPartial.isNotEmpty()) {
+                val postprocessor = englishKeepPostprocessorProvider()
+                val cached = cachedPartialKeepResult
+                if (
+                    cached != null &&
+                    cachedPartialKeepEnabled &&
+                    cachedPartialRawText == rawPartial &&
+                    cachedPartialPostprocessor === postprocessor
+                ) {
+                    cached
+                } else {
+                    postprocessor.apply(rawPartial).also { result ->
+                        cachedPartialRawText = rawPartial
+                        cachedPartialKeepEnabled = true
+                        cachedPartialPostprocessor = postprocessor
+                        cachedPartialKeepResult = result
+                    }
+                }
             } else {
+                if (cachedPartialKeepEnabled != keepEnabled || cachedPartialRawText != rawPartial) {
+                    cachedPartialRawText = rawPartial
+                    cachedPartialKeepEnabled = keepEnabled
+                    cachedPartialPostprocessor = null
+                    cachedPartialKeepResult = null
+                }
                 null
             }
             return StreamChunkResult(
@@ -438,6 +479,7 @@ class ShrotaAsrEngine private constructor(
                 totalAudioMs = totalAudioSamples * 1000L / LogMelExtractor.SAMPLE_RATE,
                 originalDevanagariText = rawPartial,
                 englishKeepCount = partialKeep?.replacementCount ?: 0,
+                englishKeepApplied = partialKeep != null,
             )
         }
 
@@ -502,6 +544,7 @@ class ShrotaAsrEngine private constructor(
                     text = keep?.text ?: deva,
                     originalDevanagariText = deva,
                     englishKeepCount = keep?.replacementCount ?: 0,
+                    englishKeepApplied = keep != null,
                 )
             }
             computeMs += (System.nanoTime() - tRescore0) / 1_000_000.0
@@ -513,6 +556,7 @@ class ShrotaAsrEngine private constructor(
                 totalAudioMs = totalAudioSamples * 1000L / LogMelExtractor.SAMPLE_RATE,
                 originalDevanagariText = rescored.originalDevanagariText,
                 englishKeepCount = rescored.englishKeepCount,
+                englishKeepApplied = rescored.englishKeepApplied,
             )
         }
 
@@ -520,6 +564,7 @@ class ShrotaAsrEngine private constructor(
             val text: String,
             val originalDevanagariText: String,
             val englishKeepCount: Int,
+            val englishKeepApplied: Boolean,
         )
 
         private fun decodeAndRescoreUtterance(): RescoredUtterance {
@@ -533,6 +578,7 @@ class ShrotaAsrEngine private constructor(
                     text = keep?.text ?: deva,
                     originalDevanagariText = deva,
                     englishKeepCount = keep?.replacementCount ?: 0,
+                    englishKeepApplied = keep != null,
                 )
             }
 
@@ -573,6 +619,7 @@ class ShrotaAsrEngine private constructor(
                 text = finalKeep?.text ?: chosenDevanagari,
                 originalDevanagariText = chosenDevanagari,
                 englishKeepCount = finalKeep?.replacementCount ?: 0,
+                englishKeepApplied = finalKeep != null,
             )
         }
 
@@ -601,15 +648,25 @@ class ShrotaAsrEngine private constructor(
             var emitted = false
             sessionLock.read {
                 check(!isEngineClosed()) { "ShrotaAsrEngine has been closed" }
-                val h = conformerHandleProvider()
-                check(h != 0L) { "ShrotaAsrEngine handle is closed" }
-                val outFrames = ShrotaGgufNative.nativeConformerStreamStep(
-                    handle = h,
-                    feats = melChunk.data,
-                    tMel = usableFrames,
-                    outLogp = logpScratch,
-                    outHidden = if (wantHidden) hiddenOut else null,
-                )
+                val stepOverride = conformerStreamStep
+                val outFrames = if (stepOverride != null) {
+                    stepOverride(
+                        melChunk.data,
+                        usableFrames,
+                        logpScratch,
+                        if (wantHidden) hiddenOut else null,
+                    )
+                } else {
+                    val h = conformerHandleProvider()
+                    check(h != 0L) { "ShrotaAsrEngine handle is closed" }
+                    ShrotaGgufNative.nativeConformerStreamStep(
+                        handle = h,
+                        feats = melChunk.data,
+                        tMel = usableFrames,
+                        outLogp = logpScratch,
+                        outHidden = if (wantHidden) hiddenOut else null,
+                    )
+                }
                 if (outFrames > 0) {
                     emitted = decoder.decodeLogProbs(logpScratch, outFrames)
                     if (wantHidden && hiddenOut != null) {
@@ -642,6 +699,7 @@ class ShrotaAsrEngine private constructor(
             if (closed) return
             closed = true
             clearAedBuffers()
+            clearPartialKeepCache()
         }
     }
 
