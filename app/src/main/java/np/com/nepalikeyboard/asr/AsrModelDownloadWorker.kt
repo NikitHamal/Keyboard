@@ -3,6 +3,7 @@ package np.com.nepalikeyboard.asr
 import android.content.Context
 import androidx.compose.runtime.Immutable
 import androidx.work.Data
+import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequest
 import androidx.work.WorkInfo
 import androidx.work.WorkerParameters
@@ -101,8 +102,14 @@ class AsrModelDownloadWorker(
         internal fun buildWorkRequest(wifiOnly: Boolean): OneTimeWorkRequest =
             work.buildWorkRequest(wifiOnly)
 
-        fun enqueue(context: Context, wifiOnly: Boolean) =
-            work.enqueue(context, wifiOnly)
+        internal fun resolveWorkPolicy(replaceExisting: Boolean): ExistingWorkPolicy =
+            ModelDownloadWork.resolveWorkPolicy(replaceExisting)
+
+        fun enqueue(
+            context: Context,
+            wifiOnly: Boolean,
+            replaceExisting: Boolean = false,
+        ) = work.enqueue(context, wifiOnly, replaceExisting = replaceExisting)
 
         fun cancel(context: Context) =
             work.cancel(context)
