@@ -150,7 +150,7 @@ final class TlmParityTests: XCTestCase {
         let loadResult = try await TlmLoader.load(from: dir)
         let engine = loadResult.engine
         XCTAssertNotNil(engine.prefixes, "Prefix table should load cleanly: \(loadResult.notes)")
-        XCTAssertEqual(engine.prefixes?.count, 4658)
+        XCTAssertEqual(engine.prefixes?.count, 4726)
 
         // Fingerprint & checksum validation
         var prefixBytes = try Data(contentsOf: dir.appendingPathComponent("prefixes.bin"))

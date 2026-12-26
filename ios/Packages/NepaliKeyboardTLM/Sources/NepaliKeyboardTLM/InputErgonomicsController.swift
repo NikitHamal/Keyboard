@@ -181,7 +181,7 @@ public final class InputErgonomicsController {
         case .shifted:
             if let lastTap = lastShiftTapTimestamp,
                now >= lastTap,
-               (now - lastTap) <= Self.doubleTapShiftThreshold {
+               (now - lastTap) <= Self.doubleTapShiftThreshold + 1e-9 {
                 lastShiftTapTimestamp = nil
                 return .capsLock
             }
