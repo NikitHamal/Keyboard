@@ -44,7 +44,7 @@ public enum TlmWeightsError: Error, CustomStringConvertible {
     }
 }
 
-/// Metadata for a tensor inside a memory-mapped `*.gguf` or `*.tlmw` file.
+/// Metadata for a tensor inside a memory-mapped `*.gguf` file.
 /// `kind == 0`: raw float32 (`f` populated)
 /// `kind == 1`: single-scale int8 (`qOffset` points directly into mmap'd `Data`, zero heap copy)
 /// `kind == 2`: per-row-scale int8 (`qOffset` points directly into mmap'd `Data`, `rowScale` holds per-row scales)
@@ -68,7 +68,7 @@ final class TlmTensor {
     }
 }
 
-/// Memory-mapped reader for packed `*.gguf` (GGUF v2/v3) and legacy `*.tlmw` (`TLW1`) weight files.
+/// Memory-mapped reader for packed `*.gguf` (GGUF v2/v3) weight files.
 final class TlmWeights {
     let data: Data
     private var tensors: [String: TlmTensor] = [:]
@@ -83,93 +83,8 @@ final class TlmWeights {
             guard total >= 4 else { throw TlmWeightsError.truncated }
             if base[0] == 0x47, base[1] == 0x47, base[2] == 0x55, base[3] == 0x46 { // "GGUF"
                 try parseGguf(base: base, total: total)
-            } else if base[0] == 0x54, base[1] == 0x4C, base[2] == 0x57, base[3] == 0x31 { // "TLW1"
-                try parseTlmw(base: base, total: total)
             } else {
                 throw TlmWeightsError.badMagic
-            }
-        }
-    }
-
-    private func parseTlmw(base: UnsafePointer<UInt8>, total: Int) throws {
-        guard total >= 8 else { throw TlmWeightsError.truncated }
-        var pos = 4
-
-        func readUInt16LE() throws -> UInt16 {
-            guard pos + 2 <= total else { throw TlmWeightsError.truncated }
-            let v = UInt16(base[pos]) | (UInt16(base[pos + 1]) << 8)
-            pos += 2
-            return v
-        }
-
-        func readInt32LE() throws -> Int32 {
-            guard pos + 4 <= total else { throw TlmWeightsError.truncated }
-            let v = UInt32(base[pos])
-                | (UInt32(base[pos + 1]) << 8)
-                | (UInt32(base[pos + 2]) << 16)
-                | (UInt32(base[pos + 3]) << 24)
-            pos += 4
-            return Int32(bitPattern: v)
-        }
-
-        func readFloatLE() throws -> Float {
-            let bits = UInt32(bitPattern: try readInt32LE())
-            return Float(bitPattern: bits)
-        }
-
-        func readFloatsLE(_ count: Int) throws -> [Float] {
-            let bytesNeeded = count * 4
-            guard pos + bytesNeeded <= total else { throw TlmWeightsError.truncated }
-            var arr = [Float](repeating: 0, count: count)
-            arr.withUnsafeMutableBytes { dst in
-                if let dstBase = dst.baseAddress, bytesNeeded > 0 {
-                    memcpy(dstBase, base.advanced(by: pos), bytesNeeded)
-                }
-            }
-            pos += bytesNeeded
-            return arr
-        }
-
-        let n = Int(try readInt32LE())
-        guard n >= 0 else { throw TlmWeightsError.truncated }
-        tensors.reserveCapacity(n)
-
-        for _ in 0..<n {
-            let nameLen = Int(try readUInt16LE())
-            guard pos + nameLen + 2 <= total else { throw TlmWeightsError.truncated }
-            let nameBytes = UnsafeBufferPointer(start: base.advanced(by: pos), count: nameLen)
-            let name = String(decoding: nameBytes, as: UTF8.self)
-            pos += nameLen
-
-            let kind = base[pos]
-            let nd = Int(base[pos + 1])
-            pos += 2
-
-            var dims: [Int] = []
-            dims.reserveCapacity(nd)
-            var cnt = 1
-            for _ in 0..<nd {
-                let d = Int(try readInt32LE())
-                dims.append(d)
-                cnt *= d
-            }
-
-            if kind == 0 {
-                let floats = try readFloatsLE(cnt)
-                tensors[name] = TlmTensor(dims: dims, kind: 0, f: floats, scale: 1, rowScale: nil, qOffset: 0, count: cnt)
-            } else if kind == 1 {
-                let s = try readFloatLE()
-                guard pos + cnt <= total else { throw TlmWeightsError.truncated }
-                let qOff = pos
-                pos += cnt
-                tensors[name] = TlmTensor(dims: dims, kind: 1, f: nil, scale: s, rowScale: nil, qOffset: qOff, count: cnt)
-            } else {
-                let rows = dims[0]
-                let sc = try readFloatsLE(rows)
-                guard pos + cnt <= total else { throw TlmWeightsError.truncated }
-                let qOff = pos
-                pos += cnt
-                tensors[name] = TlmTensor(dims: dims, kind: kind, f: nil, scale: 1, rowScale: sc, qOffset: qOff, count: cnt)
             }
         }
     }

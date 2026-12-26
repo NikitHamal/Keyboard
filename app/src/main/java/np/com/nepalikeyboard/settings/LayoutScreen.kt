@@ -134,6 +134,12 @@ internal fun TypingPreferences(snapshot: SettingsSnapshot, writer: SettingsWrite
                 onCheckedChange = { value -> writer.write { it.setShowSuggestions(value) } },
             )
             SettingSwitchRow(
+                title = stringResource(R.string.setting_emoji_suggestions),
+                description = stringResource(R.string.setting_emoji_suggestions_desc),
+                checked = snapshot.emojiSuggestionsEnabled,
+                onCheckedChange = { value -> writer.write { it.setEmojiSuggestionsEnabled(value) } },
+            )
+            SettingSwitchRow(
                 title = stringResource(R.string.setting_smart_utilities),
                 description = stringResource(R.string.setting_smart_utilities_desc),
                 checked = snapshot.smartUtilitiesEnabled,
