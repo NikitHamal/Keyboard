@@ -46,7 +46,7 @@ public final class TlmPrefixTable {
         private var crc = TlmCRC32()
 
         public init() {
-            crc.update(2)
+            crc.update(3)
         }
 
         public var value: UInt64 {

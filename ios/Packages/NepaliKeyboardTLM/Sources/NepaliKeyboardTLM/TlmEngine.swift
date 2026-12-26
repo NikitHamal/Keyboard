@@ -665,6 +665,7 @@ public struct TlmParams: Sendable {
     public var lam: Double = 0.5
     public var mu: Double = 2.0
     public var direct: Double = 8.0
+    public var directSent: Double = 8.0
     public var directStep: Double = 3.0
     public var snapRatio: Double = 0.1
     public var comp2Pen: Double = 2.5
@@ -701,6 +702,14 @@ public struct TlmParams: Sendable {
     public var shLock: Double = 15.0
     public var altPen: Double = 1.5
     public var dfloor: Double = -4.0
+    public var ftLam: Double = 0.6
+    public var ftUnk: Double = -1.5
+    public var ftCmp: Double = -1.5
+    public var ftCmin: Int = 500
+    public var ftLex: Double = 0.0
+    public var ftOff: Double = 0.0
+    public var ftGate: Double = 0.0
+    public var ftGap: Double = 1.5
 
     public init() {}
 
@@ -725,6 +734,7 @@ public struct TlmParams: Sendable {
         p.lam = dbl("lam", p.lam)
         p.mu = dbl("mu", p.mu)
         p.direct = dbl("direct", p.direct)
+        p.directSent = dbl("direct_sent", p.direct)
         p.directStep = dbl("direct_step", p.directStep)
         p.snapRatio = dbl("snap_ratio", p.snapRatio)
         p.comp2Pen = dbl("comp2_pen", p.comp2Pen)
@@ -763,6 +773,14 @@ public struct TlmParams: Sendable {
         p.shLock = dbl("sh_lock", p.shLock)
         p.altPen = dbl("alt_pen", p.altPen)
         p.dfloor = dbl("dfloor", p.dfloor)
+        p.ftLam = dbl("ft_lam", p.ftLam)
+        p.ftUnk = dbl("ft_unk", p.ftUnk)
+        p.ftCmp = dbl("ft_cmp", p.ftCmp)
+        p.ftCmin = int("ft_cmin", p.ftCmin)
+        p.ftLex = dbl("ft_lex", p.ftLex)
+        p.ftOff = dbl("ft_off", p.ftOff)
+        p.ftGate = dbl("ft_gate", p.ftGate)
+        p.ftGap = dbl("ft_gap", p.ftGap)
         return p
     }
 }
@@ -1009,6 +1027,7 @@ public final class HybridEngine {
 
     public var definitive: Set<String> = []
     public var modelFingerprint: UInt64 = 0
+    public var freqTab: TlmFreqTab?
     public var prefixes: TlmPrefixTable?
 
     private let cache = LRUCache<String, TlmRanked>(capacity: 4000)
@@ -1437,6 +1456,7 @@ public final class HybridEngine {
             }
             if lang == "ne" && (n.scalarEnds(with: "छु") || n.scalarEnds(with: "उन्छु")) { isChhu = true }
         }
+        let ft: TlmFreqTab? = (lang == "ne") ? freqTab : nil
         hasShortNasal = hasShortNasal && !w.scalarContains("aa") && regexContains(NASAL_RE, w)
         isChhu = isChhu && (w.scalarEnds(with: "chhu") || w.scalarEnds(with: "xu"))
         let gbk = gbn.map { TlmKeys.hdkey($0) }
@@ -1447,8 +1467,24 @@ public final class HybridEngine {
             let l = x.lp ?? -1e9
             let m = lang == "ne" ? canon(n, x.kind, w, l) : n
             let fEff = (lang == "ne" && w == "pani" && n == "पानी" && x.kind == "direct" && x.f == 0) ? 1 : x.f
-            let pr = prior(n, x.kind, fEff, l, rkW, hasStrongLex)
-            var sc = l + (lang == "ne" ? shield(n, x.kind, fEff, pr, l, gmx, sent) : pr) - (lang == "ne" ? gate(n, x.kind, l, gmx, gbk, rkW, hasStrongLex) : 0.0)
+            var sc: Double
+            if let ft = ft, x.kind != "direct" {
+                let lf = ft.logf(n)
+                let ftTerm: Double
+                if !lf.isNaN {
+                    ftTerm = p.ftLam * lf
+                } else if x.kind == "comp" && x.f >= p.ftCmin {
+                    ftTerm = p.ftCmp
+                } else {
+                    ftTerm = p.ftUnk
+                }
+                let lexBonus = (lexicon.frequency(of: n) != nil) ? p.ftLex : 0.0
+                sc = l + p.ftOff + ftTerm + lexBonus - p.ftGate * max(0.0, gmx - l - p.ftGap)
+            } else {
+                // inside a sentence a curated entry leaves room for the context scorer
+                let pr = prior(n, x.kind, fEff, l, rkW, hasStrongLex) + ((sent && x.kind == "direct") ? (p.directSent - p.direct) : 0.0)
+                sc = l + (lang == "ne" ? shield(n, x.kind, fEff, pr, l, gmx, sent) : pr) - (lang == "ne" ? gate(n, x.kind, l, gmx, gbk, rkW, hasStrongLex) : 0.0)
+            }
             if lang == "ne" {
                 if hasShortNasal && n.scalarContains("ाँ") { sc -= 1.2 }
                 if isChhu {
@@ -1545,7 +1581,14 @@ public final class HybridEngine {
         let toks = expandTokens(regexFindAll(TOKEN_RE, text))
         var segs: [TlmSeg] = []
         var ranked: [Int: TlmRanked] = [:]
-        let sent = toks.filter { isWord($0) }.count >= 2
+        // v11: numbers and Latin words around a word are context too, and a word on its own has no context to rescore it with
+        let sent = toks.filter { t in
+            isWord(t) || (freqTab != nil && (t.firstScalar.map { sc in
+                (sc.value >= 0x30 && sc.value <= 0x39)
+                    || (sc.value >= 0x41 && sc.value <= 0x5A)
+                    || (sc.value >= 0x61 && sc.value <= 0x7A)
+            } ?? false))
+        }.count >= 2
         let devaDigits: [Character] = ["०", "१", "२", "३", "४", "५", "६", "७", "८", "९"]
 
         for (i, t) in toks.enumerated() {
@@ -1575,7 +1618,7 @@ public final class HybridEngine {
             }
         }
         if !byakaran || lang != "ne" { return segs }
-        if ctx != nil && !ranked.isEmpty {
+        if ctx != nil && !ranked.isEmpty && (sent || freqTab == nil) {
             ctxPass(&segs, ranked: ranked)
         }
         agree(&segs)
@@ -1919,7 +1962,7 @@ public final class HybridEngine {
             if t == "की" || t == "कि" {
                 let prev = prevOf(segs, i)
                 let nx = nextOut(segs, i)
-                segs[i].out = (kiVerb.contains(where: { prev.scalarEnds(with: $0) }) || ((prev.isEmpty || punct.contains(prev)) && kiSubj.contains(nx))) ? "कि" : "की"
+                segs[i].out = (kiVerb.contains(where: { prev.scalarEnds(with: $0) }) || ((prev.isEmpty || punct.contains(prev)) && (nx.isEmpty || kiSubj.contains(nx)))) ? "कि" : "की"
             }
             if segs[i].out != t {
                 let newOut = segs[i].out
@@ -1969,13 +2012,19 @@ public final class HybridEngine {
     private func suggestInner(left: String, roman: String, n: Int, byakaran: Bool, deep: Bool) throws -> TlmSuggestion {
         var segs = leftSegs(left)
         let i = segs.count
-        let sent = segs.contains { $0.word }
+        let sent = segs.contains { seg in
+            seg.word || (freqTab != nil && seg.out.unicodeScalars.contains { sc in
+                (sc.value >= 0x30 && sc.value <= 0x39)
+                    || (sc.value >= 0x41 && sc.value <= 0x5A)
+                    || (sc.value >= 0x61 && sc.value <= 0x7A)
+            })
+        }
         let first = try rankWord(roman, topn: 12, lang: "ne", sent: sent, deep: deep)
         if first.isEmpty { return TlmSuggestion(words: [], joins: []) }
         segs.append(TlmSeg(src: roman, out: first[0].word, word: true, alts: first.map { $0.word }, low: lexicon.frequency(of: first[0].word) == nil))
         let rk: [Int: TlmRanked] = [i: first]
         if byakaran {
-            if ctx != nil && first.count >= 2 {
+            if (sent || freqTab == nil) && ctx != nil && first.count >= 2 {
                 ctxPass(&segs, ranked: rk)
             }
             agree(&segs)

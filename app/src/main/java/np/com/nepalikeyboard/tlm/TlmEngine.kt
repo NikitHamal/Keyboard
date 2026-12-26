@@ -555,7 +555,7 @@ class TlmLexicon {
 
 
 data class Params(
-    val lam: Double = 0.5, val mu: Double = 2.0, val direct: Double = 8.0, val directStep: Double = 3.0, val snapRatio: Double = 0.1,
+    val lam: Double = 0.5, val mu: Double = 2.0, val direct: Double = 8.0, val directSent: Double = direct, val directStep: Double = 3.0, val snapRatio: Double = 0.1,
     val comp2Pen: Double = 2.5, val compPen: Double = 3.0, val nnPen: Double = 1.0, val nFull: Int = 16, val nNn: Int = 6, val nStem: Int = 4,
     val k: Int = 5, val snapMin: Int = 30, val beamThr: Double = -1.5,
     val ctxBeta: Double = 1.0, val ctxMargin: Double = 8.0, val ctxUnk: Double = 2.0,
@@ -564,13 +564,14 @@ data class Params(
     val gateK: Double = 0.0, val gateD: Double = 1.0, val gateHm: Double = 1.0, val genMax: Int = 0, val genPen: Double = 0.0,
     val shTau: Double = Double.NaN, val shAtt: Double = 0.0, val shBeam: Double = Double.NaN, val shLock: Double = 15.0,
     val altPen: Double = 1.5, val dfloor: Double = -4.0,
+    val ftLam: Double = 0.6, val ftUnk: Double = -1.5, val ftCmp: Double = -1.5, val ftCmin: Int = 500, val ftLex: Double = 0.0, val ftOff: Double = 0.0, val ftGate: Double = 0.0, val ftGap: Double = 1.5,
 )
 
 /** Build [Params] from config.json -> "hybrid" (same keys and defaults as docs/tlm.js `Transliterator.P`). */
 fun paramsFromConfig(h: org.json.JSONObject): Params {
     val d = Params()
     return Params(
-        lam = h.optDouble("lam", d.lam), mu = h.optDouble("mu", d.mu), direct = h.optDouble("direct", d.direct), directStep = h.optDouble("direct_step", d.directStep),
+        lam = h.optDouble("lam", d.lam), mu = h.optDouble("mu", d.mu), direct = h.optDouble("direct", d.direct), directSent = h.optDouble("direct_sent", h.optDouble("direct", d.direct)), directStep = h.optDouble("direct_step", d.directStep),
         snapRatio = h.optDouble("snap_ratio", d.snapRatio), comp2Pen = h.optDouble("comp2_pen", d.comp2Pen), compPen = h.optDouble("comp_pen", d.compPen),
         nnPen = h.optDouble("nn_pen", d.nnPen), nFull = h.optInt("n_full", d.nFull), nNn = h.optInt("n_nn", d.nNn), nStem = h.optInt("n_stem", d.nStem),
         k = h.optInt("K", d.k), snapMin = h.optInt("snap_min", d.snapMin), beamThr = h.optDouble("beam_thr", d.beamThr),
@@ -583,6 +584,8 @@ fun paramsFromConfig(h: org.json.JSONObject): Params {
         genMax = h.optInt("gen_max", d.genMax), genPen = h.optDouble("gen_pen", d.genPen),
         shTau = h.optDouble("sh_tau", d.shTau), shAtt = h.optDouble("sh_att", d.shAtt), shBeam = h.optDouble("sh_beam", d.shBeam), shLock = h.optDouble("sh_lock", d.shLock),
         altPen = h.optDouble("alt_pen", d.altPen), dfloor = h.optDouble("dfloor", d.dfloor),
+        ftLam = h.optDouble("ft_lam", d.ftLam), ftUnk = h.optDouble("ft_unk", d.ftUnk), ftCmp = h.optDouble("ft_cmp", d.ftCmp), ftCmin = h.optInt("ft_cmin", d.ftCmin), ftLex = h.optDouble("ft_lex", d.ftLex),
+        ftOff = h.optDouble("ft_off", d.ftOff), ftGate = h.optDouble("ft_gate", d.ftGate), ftGap = h.optDouble("ft_gap", d.ftGap),
     )
 }
 
@@ -731,6 +734,9 @@ class HybridEngine(
             field = value
             activeKeep = if (value) combinedKeep else baseKeep
         }
+
+    /** v11 spelling frequencies; null for older bundles, which then score with the lexicon alone. */
+    @Volatile var freqTab: TlmFreqTab? = null
 
     /** Direct-table entries marked with '!' in direct_ne.tsv: Stage 2 never overrides them. */
     @Volatile var definitive: Set<String> = emptySet()
@@ -976,6 +982,7 @@ class HybridEngine(
             if (lang == "ne" && x.kind == "lex" && x.f >= 50 && !n.contains("ाँ") && (n.contains("ं") || n.contains("ण्ड") || n.contains("न्द"))) hasShortNasal = true
             if (lang == "ne" && (n.endsWith("छु") || n.endsWith("उन्छु"))) isChhu = true
         }
+        val ft = if (lang == "ne") freqTab else null
         hasShortNasal = hasShortNasal && !w.contains("aa") && NASAL_RE.containsMatchIn(w)
         isChhu = isChhu && (w.endsWith("chhu") || w.endsWith("xu"))
         val gbk = gbn?.let { Keys.hdkey(it) }; val rkW = if (lang == "ne") Keys.rkey(w) else null; gmx = maxOf(gmx, -25.0)
@@ -983,8 +990,14 @@ class HybridEngine(
             val l = x.lp ?: -1e9
             val m = if (lang == "ne") canon(n, x.kind, w, l) else n
             val fEff = if (lang == "ne" && w == "pani" && n == "पानी" && x.kind == "direct" && x.f == 0) 1 else x.f
-            val pr = prior(n, x.kind, fEff, l, rkW, hasStrongLex)
-            var sc = l + (if (lang == "ne") shield(n, x.kind, fEff, pr, l, gmx, sent) else pr) - (if (lang == "ne") gate(n, x.kind, l, gmx, gbk, rkW, hasStrongLex) else 0.0)
+            var sc = if (ft != null && x.kind != "direct") {
+                val lf = ft.logf(n)
+                l + p.ftOff + (if (!lf.isNaN()) p.ftLam * lf else if (x.kind == "comp" && x.f >= p.ftCmin) p.ftCmp else p.ftUnk) + (if (lex.freq.containsKey(n)) p.ftLex else 0.0) - p.ftGate * maxOf(0.0, gmx - l - p.ftGap)
+            } else {
+                // inside a sentence a curated entry leaves room for the context scorer
+                val pr = prior(n, x.kind, fEff, l, rkW, hasStrongLex) + (if (sent && x.kind == "direct") p.directSent - p.direct else 0.0)
+                l + (if (lang == "ne") shield(n, x.kind, fEff, pr, l, gmx, sent) else pr) - (if (lang == "ne") gate(n, x.kind, l, gmx, gbk, rkW, hasStrongLex) else 0.0)
+            }
             if (lang == "ne") {
                 if (hasShortNasal && n.contains("ाँ")) sc -= 1.2
                 if (isChhu) { if (m.endsWith("छु")) sc += 3.0 else if (m.endsWith("ला")) sc -= 8.0 }
@@ -1039,7 +1052,8 @@ class HybridEngine(
     @Synchronized
     fun analyze(text: String, byakaran: Boolean = true, lang: String = "ne"): List<Seg> {
         val toks = expandTokens(TOKEN_RE.findAll(text).map { it.value }.toList()); val segs = ArrayList<Seg>(); val ranked = HashMap<Int, TlmRanked>()
-        val sent = toks.count { isWord(it) } >= 2
+        // v11: numbers and Latin words around a word are context too, and a word on its own has no context to rescore it with
+        val sent = toks.count { isWord(it) || (freqTab != null && (it[0] in '0'..'9' || it[0] in 'a'..'z' || it[0] in 'A'..'Z')) } >= 2
         for ((i, t) in toks.withIndex()) {
             when {
                 isWord(t) -> {
@@ -1056,7 +1070,7 @@ class HybridEngine(
             }
         }
         if (!byakaran || lang != "ne") return segs
-        if (ctx != null && ranked.isNotEmpty()) ctxPass(segs, ranked)
+        if (ctx != null && ranked.isNotEmpty() && (sent || freqTab == null)) ctxPass(segs, ranked)
         agree(segs)
         return joinSegs(segs).res
     }
@@ -1247,7 +1261,7 @@ class HybridEngine(
             else if (subj == "1s" && t.endsWith("ये") && (F[t.dropLast(2) + "एँ"] ?: 0) >= 20) g.out = t.dropLast(2) + "एँ"
             if (t == "की" || t == "कि") {
                 val prev = prevOf(segs, i); val nx = nextOut(segs, i)
-                g.out = if (kiVerb.any { prev.endsWith(it) } || ((prev == "" || prev in punct) && nx in kiSubj)) "कि" else "की"
+                g.out = if (kiVerb.any { prev.endsWith(it) } || ((prev == "" || prev in punct) && (nx.isEmpty() || nx in kiSubj))) "कि" else "की"
             }
             if (g.out != t) g.alts = listOf(g.out) + g.alts.filter { it != g.out }
         }
@@ -1311,13 +1325,13 @@ class HybridEngine(
 
     private fun suggestInner(left: String, roman: String, n: Int, byakaran: Boolean): Suggestion {
         val segs = leftSegs(left); val i = segs.size
-        val sent = segs.any { it.word }
+        val sent = segs.any { it.word || (freqTab != null && it.out.any { c -> c.isDigit() || c in 'a'..'z' || c in 'A'..'Z' }) }
         val first = rankWord(roman, 12, "ne", sent)
         if (first.isEmpty()) return Suggestion(emptyList(), BooleanArray(0))
         segs.add(Seg(roman, first[0].first, true, first.map { it.first }, !lex.freq.containsKey(first[0].first)))
         val rk = HashMap<Int, TlmRanked>(); rk[i] = first
         if (byakaran) {
-            if (ctx != null && (rk[i]?.size ?: 0) >= 2) ctxPass(segs, rk)
+            if ((sent || freqTab == null) && ctx != null && (rk[i]?.size ?: 0) >= 2) ctxPass(segs, rk)
             agree(segs)
         }
         val ranked = rk[i] ?: first
