@@ -393,5 +393,54 @@ class SlangAndTieredKeepTest {
         assertFalse("Expected e-sewa not to stay Latin when chatKeepEnabled=false", engine.keepsLatin("e-sewa"))
         assertTrue(engine.transliterate("e-sewa") != "e-sewa")
     }
+
+    @Test
+    fun expandedDigit6AndNumeralCounterFiltersAndGuardrails() {
+        val (engine, _) = buildEngine()
+
+        // altRoman rewrites
+        assertEquals("hunchha", np.com.nepalikeyboard.tlm.altRoman("hun6"))
+        assertEquals("garchha", np.com.nepalikeyboard.tlm.altRoman("gar6"))
+        assertEquals("parchha", np.com.nepalikeyboard.tlm.altRoman("par6"))
+        assertEquals("lagchha", np.com.nepalikeyboard.tlm.altRoman("lag6"))
+        assertEquals("chhan", np.com.nepalikeyboard.tlm.altRoman("6n"))
+        assertEquals("hunchhan", np.com.nepalikeyboard.tlm.altRoman("hun6n"))
+        assertEquals("v6", np.com.nepalikeyboard.tlm.altRoman("v6"))
+        assertEquals("ipv6", np.com.nepalikeyboard.tlm.altRoman("ipv6"))
+        assertEquals("duiwata", np.com.nepalikeyboard.tlm.altRoman("2wata"))
+        assertEquals("duiwata", np.com.nepalikeyboard.tlm.altRoman("2wota"))
+        assertEquals("duiwatai", np.com.nepalikeyboard.tlm.altRoman("2wotai"))
+        assertEquals("10ta", np.com.nepalikeyboard.tlm.altRoman("10ta"))
+        assertEquals("2din", np.com.nepalikeyboard.tlm.altRoman("2din"))
+        assertEquals("5baje", np.com.nepalikeyboard.tlm.altRoman("5baje"))
+
+        // Positive shorthand transliteration
+        val positive = mapOf(
+            "hun6" to "हुन्छ",
+            "gar6" to "गर्छ",
+            "par6" to "पर्छ",
+            "lag6" to "लाग्छ",
+            "6n" to "छन्",
+            "hun6n" to "हुन्छन्",
+            "2wata" to "दुईवटा",
+            "2wota" to "दुईवटा",
+            "10ta" to "१०टा",
+            "12jana" to "१२जना",
+            "20wata" to "२०वटा",
+            "20wota" to "२०वटा",
+            "2din" to "२दिन",
+            "5baje" to "५बजे",
+        )
+        for ((rom, want) in positive) {
+            assertEquals("Expected $rom -> $want", want, engine.transliterate(rom))
+        }
+
+        // Negative guardrails stay in Latin
+        val negative = listOf("6am", "6AM", "6pm", "v6", "i6", "a6", "ipv6", "mp3", "4k", "50k", "15k", "12months")
+        for (tok in negative) {
+            assertEquals("Expected $tok to remain Latin", tok, engine.transliterate(tok))
+        }
+        assertEquals("२०२६", engine.transliterate("2026"))
+    }
 }
 
