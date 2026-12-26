@@ -55,6 +55,8 @@ class Candidate(
      * composing) to replace when committing a [CandidateKind.UTILITY] chip.
      */
     val replaceLeftChars: Int = 0,
+    /** True when this candidate is the active English autocorrect target committed on Space. */
+    val autoCorrect: Boolean = false,
 ) {
     val usesDevanagari: Boolean = text.any { Devanagari.isDevanagariBlock(it) }
 
@@ -65,7 +67,8 @@ class Candidate(
             display == other.display &&
             hint == other.hint &&
             kind == other.kind &&
-            replaceLeftChars == other.replaceLeftChars
+            replaceLeftChars == other.replaceLeftChars &&
+            autoCorrect == other.autoCorrect
     }
 
     override fun hashCode(): Int {
@@ -74,6 +77,7 @@ class Candidate(
         result = 31 * result + (hint?.hashCode() ?: 0)
         result = 31 * result + kind.hashCode()
         result = 31 * result + replaceLeftChars
+        result = 31 * result + autoCorrect.hashCode()
         return result
     }
 

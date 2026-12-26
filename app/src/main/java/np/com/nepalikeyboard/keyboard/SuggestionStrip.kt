@@ -127,13 +127,7 @@ fun SuggestionStrip(
         }
         return
     }
-    val primaryIndex = when {
-        candidates.size > 1 &&
-            candidates[0].kind == CandidateKind.LITERAL &&
-            candidates[1].kind == CandidateKind.TRANSLITERATION -> 1
-        candidates.isNotEmpty() && candidates[0].kind != CandidateKind.UTILITY -> 0
-        else -> -1
-    }
+    val primaryIndex = primaryCandidateIndex(candidates)
     Row(
         modifier = modifier
             .horizontalScroll(scrollState)
@@ -315,6 +309,14 @@ private fun ClipboardPasteChip(
             )
         }
     }
+}
+
+internal fun primaryCandidateIndex(candidates: List<Candidate>): Int = when {
+    candidates.size > 1 &&
+        candidates[0].kind == CandidateKind.LITERAL &&
+        (candidates[1].kind == CandidateKind.TRANSLITERATION || candidates[1].autoCorrect) -> 1
+    candidates.isNotEmpty() && candidates[0].kind != CandidateKind.UTILITY -> 0
+    else -> -1
 }
 
 internal fun formatClipboardChipPreview(text: String): String =
