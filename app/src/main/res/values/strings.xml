@@ -48,12 +48,10 @@
 
     <string name="handwriting_title">Handwriting</string>
     <string name="handwriting_status_ready">Draw in Devanagari</string>
-    <string name="handwriting_status_error">Handwriting error</string>
     <string name="handwriting_canvas_description">Devanagari handwriting pad</string>
     <string name="handwriting_hint_draw">Draw Devanagari letters here…</string>
     <string name="handwriting_undo">Undo stroke</string>
     <string name="handwriting_clear">Clear pad</string>
-    <string name="handwriting_error_recognition">Could not recognize the strokes. Clear the pad and try drawing again.</string>
 
     <string name="voice_title">Voice typing</string>
     <string name="voice_status_download_needed">Model not downloaded</string>

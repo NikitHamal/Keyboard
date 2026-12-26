@@ -67,12 +67,6 @@ enum class HandwritingStatus {
     IDLE,
     READY,
     RECOGNIZING,
-    ERROR,
-}
-
-/** Typed error codes for handwriting recognition. */
-enum class HandwritingErrorCode {
-    RECOGNITION_FAILED,
 }
 
 /** UI state rendered by the in-window HandwritingPanel. */
@@ -80,7 +74,6 @@ enum class HandwritingErrorCode {
 data class HandwritingState(
     val status: HandwritingStatus = HandwritingStatus.IDLE,
     val strokeCount: Int = 0,
-    val errorCode: HandwritingErrorCode? = null,
     /** Monotonic counter incremented when the controller requests clearing the canvas. */
     val clearToken: Int = 0,
     /** Monotonic counter incremented when the controller requests popping the last stroke. */
