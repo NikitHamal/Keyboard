@@ -837,6 +837,179 @@ class VoiceTypingManagerTest {
         }
     }
 
+    @Test
+    fun englishKeepAppliedResult_withZeroReplacements_triggersZeroDuplicatePostprocessorCalls() = runBlocking {
+        val mainExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "test-main-thread").apply { isDaemon = true } }
+        val inferExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "test-infer-thread").apply { isDaemon = true } }
+        val mainDispatcher = mainExecutor.asCoroutineDispatcher()
+        val inferDispatcher = inferExecutor.asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
+
+        val applyCalls = AtomicInteger(0)
+        val countingPostprocessor = object : AsrEnglishKeepPostprocessor() {
+            override fun apply(text: String): EnglishKeepResult {
+                applyCalls.incrementAndGet()
+                return super.apply(text)
+            }
+        }
+
+        val capture = FakeCapture()
+        val listeningLatch = CountDownLatch(1)
+        val fedLatch = CountDownLatch(4)
+        val finalLatch = CountDownLatch(1)
+        val finals = CopyOnWriteArrayList<String>()
+
+        val fakeEngine = object : VoiceStreamingEngine {
+            override fun openStreamingSession(enableWhisperAgc: Boolean): VoiceStreamingSession =
+                object : VoiceStreamingSession {
+                    override fun feedPcm(pcm: FloatArray, length: Int, offset: Int): StreamChunkResult {
+                        fedLatch.countDown()
+                        return StreamChunkResult(
+                            text = "नमस्ते संसार",
+                            emittedNewTokens = false,
+                            computeMs = 0.5,
+                            totalAudioMs = 80L,
+                            originalDevanagariText = "नमस्ते संसार",
+                            englishKeepCount = 0,
+                            englishKeepApplied = true,
+                        )
+                    }
+
+                    override fun finish(): StreamChunkResult = StreamChunkResult(
+                        text = "नमस्ते संसार",
+                        emittedNewTokens = false,
+                        computeMs = 0.5,
+                        totalAudioMs = 320L,
+                        originalDevanagariText = "नमस्ते संसार",
+                        englishKeepCount = 0,
+                        englishKeepApplied = true,
+                    )
+
+                    override fun close() {}
+                }
+        }
+
+        val manager = VoiceTypingManager(
+            scope = scope,
+            loadEngine = { null },
+            onStateChanged = { s ->
+                if (s.status == VoiceStatus.LISTENING) listeningLatch.countDown()
+            },
+            onFinalTranscript = { text ->
+                finals.add(text)
+                finalLatch.countDown()
+            },
+            recorderFactory = { capture },
+            inferenceDispatcher = inferDispatcher,
+            loadStreamingEngine = { fakeEngine },
+            isEnglishKeepEnabled = { true },
+            englishKeepPostprocessorProvider = { countingPostprocessor },
+        )
+
+        try {
+            withContext(mainDispatcher) { manager.start(systemFallbackAvailable = true) }
+            assertTrue("Timed out waiting for LISTENING", listeningLatch.await(5, TimeUnit.SECONDS))
+
+            repeat(4) {
+                capture.push(FloatArray(1280) { 0.1f }, level = 0.4f)
+            }
+            assertTrue("Timed out waiting for chunks to feed", fedLatch.await(5, TimeUnit.SECONDS))
+
+            withContext(mainDispatcher) { manager.stopAndCommit() }
+            assertTrue("Timed out waiting for final transcript", finalLatch.await(5, TimeUnit.SECONDS))
+
+            assertEquals(listOf("नमस्ते संसार"), finals)
+            assertEquals(
+                "StreamChunkResult with englishKeepApplied = true and englishKeepCount = 0 must trigger zero apply() calls",
+                0,
+                applyCalls.get(),
+            )
+        } finally {
+            withContext(mainDispatcher) { manager.destroy() }
+            scope.cancel()
+            inferExecutor.shutdown()
+            inferExecutor.awaitTermination(5, TimeUnit.SECONDS)
+            mainExecutor.shutdown()
+            mainExecutor.awaitTermination(5, TimeUnit.SECONDS)
+        }
+    }
+
+    @Test
+    fun unflaggedStreamChunkResult_stillRunsEnglishKeepPostprocessorFallback() = runBlocking {
+        val mainExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "test-main-thread").apply { isDaemon = true } }
+        val inferExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "test-infer-thread").apply { isDaemon = true } }
+        val mainDispatcher = mainExecutor.asCoroutineDispatcher()
+        val inferDispatcher = inferExecutor.asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + mainDispatcher)
+
+        val applyCalls = AtomicInteger(0)
+        val countingPostprocessor = object : AsrEnglishKeepPostprocessor() {
+            override fun apply(text: String): EnglishKeepResult {
+                applyCalls.incrementAndGet()
+                return super.apply(text)
+            }
+        }
+
+        val capture = FakeCapture()
+        val listeningLatch = CountDownLatch(1)
+        val fedLatch = CountDownLatch(1)
+        val finalLatch = CountDownLatch(1)
+        val finals = CopyOnWriteArrayList<String>()
+
+        val fakeEngine = object : VoiceStreamingEngine {
+            override fun openStreamingSession(enableWhisperAgc: Boolean): VoiceStreamingSession =
+                object : VoiceStreamingSession {
+                    override fun feedPcm(pcm: FloatArray, length: Int, offset: Int): StreamChunkResult {
+                        fedLatch.countDown()
+                        return StreamChunkResult("वाइफाइ चल्यो", true, 0.5, 80L)
+                    }
+
+                    override fun finish(): StreamChunkResult =
+                        StreamChunkResult("वाइफाइ चल्यो", false, 0.5, 160L)
+
+                    override fun close() {}
+                }
+        }
+
+        val manager = VoiceTypingManager(
+            scope = scope,
+            loadEngine = { null },
+            onStateChanged = { s ->
+                if (s.status == VoiceStatus.LISTENING) listeningLatch.countDown()
+            },
+            onFinalTranscript = { text ->
+                finals.add(text)
+                finalLatch.countDown()
+            },
+            recorderFactory = { capture },
+            inferenceDispatcher = inferDispatcher,
+            loadStreamingEngine = { fakeEngine },
+            isEnglishKeepEnabled = { true },
+            englishKeepPostprocessorProvider = { countingPostprocessor },
+        )
+
+        try {
+            withContext(mainDispatcher) { manager.start(systemFallbackAvailable = true) }
+            assertTrue("Timed out waiting for LISTENING", listeningLatch.await(5, TimeUnit.SECONDS))
+
+            capture.push(FloatArray(1280) { 0.1f }, level = 0.4f)
+            assertTrue("Timed out waiting for chunk to feed", fedLatch.await(5, TimeUnit.SECONDS))
+
+            withContext(mainDispatcher) { manager.stopAndCommit() }
+            assertTrue("Timed out waiting for final transcript", finalLatch.await(5, TimeUnit.SECONDS))
+
+            assertEquals(listOf("WiFi चल्यो"), finals)
+            assertTrue("Expected fallback postprocessing to run on unflagged results", applyCalls.get() >= 2)
+        } finally {
+            withContext(mainDispatcher) { manager.destroy() }
+            scope.cancel()
+            inferExecutor.shutdown()
+            inferExecutor.awaitTermination(5, TimeUnit.SECONDS)
+            mainExecutor.shutdown()
+            mainExecutor.awaitTermination(5, TimeUnit.SECONDS)
+        }
+    }
+
     private fun resolveAsrAssetDir(): File {
         val candidates = listOf(
             File("src/main/assets/asr"),
