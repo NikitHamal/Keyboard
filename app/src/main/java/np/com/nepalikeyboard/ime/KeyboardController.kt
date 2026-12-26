@@ -83,6 +83,7 @@ internal class KeyboardController(
         lexiconProvider = { runtime.lexicon },
         tlmProvider = { runtime.tlm },
         englishLexiconProvider = { runtime.englishLexicon },
+        emojiRecentsProvider = { runtime.emoji.recents.value },
         callback = this,
     )
 
@@ -285,6 +286,7 @@ internal class KeyboardController(
             refreshCandidates()
         } else if (
             settings.smartUtilitiesEnabled != previous.smartUtilitiesEnabled ||
+            settings.emojiSuggestionsEnabled != previous.emojiSuggestionsEnabled ||
             settings.devanagariNumerals != previous.devanagariNumerals
         ) {
             refreshCandidates()
@@ -1178,6 +1180,28 @@ internal class KeyboardController(
             refreshCandidates()
             return
         }
+        if (candidate.kind == CandidateKind.EMOJI) {
+            if (composer.hasRomanInput) {
+                composer.commitComposition(ic, candidate.text, addSpaceAfter = true)
+            } else {
+                composer.commitText(
+                    ic = ic,
+                    text = candidate.text,
+                    addSpaceAfter = true,
+                    devanagariDigits = false,
+                )
+            }
+            if (!host.editorDescriptor.sensitive) {
+                runtime.emoji.record(candidate.text)
+            }
+            lastCommittedWord = null
+            composingPreview = ""
+            justInsertedDanda = false
+            candidates = emptyList()
+            updateShiftAfterEdit()
+            refreshCandidates()
+            return
+        }
         if (composer.hasRomanInput) {
             val roman = composer.romanText()
             if (candidate.joinPrev && snapshot.joinPadayog) {
@@ -1414,6 +1438,7 @@ internal class KeyboardController(
         val request = generation
 
         val utilitiesEnabled = snapshot.smartUtilitiesEnabled && snapshot.showSuggestions && !editor.sensitive
+        val emojiEnabled = snapshot.emojiSuggestionsEnabled && snapshot.showSuggestions && !editor.sensitive
         if (romanComposing) {
             candidatesLoading = true
             val roman = composer.romanText()
@@ -1429,6 +1454,7 @@ internal class KeyboardController(
                     previousWord = contextWordBeforeCaret(),
                     leftContext = leftContext(),
                     smartUtilitiesEnabled = utilitiesEnabled,
+                    emojiSuggestionsEnabled = emojiEnabled,
                 )
             } else {
                 engine.submitRoman(
@@ -1438,6 +1464,7 @@ internal class KeyboardController(
                     devanagariDigits = usesDevanagariNumerals(editor),
                     leftContext = leftContext(),
                     smartUtilitiesEnabled = utilitiesEnabled,
+                    emojiSuggestionsEnabled = emojiEnabled,
                 )
             }
             publish()
@@ -1467,6 +1494,7 @@ internal class KeyboardController(
             devanagariDigits = usesDevanagariNumerals(editor),
             leftContext = leftContext(),
             smartUtilitiesEnabled = utilitiesEnabled,
+            emojiSuggestionsEnabled = emojiEnabled,
             englishMode = mode == KeyboardMode.ENGLISH,
         )
         publish()
@@ -1484,12 +1512,21 @@ internal class KeyboardController(
         if (!predictionOnly && composer.hasRomanInput && mode == KeyboardMode.ROMAN && snapshot.autoTransliterate) {
             val roman = composer.romanText()
             val top = if (!keepsLatin(roman)) {
-                resolved.firstOrNull { it.kind != CandidateKind.LITERAL && it.kind != CandidateKind.UTILITY }
-                    ?: resolved.firstOrNull { it.kind != CandidateKind.UTILITY }
+                resolved.firstOrNull {
+                    it.kind != CandidateKind.LITERAL &&
+                        it.kind != CandidateKind.UTILITY &&
+                        it.kind != CandidateKind.EMOJI
+                } ?: resolved.firstOrNull {
+                    it.kind != CandidateKind.UTILITY && it.kind != CandidateKind.EMOJI
+                }
             } else {
-                resolved.firstOrNull { it.kind != CandidateKind.UTILITY }
+                resolved.firstOrNull { it.kind != CandidateKind.UTILITY && it.kind != CandidateKind.EMOJI }
             }
-            if (top != null && top.kind != CandidateKind.PREDICTION && top.kind != CandidateKind.UTILITY) {
+            if (top != null &&
+                top.kind != CandidateKind.PREDICTION &&
+                top.kind != CandidateKind.UTILITY &&
+                top.kind != CandidateKind.EMOJI
+            ) {
                 composingPreview = top.text
             }
         }
@@ -2726,6 +2763,9 @@ internal class KeyboardController(
             if (candidate.kind == CandidateKind.LITERAL && isAsciiLatinMatch(candidate.text, roman)) {
                 learning.recordLatinSelection(roman)
                 return true
+            }
+            if (candidate.kind == CandidateKind.EMOJI || candidate.kind == CandidateKind.UTILITY) {
+                return false
             }
             if (candidate.kind != CandidateKind.LITERAL) {
                 if (candidate.usesDevanagari) {
