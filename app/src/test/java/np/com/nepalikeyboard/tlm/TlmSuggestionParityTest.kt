@@ -77,6 +77,7 @@ class TlmSuggestionParityTest {
             keepTiers = keepTiers,
         )
         engine.definitive = definitive
+        engine.freqTab = runCatching { TlmFreqTab(assetFile("freq_ne.bin").readBytes()) }.getOrNull()
         if (usePrefixes) {
             val prefFile = assetFile("prefixes.bin")
             if (prefFile.exists()) {
@@ -86,6 +87,7 @@ class TlmSuggestionParityTest {
                 fp.add(assetFile("s2s.q8_0.gguf").readBytes())
                 fp.add(assetFile("lex_ne.tsv").readBytes())
                 fp.add(assetFile("direct_ne.tsv").readBytes())
+                fp.add(assetFile("freq_ne.bin").readBytes())
                 engine.prefixes = runCatching { TlmPrefixTable(prefFile.readBytes(), fp.value) }.getOrNull()
             }
         }

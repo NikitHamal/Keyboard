@@ -957,12 +957,12 @@ final class TlmParityTests: XCTestCase {
         let s2sWeights = try TlmWeights(contentsOf: dir.appendingPathComponent("s2s.q8_0.gguf"))
         let se = try s2sWeights.get("se.weight")
         XCTAssertEqual(se.kind, 0)
-        XCTAssertEqual(se.dims, [29, 256])
-        XCTAssertEqual(se.f?.count, 29 * 256)
+        XCTAssertEqual(se.dims, [29, 192])
+        XCTAssertEqual(se.f?.count, 29 * 192)
 
         let qWeight = try s2sWeights.get("enc.0.att.q.weight")
         XCTAssertEqual(qWeight.kind, 1)
-        XCTAssertEqual(qWeight.dims, [256, 256])
+        XCTAssertEqual(qWeight.dims, [192, 192])
         XCTAssertNil(qWeight.f)
         XCTAssertGreaterThan(qWeight.qOffset, 0)
         XCTAssertLessThanOrEqual(qWeight.qOffset + qWeight.count, s2sWeights.data.count)
@@ -1406,6 +1406,38 @@ final class TlmParityTests: XCTestCase {
             XCTAssertTrue(cands.contains(expected), "Expected '\(expected)' in candidates for '\(roman)', got \(cands)")
         }
         XCTAssertEqual(try engine.transliterate("taw"), "त")
+    }
+
+    func testV11FreqTabAndDirectRanking() async throws {
+        let dir = Self.assetsDirURL()
+        let loadResult = try await TlmLoader.load(from: dir)
+        let engine = loadResult.engine
+        XCTAssertNotNil(engine.freqTab, "freq_ne.bin must load into TlmFreqTab: \(loadResult.notes)")
+        XCTAssertNotNil(engine.prefixes, "prefixes.bin (fingerprint v3) must validate cleanly: \(loadResult.notes)")
+
+        // Direct frequency table lookups match known Nepali spellings and return NaN on unseen strings
+        let ft = try XCTUnwrap(engine.freqTab)
+        XCTAssertFalse(ft.logf("नेपाल").isNaN)
+        XCTAssertFalse(ft.logf("अलि").isNaN)
+        XCTAssertFalse(ft.logf("बजे").isNaN)
+        XCTAssertFalse(ft.logf("कि").isNaN)
+        XCTAssertTrue(ft.logf("असम्भवशब्द१२३").isNaN)
+
+        // Direct dictionary rankings & number/Latin context
+        XCTAssertEqual(try engine.suggest(left: "", roman: "ali").words.first, "अलि")
+        XCTAssertEqual(try engine.suggest(left: "", roman: "baje").words.first, "बजे")
+        XCTAssertEqual(try engine.suggest(left: "", roman: "ki").words.first, "कि")
+        XCTAssertEqual(try engine.transliterate("ki"), "कि")
+        XCTAssertEqual(try engine.transliterate("6:30 baje"), "६:३० बजे")
+
+        // Invalid/missing freq_ne.bin falls back cleanly to lexicon scoring without crashing
+        let corruptRes = try await TlmLoader.load(readData: { name in
+            if name == "freq_ne.bin" { return Data([0x00, 0x01, 0x02, 0x03]) }
+            return try Data(contentsOf: dir.appendingPathComponent(name), options: .mappedIfSafe)
+        })
+        XCTAssertNil(corruptRes.engine.freqTab)
+        XCTAssertTrue(corruptRes.notes.contains { $0.contains("Frequency table unavailable") })
+        XCTAssertEqual(try corruptRes.engine.transliterate("namaste"), "नमस्ते")
     }
 
     // MARK: - Batched int8 projection tests & benchmarks
