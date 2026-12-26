@@ -208,11 +208,7 @@ final class TlmLexiconCacheTests: XCTestCase {
         var seqFp = TlmPrefixTable.Fingerprint()
         seqFp.add(try Data(contentsOf: dir.appendingPathComponent("config.json")))
         seqFp.add(try Data(contentsOf: dir.appendingPathComponent("vocab.json")))
-        let s2sURL: URL = {
-            let gguf = dir.appendingPathComponent("s2s.q8_0.gguf")
-            if FileManager.default.fileExists(atPath: gguf.path) { return gguf }
-            return dir.appendingPathComponent("s2s.tlmw")
-        }()
+        let s2sURL = dir.appendingPathComponent("s2s.q8_0.gguf")
         seqFp.add(try Data(contentsOf: s2sURL))
         seqFp.add(try Data(contentsOf: dir.appendingPathComponent("lex_ne.tsv")))
         seqFp.add(try Data(contentsOf: dir.appendingPathComponent("direct_ne.tsv")))
