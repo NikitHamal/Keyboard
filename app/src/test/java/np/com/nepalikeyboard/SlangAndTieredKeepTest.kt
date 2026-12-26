@@ -359,6 +359,44 @@ class SlangAndTieredKeepTest {
     }
 
     @Test
+    fun run5FintechAcronymsChatSlangAndAiIdRestoration() {
+        val (engine, _) = buildEngine()
+        val run5Base = listOf(
+            "tms", "wacc", "edis", "ipo", "demat", "nrb", "mobank", "payoneer",
+            "cg", "nic", "bbc", "ktm", "mba", "gmc", "nid", "gces", "erc",
+            "indriver", "uae", "genz", "ceo", "cli", "macos", "claude", "xkb",
+            "capcut", "excel", "wayland", "zwj",
+            "ai", "id",
+        )
+        val run5Chat = listOf(
+            "xd", "shi", "gngs", "istg", "wassup", "tuff", "werent", "sis",
+            "vs", "pr", "acc", "sanima",
+        )
+
+        for (tok in run5Base + run5Chat) {
+            assertTrue("Expected $tok to stay Latin when chatKeepEnabled=true", engine.keepsLatin(tok))
+            assertEquals(tok, engine.transliterate(tok))
+        }
+        for (dropped in listOf("app", "computer", "file", "internet", "password", "video", "mobile", "see")) {
+            assertFalse("KEEP_DROP token $dropped must not be kept in Latin", engine.keepsLatin(dropped))
+        }
+        for (homo in listOf("can", "un", "wise", "peak")) {
+            assertFalse("Homograph $homo must not be kept in lowercase Latin", engine.keepsLatin(homo))
+        }
+
+        engine.chatKeepEnabled = false
+        for (tok in run5Base) {
+            assertTrue("Expected base token $tok to stay Latin when chatKeepEnabled=false", engine.keepsLatin(tok))
+            assertEquals(tok, engine.transliterate(tok))
+        }
+        for (tok in run5Chat) {
+            assertFalse("Expected chat token $tok to transliterate when chatKeepEnabled=false", engine.keepsLatin(tok))
+        }
+        assertEquals("पार", engine.transliterate("pr"))
+        assertEquals("अक्ष", engine.transliterate("acc"))
+    }
+
+    @Test
     fun hyphenatedKeepCompoundsAndNepaliReduplications() {
         val (engine, _) = buildEngine()
         val baseHyphen = listOf("gen-z", "wi-fi", "t-shirt", "pre-payment", "check-in", "e-commerce", "x-ray")
