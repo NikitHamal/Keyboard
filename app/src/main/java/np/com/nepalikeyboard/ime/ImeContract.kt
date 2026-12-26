@@ -185,6 +185,9 @@ enum class UndoKind {
 
     /** English-keep restoration applied to a voice transcript (one-tap revert to Devanagari). */
     VOICE_ENGLISH_KEEP,
+
+    /** Automatic spelling correction applied on Space or punctuation commit. */
+    AUTO_CORRECT,
 }
 
 /**
@@ -195,11 +198,11 @@ enum class UndoKind {
 @Immutable
 data class UndoSnapshot(
     val kind: UndoKind,
-    /** Text to restore: deleted substring for [UndoKind.SWIPE_DELETE], or original tool target for [UndoKind.WRITE_REPLACE]. */
+    /** Text to restore: deleted substring for [UndoKind.SWIPE_DELETE], original tool target for [UndoKind.WRITE_REPLACE], or the typed text for [UndoKind.AUTO_CORRECT]. */
     val originalText: String,
     /** Absolute start offset in the document where a writing-tool replacement was written. */
     val startOffset: Int = 0,
-    /** Replacement text written by a writing tool, used to verify the field before reverting. */
+    /** Replacement text written by a writing tool, voice restoration, or committed autocorrection plus its trailing separator, used to verify the field before reverting. */
     val replacementText: String = "",
     /** Length of the replacement text written into the field. */
     val replacementLength: Int = replacementText.length,
