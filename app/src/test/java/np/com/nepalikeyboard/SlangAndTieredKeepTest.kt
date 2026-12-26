@@ -359,6 +359,71 @@ class SlangAndTieredKeepTest {
     }
 
     @Test
+    fun run5PhoneticRulesAndChatDirectOverrides() {
+        val (engine, direct) = buildEngine()
+        assertEquals("garne", np.com.nepalikeyboard.tlm.altRoman("garnay"))
+        assertEquals("gare", np.com.nepalikeyboard.tlm.altRoman("garay"))
+        assertEquals("maile", np.com.nepalikeyboard.tlm.altRoman("mailay"))
+        assertEquals("le", np.com.nepalikeyboard.tlm.altRoman("lay"))
+        assertEquals("le", np.com.nepalikeyboard.tlm.altRoman("lae"))
+        assertEquals("prachande", np.com.nepalikeyboard.tlm.altRoman("prachandae"))
+        assertEquals("ay", np.com.nepalikeyboard.tlm.altRoman("ay"))
+        assertEquals("ae", np.com.nepalikeyboard.tlm.altRoman("ae"))
+        assertEquals("aay", np.com.nepalikeyboard.tlm.altRoman("aay"))
+
+        val phoneticExpected = listOf(
+            "lagya" to "लाग्या",
+            "vagya" to "भाग्य",
+            "hoo" to "हो",
+            "thyoo" to "थ्यो",
+            "garnay" to "गर्ने",
+            "garay" to "गरे",
+            "mailay" to "मैले",
+            "lay" to "ले",
+            "lae" to "ले",
+            "gyan" to "ज्ञान",
+            "bigyan" to "विज्ञान",
+            "phool" to "फूल",
+            "haroo" to "हरू",
+        )
+        for ((rom, dev) in phoneticExpected) {
+            val cands = engine.candidates(rom, n = 8)
+            assertTrue("Expected $dev in candidates for $rom, got $cands", dev in cands)
+        }
+
+        val directExpected = listOf(
+            "basira" to "बसिरा",
+            "gako" to "गएको",
+            "khate" to "खाते",
+            "buda" to "बुढा",
+            "aauta" to "एउटा",
+            "laaxa" to "लाछ",
+            "aaxa" to "आछ",
+            "hau" to "हौ",
+            "navako" to "नभएको",
+            "talai" to "तँलाई",
+            "thapachaina" to "थाहा पाछैन",
+            "bhandinu" to "भन्दिनु",
+            "gareni" to "गरे नि",
+            "gardinxu" to "गर्दिन्छु",
+            "vayexa" to "भएछ",
+            "tinaru" to "तिनीहरू",
+            "unaru" to "उनीहरू",
+            "sochira" to "सोचिरा",
+            "lagira" to "लागिरा",
+            "thacha" to "थाहा छ",
+        )
+        for ((rom, dev) in directExpected) {
+            assertEquals("Expected direct top-1 $dev for $rom", dev, direct[rom]?.firstOrNull())
+            val cands = engine.candidates(rom, n = 8)
+            assertTrue("Expected $dev in candidates for $rom, got $cands", dev in cands)
+        }
+        for (ambig in listOf("buda", "hau", "gako")) {
+            assertFalse("$ambig must remain unlocked", ambig in engine.definitive)
+        }
+    }
+
+    @Test
     fun keepStemSuffixSplittingAndInformalSuffixes() {
         val scoredTargets = ArrayList<String>()
         val spyNeural = object : Neural {

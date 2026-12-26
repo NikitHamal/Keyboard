@@ -150,7 +150,7 @@ final class TlmParityTests: XCTestCase {
         let loadResult = try await TlmLoader.load(from: dir)
         let engine = loadResult.engine
         XCTAssertNotNil(engine.prefixes, "Prefix table should load cleanly: \(loadResult.notes)")
-        XCTAssertEqual(engine.prefixes?.count, 4609)
+        XCTAssertEqual(engine.prefixes?.count, 4658)
 
         // Fingerprint & checksum validation
         var prefixBytes = try Data(contentsOf: dir.appendingPathComponent("prefixes.bin"))
@@ -859,6 +859,19 @@ final class TlmParityTests: XCTestCase {
         XCTAssertEqual(altRoman("4jana"), "charjana")
         XCTAssertEqual(altRoman("4k"), "4k")
         XCTAssertEqual(altRoman("mp3"), "mp3")
+        XCTAssertEqual(altRoman("garnay"), "garne")
+        XCTAssertEqual(altRoman("garay"), "gare")
+        XCTAssertEqual(altRoman("mailay"), "maile")
+        XCTAssertEqual(altRoman("lay"), "le")
+        XCTAssertEqual(altRoman("lae"), "le")
+        XCTAssertEqual(altRoman("prachandae"), "prachande")
+        XCTAssertEqual(altRoman("ay"), "ay")
+        XCTAssertEqual(altRoman("ae"), "ae")
+        XCTAssertEqual(altRoman("aay"), "aay")
+        XCTAssertEqual(TlmKeys.rkey("gyan"), TlmKeys.dkey("ज्ञान"))
+        XCTAssertEqual(TlmKeys.rkey("bigyan"), TlmKeys.dkey("विज्ञान"))
+        XCTAssertEqual(TlmKeys.rkey("phool"), TlmKeys.dkey("फूल"))
+        XCTAssertEqual(TlmKeys.rkey("haroo"), TlmKeys.dkey("हरू"))
     }
 
     // MARK: - GGUF v3 weight loader tests
@@ -1546,7 +1559,15 @@ final class TlmParityTests: XCTestCase {
             TlmLin.resetDequantizationCounters()
         }
 
-        // 1. TlmSeq2Seq.encode: s=11 must dequantize each of the 36 int8 matrices once (same as s=1).
+        // 1. TlmSeq2Seq.encode: s=11 must dequantize each int8 matrix once (same as s=1).
+        let d = m["d"] as! Int
+        let nEnc = m["enc"] as! Int
+        let nDec = m["dec"] as! Int
+        let ff = m["ff"] as! Int
+        let expectedEncCalls = nEnc * 6 + nDec * 2
+        let expectedEncRows = nEnc * (5 * d + ff) + nDec * (2 * d)
+        let expectedEncElems = nEnc * (4 * d * d + 2 * d * ff) + nDec * (2 * d * d)
+
         TlmLin.resetDequantizationCounters()
         _ = try net.encode([1], stale: nil)
         let enc1Calls = TlmLin.int8ProjectionCalls
@@ -1555,12 +1576,12 @@ final class TlmParityTests: XCTestCase {
 
         TlmLin.resetDequantizationCounters()
         let enc11 = try net.encode([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], stale: nil)
-        XCTAssertEqual(TlmLin.int8ProjectionCalls, 36, "Expected 36 int8 projection passes in encode")
+        XCTAssertEqual(TlmLin.int8ProjectionCalls, expectedEncCalls, "Expected \(expectedEncCalls) int8 projection passes in encode")
         XCTAssertEqual(TlmLin.int8ProjectionCalls, enc1Calls)
         XCTAssertEqual(TlmLin.dequantizedInt8Rows, enc1Rows)
         XCTAssertEqual(TlmLin.dequantizedInt8Elements, enc1Elems)
-        XCTAssertEqual(TlmLin.dequantizedInt8Rows, 11_776)
-        XCTAssertEqual(TlmLin.dequantizedInt8Elements, 3_670_016)
+        XCTAssertEqual(TlmLin.dequantizedInt8Rows, expectedEncRows)
+        XCTAssertEqual(TlmLin.dequantizedInt8Elements, expectedEncElems)
 
         // 2. TlmSeq2Seq.stepBatch / SwiftNeural.beam: k=5 active beams must perform 1 pass per int8 decoder layer.
         let r = net.newScr()
@@ -1578,7 +1599,7 @@ final class TlmParityTests: XCTestCase {
         XCTAssertEqual(TlmLin.int8ProjectionCalls, dec1Calls, "stepBatch dequantization calls must not scale with beam count")
         XCTAssertEqual(TlmLin.dequantizedInt8Rows, dec1Rows)
         XCTAssertEqual(TlmLin.dequantizedInt8Elements, dec1Elems)
-        XCTAssertGreaterThanOrEqual(TlmLin.int8ProjectionCalls, 24)
+        XCTAssertGreaterThanOrEqual(TlmLin.int8ProjectionCalls, nDec * 8)
 
         // Also verify full SwiftNeural.beam(k=5) matches step-by-step single-pass invariant.
         let neural = try SwiftNeural(
