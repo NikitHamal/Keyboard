@@ -45,7 +45,13 @@ public final class KeyboardPreferences: ObservableObject {
 
     private var defaults: UserDefaults
     private let usesExplicitDefaults: Bool
+    private let defaultsResolver: (Bool) -> UserDefaults
+    private var resolvedFullAccess: Bool?
     private var isReloading = false
+
+    internal var activeDefaults: UserDefaults {
+        defaults
+    }
 
     @Published public var theme: KeyboardTheme {
         didSet {
@@ -89,9 +95,16 @@ public final class KeyboardPreferences: ObservableObject {
         }
     }
 
-    private init(defaults: UserDefaults, usesExplicitDefaults: Bool) {
+    private init(
+        defaults: UserDefaults,
+        usesExplicitDefaults: Bool,
+        resolvedFullAccess: Bool?,
+        defaultsResolver: @escaping (Bool) -> UserDefaults
+    ) {
         self.defaults = defaults
         self.usesExplicitDefaults = usesExplicitDefaults
+        self.resolvedFullAccess = resolvedFullAccess
+        self.defaultsResolver = defaultsResolver
         self.theme = Self.readTheme(from: defaults)
         self.joinPadayog = Self.readJoinPadayog(from: defaults)
         self.chatKeepEnabled = Self.readChatKeepEnabled(from: defaults)
@@ -101,13 +114,30 @@ public final class KeyboardPreferences: ObservableObject {
     }
 
     public convenience init(defaults: UserDefaults) {
-        self.init(defaults: defaults, usesExplicitDefaults: true)
+        self.init(
+            defaults: defaults,
+            usesExplicitDefaults: true,
+            resolvedFullAccess: nil,
+            defaultsResolver: Self.resolvedDefaults(hasFullAccess:)
+        )
     }
 
     public convenience init(hasFullAccess: Bool = false) {
         self.init(
-            defaults: Self.resolvedDefaults(hasFullAccess: hasFullAccess),
-            usesExplicitDefaults: false
+            hasFullAccess: hasFullAccess,
+            defaultsResolver: Self.resolvedDefaults(hasFullAccess:)
+        )
+    }
+
+    internal convenience init(
+        hasFullAccess: Bool,
+        defaultsResolver: @escaping (Bool) -> UserDefaults
+    ) {
+        self.init(
+            defaults: defaultsResolver(hasFullAccess),
+            usesExplicitDefaults: false,
+            resolvedFullAccess: hasFullAccess,
+            defaultsResolver: defaultsResolver
         )
     }
 
@@ -124,8 +154,9 @@ public final class KeyboardPreferences: ObservableObject {
     }
 
     public func reload(hasFullAccess: Bool? = nil) {
-        if !usesExplicitDefaults, let hasFullAccess {
-            defaults = Self.resolvedDefaults(hasFullAccess: hasFullAccess)
+        if !usesExplicitDefaults, let hasFullAccess, resolvedFullAccess != hasFullAccess {
+            defaults = defaultsResolver(hasFullAccess)
+            resolvedFullAccess = hasFullAccess
         }
         let nextTheme = Self.readTheme(from: defaults)
         let nextJoinPadayog = Self.readJoinPadayog(from: defaults)
