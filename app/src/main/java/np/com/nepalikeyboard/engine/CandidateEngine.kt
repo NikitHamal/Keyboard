@@ -776,30 +776,25 @@ class CandidateEngine(
             if (lexicon != null) {
                 val isKnown = hasExactPersonalWord || lexicon.isKnownWord(lowercase)
 
-                // Active autocorrect target matches KeyboardController.resolveEnglishCommitPayload
-                // (unknown word, length >= 2, not a personal word, autocorrect enabled) and is
-                // pinned directly at slot 1 so the filled primary pill matches what Space commits.
-                if (autoCorrectEnabled && !isKnown && buffer.length >= 2) {
-                    val autoCorrectTarget = lexicon.bestAutoCorrection(buffer)
-                    if (autoCorrectTarget != null && !autoCorrectTarget.equals(buffer, ignoreCase = true)) {
-                        val targetLower = EnglishLexicon.asciiLowercase(autoCorrectTarget)
+                // (3) Bounded edit-distance corrections for unknown words (1–2 edits + transpositions).
+                //     A single fuzzyCorrections traversal feeds both the slot-1 autocorrect pill
+                //     (when autoCorrectEnabled) and the precomputed async commit target.
+                if (!isKnown && lowercase.length >= 2) {
+                    val corrections = lexicon.fuzzyCorrections(lowercase, maxDistance = 2, limit = LIMIT)
+                    autoCorrection = corrections.firstOrNull()?.let { EnglishLexicon.applyCase(buffer, it.word) }
+                    if (autoCorrectEnabled && autoCorrection != null && !autoCorrection.equals(buffer, ignoreCase = true)) {
+                        val targetLower = EnglishLexicon.asciiLowercase(autoCorrection)
                         seen.add(targetLower)
                         ranked.removeAll { EnglishLexicon.asciiLowercase(it.text) == targetLower }
                         if (result.size < maxCandidates) {
                             result += Candidate(
-                                text = autoCorrectTarget,
+                                text = autoCorrection,
                                 kind = CandidateKind.LEXICAL,
                                 score = Int.MAX_VALUE - 1,
                                 autoCorrect = true,
                             )
                         }
                     }
-                }
-
-                // (3) Bounded edit-distance corrections for unknown words (1–2 edits + transpositions).
-                if (!isKnown && lowercase.length >= 2) {
-                    val corrections = lexicon.fuzzyCorrections(lowercase, maxDistance = 2, limit = LIMIT)
-                    autoCorrection = corrections.firstOrNull()?.let { EnglishLexicon.applyCase(buffer, it.word) }
                     for (correction in corrections) {
                         val cased = EnglishLexicon.applyCase(buffer, correction.word)
                         if (cased.equals(buffer, ignoreCase = true)) continue

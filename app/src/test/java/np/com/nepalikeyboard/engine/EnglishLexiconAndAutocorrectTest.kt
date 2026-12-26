@@ -404,12 +404,22 @@ class EnglishLexiconAndAutocorrectTest {
     fun autoCorrectUndoSnapshotCapturesSpaceAndPunctuationAndSkipsSensitiveOrUnchanged() {
         val lexicon = loadBundledEnglishLexicon()
 
+        val learning = LearningRepository(context = null)
+        val tehCorrection = CandidateEngine.buildEnglishCandidateResult(
+            buffer = "teh",
+            previousWord = null,
+            lexicon = lexicon,
+            learning = learning,
+            personalWords = emptyList(),
+        ).autoCorrection
+
         // Space autocorrect captures original typed text and committed word + trailing space.
         val corrected = KeyboardController.resolveEnglishCommitPayload(
             buffer = "teh",
             correctedWord = null,
             allowAutoCorrect = true,
             lexicon = lexicon,
+            precomputedAutoCorrection = tehCorrection,
         )
         assertEquals("the", corrected)
         val spaceSnapshot = KeyboardController.buildAutoCorrectUndoSnapshot(
