@@ -598,6 +598,7 @@ internal class VoiceTypingManager(
     }
 
     private fun applyEnglishKeepIfNeeded(result: StreamChunkResult): StreamChunkResult {
+        if (result.englishKeepApplied) return result
         if (!isEnglishKeepEnabled() || result.text.isBlank()) return result
         if (result.englishKeepCount > 0 || result.originalDevanagariText != result.text) return result
         val keep = englishKeepPostprocessorProvider().apply(result.text)
@@ -606,6 +607,7 @@ internal class VoiceTypingManager(
             text = keep.text,
             originalDevanagariText = result.text,
             englishKeepCount = keep.replacementCount,
+            englishKeepApplied = true,
         )
     }
 
