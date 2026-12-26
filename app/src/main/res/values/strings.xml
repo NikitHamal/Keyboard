@@ -339,7 +339,6 @@
     <string name="engine_title">Typing engine</string>
     <string name="engine_model">On-device engine</string>
     <string name="engine_waiting">Loading…</string>
-    <string name="engine_ensemble">Ready (Enhanced)</string>
     <string name="engine_pro">Ready (Compact)</string>
     <string name="engine_count">%1$d built in · %2$d learned</string>
     <string name="engine_speed">Suggestion latency</string>

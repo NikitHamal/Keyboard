@@ -85,8 +85,6 @@ class CandidateEngine(
 
     private val requests = Channel<Request>(Channel.CONFLATED)
     private val latestGeneration = java.util.concurrent.atomic.AtomicLong(0)
-    @Volatile
-    private var pendingDeep = false
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -126,26 +124,12 @@ class CandidateEngine(
         }
     }
 
-    /**
-     * Phase 1 is cheap (lexicon + rescoring, no beam search) so the composing text and strip update within a few ms of
-     * the key press; phase 2 (beam search for unseen words) only runs if nobody typed meanwhile and aborts the moment
-     * somebody does.
-     */
     private fun processRoman(request: Request.Roman) {
         if (latestGeneration.get() != request.generation) return
-        pendingDeep = false
-        val shallow = handleRoman(request, deep = false)
+        val candidates = handleRoman(request)
         np.com.nepalikeyboard.util.TlmStats.record(System.nanoTime() - request.submittedAt)
-        val needsDeep = pendingDeep && latestGeneration.get() == request.generation
-        publish(request.generation, shallow, isFinal = !needsDeep)
-        post(request.generation, shallow, predictionOnly = false, isFinal = !needsDeep)
-        if (needsDeep) {
-            pendingDeep = false
-            val deep = handleRoman(request, deep = true)
-            np.com.nepalikeyboard.util.TlmStats.recordDeep(System.nanoTime() - request.submittedAt)
-            publish(request.generation, deep, isFinal = true)
-            post(request.generation, deep, predictionOnly = false, isFinal = true)
-        }
+        publish(request.generation, candidates, isFinal = true)
+        post(request.generation, candidates, predictionOnly = false, isFinal = true)
     }
 
     private fun publish(
@@ -304,7 +288,7 @@ class CandidateEngine(
         }
     }
 
-    private fun handleRoman(request: Request.Roman, deep: Boolean = true): List<Candidate> {
+    private fun handleRoman(request: Request.Roman): List<Candidate> {
         val buffer = request.buffer
         if (buffer.isEmpty()) return emptyList()
 
@@ -321,7 +305,7 @@ class CandidateEngine(
         val tlm = tlmProvider()
         if (tlm != null && isTlmWord(buffer)) {
             try {
-                return mergeUtilityCandidates(handleTlm(tlm, request, deep), utilityCandidates)
+                return mergeUtilityCandidates(handleTlm(tlm, request), utilityCandidates)
             } catch (error: TlmStale) {
                 throw error
             } catch (error: Throwable) {
@@ -432,16 +416,15 @@ class CandidateEngine(
     }
 
     /** TinyLM path: stage-1 ranked words, stage-2 context rerank, Padayog flags; literal chip first. */
-    private fun handleTlm(tlm: HybridEngine, request: Request.Roman, deep: Boolean): List<Candidate> {
+    private fun handleTlm(tlm: HybridEngine, request: Request.Roman): List<Candidate> {
         val buffer = request.buffer
         val generation = request.generation
         val suggestion = tlm.suggest(
-            request.leftContext, buffer, MAX_CANDIDATES - 1, deep = deep,
+            request.leftContext, buffer, MAX_CANDIDATES - 1,
             stale = { latestGeneration.get() != generation },
             cancelFlagPtr = np.com.nepalikeyboard.tlm.TlmTuning.cancelFlagPtr,
             expectedGen = generation,
         )
-        pendingDeep = !deep && suggestion.pending
         val keepLatin = tlm.keepsLatin(buffer) || learning.keepsLatin(buffer)
         val preferredOverride = if (keepLatin) null else learning.preferredRomanOverride(buffer)
         val base = buildTlmCandidates(
