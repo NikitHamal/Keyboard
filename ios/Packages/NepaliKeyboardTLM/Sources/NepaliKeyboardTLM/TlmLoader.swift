@@ -14,7 +14,7 @@ public enum TlmLoaderError: Error, CustomStringConvertible {
     }
 }
 
-/// Loads `HybridEngine` from packed assets (`s2s.q8_0.gguf`/`s2s.tlmw`, `ctx.q8_0.gguf`/`ctx.tlmw`, `prefixes.bin`, `lex_ne.tlx`, `lex_ne.tsv`, `direct_ne.tsv`, `config.json`, `vocab.json`, `ctx_vocab.txt`).
+/// Loads `HybridEngine` from packed assets (`s2s.q8_0.gguf`, `ctx.q8_0.gguf`, `prefixes.bin`, `lex_ne.tlx`, `lex_ne.tsv`, `direct_ne.tsv`, `config.json`, `vocab.json`, `ctx_vocab.txt`).
 /// Binary weight, lexicon, and prefix files are memory-mapped with `.mappedIfSafe` to stay well within iOS keyboard extension RAM limits.
 public enum TlmLoader {
     public struct LoadResult: @unchecked Sendable {
@@ -144,12 +144,7 @@ public enum TlmLoader {
         nEnc: Int,
         nDec: Int
     ) throws -> NeuralLoadOutcome {
-        let s2sData: Data
-        if let gguf = try? readData("s2s.q8_0.gguf") {
-            s2sData = gguf
-        } else {
-            s2sData = try readData("s2s.tlmw")
-        }
+        let s2sData = try readData("s2s.q8_0.gguf")
         let neural = try SwiftNeural(
             data: s2sData,
             vocabSrc: srcVocab,
@@ -179,12 +174,7 @@ public enum TlmLoader {
         while words.last?.isEmpty == true {
             words.removeLast()
         }
-        let ctxData: Data
-        if let gguf = try? readData("ctx.q8_0.gguf") {
-            ctxData = gguf
-        } else {
-            ctxData = try readData("ctx.tlmw")
-        }
+        let ctxData = try readData("ctx.q8_0.gguf")
         return try SwiftCtx(data: ctxData, words: words, heads: ctxHeads)
     }
 
@@ -322,6 +312,19 @@ public enum TlmLoader {
 
         var notes = lexOutcome.notes
 
+        let hybridCfg = (cfg["hybrid"] as? [String: Any]) ?? [:]
+        var freqTab: TlmFreqTab? = nil
+        if let freqName = hybridCfg["freq_tab"] as? String, !freqName.isEmpty {
+            do {
+                let freqData = try readData(freqName)
+                let parsed = try TlmFreqTab(data: freqData)
+                fingerprint.add(freqData)
+                freqTab = parsed
+            } catch {
+                notes.append("Frequency table unavailable, scoring with the lexicon: \(error)")
+            }
+        }
+
         // Preserve deterministic key ordering for suffixes (matching config.json).
         var suffixes: [(String, String)] = []
         if let sufDict = cfg["suffixes"] as? [String: String] {
@@ -332,7 +335,7 @@ public enum TlmLoader {
         let join = Set((cfg["join"] as? [String]) ?? [])
         let keep = Set((cfg["keep"] as? [String]) ?? [])
         let keepTiers = parseKeepTiers(cfg)
-        let params = TlmParams.fromConfig((cfg["hybrid"] as? [String: Any]) ?? [:])
+        let params = TlmParams.fromConfig(hybridCfg)
 
         let engine = HybridEngine(
             neural: neuralOutcome.neural,
@@ -347,6 +350,7 @@ public enum TlmLoader {
             chatKeepEnabled: chatKeepEnabled
         )
         engine.modelFingerprint = fingerprint.value
+        engine.freqTab = freqTab
         engine.definitive = directOutcome.definitive
 
         switch prefixesOutcome {

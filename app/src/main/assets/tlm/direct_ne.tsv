@@ -18,8 +18,10 @@ aath	आठ
 aauchha	आउँछ
 aauchhu	आउँछु
 aaunchhu	आउँछु
+aauta	एउटा
 aauxa	आउँछ
 aauxu	आउँछु
+aaxa	आछ	आएको छ
 aayena	आएन
 aayera	आएर
 aayerw	आएर
@@ -36,7 +38,7 @@ ahile	अहिले
 aile	अहिले
 aj	आज
 aja	आज
-ali	अली
+ali	अलि	अली
 alik	अलिक
 alikati	अलिकति
 ama	आमा
@@ -45,6 +47,7 @@ angreji	अङ्ग्रेजी	अंग्रेजी
 ani	अनि
 ank	अङ्क	अंक
 anka	अङ्क
+app	एप
 artha	अर्थ
 aru	अरू
 arulai	अरूलाई
@@ -61,7 +64,7 @@ bahini	बहिनी
 baira	बाहिर
 bajai	बज्यै
 bajar	बजार
-baje	बाजे
+baje	बजे	बाजे
 bakya	वाक्य
 banako	बनाएको	बनाको
 banayera	बनाएर
@@ -72,6 +75,7 @@ barsha	वर्ष
 bascha	बस्छ
 baserw	बसेर
 basesi	बसेपछि
+basira	बसिरा	बसिरहेको
 basnus	बस्नुस्
 basyo	बस्यो
 bata	बाट
@@ -94,6 +98,7 @@ bhaktapur	भक्तपुर
 bhanchhu	भन्छु
 bhanda	भन्दा
 bhandai	भन्दै
+bhandinu	भन्दिनु	भनिदिनु
 bhane	भने
 bhanera	भनेर
 bhanichey	भनिछे
@@ -130,6 +135,7 @@ block	ब्लक
 bro	ब्रो
 bua	बुवा
 buba	बुबा
+buda	बुढा	बुडा	बुँदा
 bujhchhu	बुझ्छु
 bujhe	बुझे
 bujhinchha	बुझिन्छ
@@ -257,6 +263,7 @@ gaich	गाइज
 gaisinna	गइसिन्न
 gaisya	गइस्यो
 gaiz	गाइज
+gako	गएको	गको	गाको
 game	गेम
 gana	गाना	गान
 ganit	गणित
@@ -268,8 +275,10 @@ garchhu	गर्छु
 gardai	गर्दै
 gardina	गर्दिन
 gardinu	गरिदिनु
+gardinxu	गर्दिन्छु	गरिदिन्छु
 gardiyo	गरिदियो
 gareko	गरेको
+gareni	गरे नि	गरेपनि
 garera	गरेर
 garerw	गरेर
 garesi	गरेपछि
@@ -341,6 +350,7 @@ hasne	हाँस्ने
 hass	हस्
 hasyau	हाँस्यौ	हाँस्यौँ
 hasyo	हाँस्यो
+hau	हौ	हाउ	हुँ
 hehe	हेहे
 hello	हेलो
 hera	हेर
@@ -422,6 +432,7 @@ khai	खै
 khana	खाना
 khanchhu	खान्छु
 khanxu	खान्छु
+khate	खाते	खटाए
 khatra	खतरा
 khayena	खाएन
 khayera	खाएर
@@ -435,7 +446,7 @@ khtra	!खतरा
 khushi	खुसी
 khusi	खुसी
 khusii	खुसी
-ki	की	कि
+ki	कि	की
 kina	किन
 kinabhane	किनभने
 kine	किने
@@ -456,8 +467,10 @@ kun	कुन
 kunai	कुनै
 la	ल
 laagchha	लाग्छ
+laaxa	लाछ	लाग्छ
 lae	ले	लाए	लाई
 lagchha	लाग्छ
+lagira	लागिरा	लागिरहेको
 lagni	लाग्ने	लाग्नी
 lagxa	लाग्छ
 lagyo	लाग्यो
@@ -529,6 +542,7 @@ naramro	नराम्रो
 natak	नाटक
 natija	नतिजा
 nau	नौ
+navako	नभएको	नभको
 navan	नभन
 nayaa	नयाँ
 nepal	नेपाल
@@ -720,6 +734,7 @@ skul	स्कुल
 skulma	स्कुलमा
 smart	स्मार्ट
 so	सो
+sochira	सोचिरा	सोचिरहेको
 song	सङ	सङ्ग
 sorry	सरी
 sthi	साथी
@@ -741,6 +756,7 @@ ta	त
 tada	टाढा
 taevayera	त्यही भएर
 taha6ina	थाहा छैन
+talai	तँलाई	तलाई
 tapai	तपाईं
 tapaiharu	तपाईंहरू
 tapaiko	तपाईंको
@@ -772,7 +788,9 @@ testo	त्यस्तो
 teta	त्यता
 teti	त्यति
 tetro	त्यत्रो
+thacha	थाहा छ
 thank	थ्यांक
+thapachaina	थाहा पाछैन	थाहा पाएको छैन
 thaxa	थाहा छ
 thaxaina	थाहा छैन
 thea	थिएँ
@@ -797,6 +815,7 @@ timlai	तिमीलाई	टिमलाई
 timle	तिमीले
 timro	तिम्रो
 tin	तीन
+tinaru	तिनीहरू
 tis	तीस
 tiyoo	थियो
 tme	तिमी
@@ -819,6 +838,7 @@ tymley	तिमीले
 tyo	त्यो
 u	ऊ
 udaharan	उदाहरण
+unaru	उनीहरू
 unko	उनको
 unlai	उनलाई
 unle	उनले
@@ -869,6 +889,7 @@ vayeni	भए नि
 vayera	भएर
 vayerw	भएर
 vayesi	भएपछि
+vayexa	भएछ
 vayo	भयो
 vet	भेट
 vetyo	भेट्यो
