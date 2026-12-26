@@ -156,6 +156,7 @@ internal class KeyboardController(
         onSessionStarted = { runtime.onAsrSessionStarted() },
         onSessionEnded = { runtime.onAsrSessionEnded() },
     )
+    val voiceMeterLevel: StateFlow<Float> = voiceManager.meterLevel
 
     private var handwriting = HandwritingState()
     private val handwritingManager = np.com.nepalikeyboard.handwriting.HandwritingManager(

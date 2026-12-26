@@ -46,12 +46,10 @@
 
     <string name="handwriting_title">हस्तलेखन</string>
     <string name="handwriting_status_ready">देवनागरीमा लेख्नुहोस्</string>
-    <string name="handwriting_status_error">हस्तलेखन त्रुटि</string>
     <string name="handwriting_canvas_description">देवनागरी हस्तलेखन प्याड</string>
     <string name="handwriting_hint_draw">यहाँ देवनागरी अक्षर लेख्नुहोस्…</string>
     <string name="handwriting_undo">अन्तिम रेखा हटाउनुहोस्</string>
     <string name="handwriting_clear">प्याड सफा गर्नुहोस्</string>
-    <string name="handwriting_error_recognition">रेखाहरू पहिचान गर्न सकिएन। प्याड सफा गरेर फेरि लेख्नुहोस्।</string>
 
     <string name="voice_title">भ्वाइस टाइपिङ</string>
     <string name="voice_status_download_needed">मोडेल डाउनलोड भएको छैन</string>

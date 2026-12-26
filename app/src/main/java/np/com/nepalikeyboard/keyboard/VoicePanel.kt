@@ -4,6 +4,7 @@ import androidx.annotation.StringRes
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -42,7 +43,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -121,6 +129,7 @@ fun VoicePanel(
     state: ImeUiState,
     sink: KeyboardActionSink,
     modifier: Modifier = Modifier,
+    voiceMeterLevel: StateFlow<Float> = IdleVoiceMeterFlow,
 ) {
     val tokens = LocalKeyboardTokens.current
     val voice = state.voice
@@ -450,7 +459,7 @@ fun VoicePanel(
                     ) {
                         if (voice.status == VoiceStatus.LISTENING) {
                             VoiceWaveformBars(
-                                meterLevel = voice.meterLevel,
+                                voiceMeterLevel = voiceMeterLevel,
                                 isSpeaking = voice.isSpeaking,
                                 tokens = tokens,
                             )
@@ -544,7 +553,7 @@ fun VoicePanel(
             ) {
                 if (voice.status == VoiceStatus.LISTENING && voice.partialText.isNotEmpty()) {
                     VoiceWaveformBars(
-                        meterLevel = voice.meterLevel,
+                        voiceMeterLevel = voiceMeterLevel,
                         isSpeaking = voice.isSpeaking,
                         tokens = tokens,
                         compact = true,
@@ -556,7 +565,7 @@ fun VoicePanel(
                     status = voice.status,
                     isListening = isListening,
                     permissionPermanentlyDenied = voice.permissionPermanentlyDenied,
-                    meterLevel = voice.meterLevel,
+                    voiceMeterLevel = voiceMeterLevel,
                     tokens = tokens,
                     onClick = {
                         when (voice.status) {
@@ -589,36 +598,49 @@ fun VoicePanel(
     }
 }
 
+private val CompactWaveformWeights = floatArrayOf(0.55f, 0.95f, 0.7f, 1.0f, 0.6f)
+private val RegularWaveformWeights = floatArrayOf(0.4f, 0.7f, 1.0f, 0.85f, 1.0f, 0.7f, 0.45f)
+
 @Composable
 private fun VoiceWaveformBars(
-    meterLevel: Float,
+    voiceMeterLevel: StateFlow<Float>,
     isSpeaking: Boolean,
     tokens: KeyboardTokens,
     compact: Boolean = false,
 ) {
-    val smoothed by animateFloatAsState(
+    val meterLevel by voiceMeterLevel.collectAsStateWithLifecycle()
+    val smoothedState = animateFloatAsState(
         targetValue = meterLevel.coerceIn(0f, 1f),
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioNoBouncy),
         label = "voiceMeter",
     )
-    val weights = if (compact) floatArrayOf(0.55f, 0.95f, 0.7f, 1.0f, 0.6f) else floatArrayOf(0.4f, 0.7f, 1.0f, 0.85f, 1.0f, 0.7f, 0.45f)
-    val maxHeightDp = if (compact) 22f else 30f
+    val weights = if (compact) CompactWaveformWeights else RegularWaveformWeights
+    val barWidthDp = if (compact) 3.dp else 4.dp
+    val barGapDp = if (compact) 3.dp else 4.dp
+    val maxHeightDp = if (compact) 22.dp else 30.dp
+    val totalWidthDp = barWidthDp * weights.size + barGapDp * (weights.size - 1)
     val barColor = if (isSpeaking) tokens.suggestionChipSelected else tokens.iconTint
 
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 4.dp),
-        modifier = Modifier.height(maxHeightDp.dp),
+    Canvas(
+        modifier = Modifier.size(width = totalWidthDp, height = maxHeightDp),
     ) {
+        val smoothed = smoothedState.value
+        val barWidthPx = barWidthDp.toPx()
+        val barGapPx = barGapDp.toPx()
+        val maxHeightPx = size.height
+        val cornerRadius = CornerRadius(barWidthPx / 2f, barWidthPx / 2f)
+        var x = 0f
         for (w in weights) {
             val fraction = (0.18f + smoothed * 0.82f * w).coerceIn(0.18f, 1f)
-            Box(
-                modifier = Modifier
-                    .width(if (compact) 3.dp else 4.dp)
-                    .height((maxHeightDp * fraction).dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(barColor),
+            val barHeightPx = maxHeightPx * fraction
+            val top = (maxHeightPx - barHeightPx) / 2f
+            drawRoundRect(
+                color = barColor,
+                topLeft = Offset(x, top),
+                size = Size(barWidthPx, barHeightPx),
+                cornerRadius = cornerRadius,
             )
+            x += barWidthPx + barGapPx
         }
     }
 }
@@ -628,7 +650,7 @@ private fun VoicePrimaryMicButton(
     status: VoiceStatus,
     isListening: Boolean,
     permissionPermanentlyDenied: Boolean,
-    meterLevel: Float,
+    voiceMeterLevel: StateFlow<Float>,
     tokens: KeyboardTokens,
     onClick: () -> Unit,
 ) {
@@ -653,7 +675,6 @@ private fun VoicePrimaryMicButton(
         status == VoiceStatus.PERMISSION_REQUIRED -> Icons.Filled.MicOff
         else -> Icons.Filled.Mic
     }
-    val haloAlpha = if (isListening) (0.18f + meterLevel * 0.35f).coerceIn(0.18f, 0.55f) else 0f
     val enabled = status != VoiceStatus.PROCESSING
 
     Box(
@@ -699,17 +720,31 @@ private fun VoicePrimaryMicButton(
                 color = tokens.suggestionChipSelectedText,
                 maxLines = 1,
             )
-            if (haloAlpha > 0f) {
+            if (isListening) {
                 Spacer(Modifier.width(2.dp))
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(tokens.suggestionChipSelectedText.copy(alpha = haloAlpha + 0.4f)),
+                VoiceMicMeterDot(
+                    voiceMeterLevel = voiceMeterLevel,
+                    color = tokens.suggestionChipSelectedText,
                 )
             }
         }
     }
+}
+
+@Composable
+private fun VoiceMicMeterDot(
+    voiceMeterLevel: StateFlow<Float>,
+    color: Color,
+) {
+    val meterLevelState = voiceMeterLevel.collectAsStateWithLifecycle()
+    Box(
+        modifier = Modifier
+            .size(8.dp)
+            .drawBehind {
+                val haloAlpha = (0.18f + meterLevelState.value * 0.35f).coerceIn(0.18f, 0.55f)
+                drawCircle(color = color.copy(alpha = haloAlpha + 0.4f))
+            },
+    )
 }
 
 @Composable
