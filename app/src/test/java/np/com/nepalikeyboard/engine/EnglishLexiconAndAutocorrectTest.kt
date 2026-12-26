@@ -194,8 +194,24 @@ class EnglishLexiconAndAutocorrectTest {
     @Test
     fun resolveEnglishCommitPayloadHonorsAutoCorrectKnownWordsAndPersonalWords() {
         val lexicon = loadBundledEnglishLexicon()
+        val learning = LearningRepository(context = null)
 
-        // Autocorrect ON fixes unknown typos with preserved case
+        val tehCorrection = CandidateEngine.buildEnglishCandidateResult(
+            buffer = "Teh",
+            previousWord = null,
+            lexicon = lexicon,
+            learning = learning,
+            personalWords = emptyList(),
+        ).autoCorrection
+        val recieveCorrection = CandidateEngine.buildEnglishCandidateResult(
+            buffer = "RECIEVE",
+            previousWord = null,
+            lexicon = lexicon,
+            learning = learning,
+            personalWords = emptyList(),
+        ).autoCorrection
+
+        // Autocorrect ON fixes unknown typos with preserved case using precomputed worker target
         assertEquals(
             "The",
             KeyboardController.resolveEnglishCommitPayload(
@@ -203,6 +219,7 @@ class EnglishLexiconAndAutocorrectTest {
                 correctedWord = null,
                 allowAutoCorrect = true,
                 lexicon = lexicon,
+                precomputedAutoCorrection = tehCorrection,
             ),
         )
         assertEquals(
@@ -212,10 +229,23 @@ class EnglishLexiconAndAutocorrectTest {
                 correctedWord = null,
                 allowAutoCorrect = true,
                 lexicon = lexicon,
+                precomputedAutoCorrection = recieveCorrection,
             ),
         )
 
-        // Autocorrect OFF commits literal
+        // When worker has not published a correction yet, commits literal without invoking bestAutoCorrection
+        assertEquals(
+            "Teh",
+            KeyboardController.resolveEnglishCommitPayload(
+                buffer = "Teh",
+                correctedWord = null,
+                allowAutoCorrect = true,
+                lexicon = lexicon,
+                precomputedAutoCorrection = null,
+            ),
+        )
+
+        // Autocorrect OFF commits literal even if a precomputed target exists
         assertEquals(
             "Teh",
             KeyboardController.resolveEnglishCommitPayload(
@@ -223,6 +253,7 @@ class EnglishLexiconAndAutocorrectTest {
                 correctedWord = null,
                 allowAutoCorrect = false,
                 lexicon = lexicon,
+                precomputedAutoCorrection = tehCorrection,
             ),
         )
 
@@ -234,6 +265,7 @@ class EnglishLexiconAndAutocorrectTest {
                 correctedWord = null,
                 allowAutoCorrect = true,
                 lexicon = lexicon,
+                precomputedAutoCorrection = "hallo",
             ),
         )
         assertEquals(
@@ -243,6 +275,7 @@ class EnglishLexiconAndAutocorrectTest {
                 correctedWord = null,
                 allowAutoCorrect = true,
                 lexicon = lexicon,
+                precomputedAutoCorrection = "Night",
                 isPersonalWord = { it.equals("Nikit", ignoreCase = true) },
             ),
         )
@@ -255,6 +288,7 @@ class EnglishLexiconAndAutocorrectTest {
                 correctedWord = "teh",
                 allowAutoCorrect = true,
                 lexicon = lexicon,
+                precomputedAutoCorrection = "the",
             ),
         )
     }

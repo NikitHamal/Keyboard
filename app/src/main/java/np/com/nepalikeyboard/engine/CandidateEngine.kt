@@ -39,6 +39,7 @@ class CandidateEngine(
     private val tlmProvider: () -> HybridEngine? = { null },
     private val englishLexiconProvider: () -> EnglishLexicon? = { null },
     private val callback: Callback,
+    private val postToMain: ((() -> Unit) -> Unit)? = null,
 ) {
 
     /** Implemented by the IME controller; always invoked on the main thread. */
@@ -84,7 +85,12 @@ class CandidateEngine(
     private val mainHandler = Handler(Looper.getMainLooper())
 
     /** The newest result the worker finished, readable from any thread (see [awaitPublished]). */
-    private class Published(val generation: Long, val candidates: List<Candidate>, val isFinal: Boolean)
+    private class Published(
+        val generation: Long,
+        val candidates: List<Candidate>,
+        val isFinal: Boolean,
+        val englishAutoCorrection: String? = null,
+    )
 
     @Volatile
     private var published: Published? = null
@@ -136,10 +142,15 @@ class CandidateEngine(
         }
     }
 
-    private fun publish(generation: Long, candidates: List<Candidate>, isFinal: Boolean) {
+    private fun publish(
+        generation: Long,
+        candidates: List<Candidate>,
+        isFinal: Boolean,
+        englishAutoCorrection: String? = null,
+    ) {
         publishLock.lock()
         try {
-            published = Published(generation, candidates, isFinal)
+            published = Published(generation, candidates, isFinal, englishAutoCorrection)
             publishedChanged.signalAll()
         } finally {
             publishLock.unlock()
@@ -154,6 +165,16 @@ class CandidateEngine(
     fun isFinal(generation: Long): Boolean {
         val p = published ?: return false
         return p.generation == generation && p.isFinal
+    }
+
+    /**
+     * Returns the precomputed case-preserved English fuzzy autocorrect target for [generation]
+     * if the worker has already published a final result for that generation, or null otherwise.
+     * Lock-free and non-blocking; safe to read on the main thread.
+     */
+    fun publishedEnglishAutoCorrection(generation: Long): String? {
+        val p = published ?: return null
+        return if (p.generation == generation && p.isFinal) p.englishAutoCorrection else null
     }
 
     fun awaitPublished(generation: Long, timeoutMs: Long): List<Candidate>? {
@@ -199,9 +220,14 @@ class CandidateEngine(
 
     private fun processEnglish(request: Request.English) {
         if (latestGeneration.get() != request.generation) return
-        val candidates = handleEnglish(request)
-        publish(request.generation, candidates, isFinal = true)
-        post(request.generation, candidates, predictionOnly = false, isFinal = true)
+        val result = handleEnglish(request)
+        publish(
+            generation = request.generation,
+            candidates = result.candidates,
+            isFinal = true,
+            englishAutoCorrection = result.autoCorrection,
+        )
+        post(request.generation, result.candidates, predictionOnly = false, isFinal = true)
     }
 
     /** Queues work for an English buffer (offline English lexicon + personal shortcuts). Never blocks. */
@@ -255,7 +281,13 @@ class CandidateEngine(
 
     /** Hands a result to the main thread without making the worker wait for it. */
     private fun post(generation: Long, candidates: List<Candidate>, predictionOnly: Boolean, isFinal: Boolean) {
-        mainHandler.post { callback.onCandidatesReady(generation, candidates, predictionOnly, isFinal) }
+        val deliver = { callback.onCandidatesReady(generation, candidates, predictionOnly, isFinal) }
+        val customPoster = postToMain
+        if (customPoster != null) {
+            customPoster(deliver)
+        } else {
+            mainHandler.post(deliver)
+        }
     }
 
     private fun handleRoman(request: Request.Roman, deep: Boolean = true): List<Candidate> {
@@ -395,9 +427,9 @@ class CandidateEngine(
         )
     }
 
-    private fun handleEnglish(request: Request.English): List<Candidate> {
+    private fun handleEnglish(request: Request.English): EnglishCandidateResult {
         val buffer = request.buffer
-        if (buffer.isEmpty()) return emptyList()
+        if (buffer.isEmpty()) return EnglishCandidateResult(emptyList(), autoCorrection = null)
         val utilityCandidates = if (request.smartUtilitiesEnabled) {
             UtilityEngine.match(
                 buffer = buffer,
@@ -407,13 +439,16 @@ class CandidateEngine(
         } else {
             emptyList()
         }
-        val base = buildEnglishCandidates(
+        val base = buildEnglishCandidateResult(
             buffer = buffer,
             previousWord = request.previousWord,
             lexicon = englishLexiconProvider(),
             learning = learning,
         )
-        return mergeUtilityCandidates(base, utilityCandidates)
+        return EnglishCandidateResult(
+            candidates = mergeUtilityCandidates(base.candidates, utilityCandidates),
+            autoCorrection = base.autoCorrection,
+        )
     }
 
     private fun handlePrediction(request: Request.Prediction): List<Candidate> {
@@ -589,6 +624,11 @@ class CandidateEngine(
 
         private val BY_SCORE_DESCENDING = Comparator<Candidate> { a, b -> b.score.compareTo(a.score) }
 
+        internal data class EnglishCandidateResult(
+            val candidates: List<Candidate>,
+            val autoCorrection: String?,
+        )
+
         /**
          * Pure offline English candidate builder combining:
          *  1. literal input pinned in slot 0;
@@ -603,8 +643,29 @@ class CandidateEngine(
             learning: LearningRepository,
             personalWords: List<np.com.nepalikeyboard.data.PersonalWord> = learning.personalState.value,
             maxCandidates: Int = MAX_CANDIDATES,
-        ): List<Candidate> {
-            if (buffer.isEmpty()) return emptyList()
+        ): List<Candidate> = buildEnglishCandidateResult(
+            buffer = buffer,
+            previousWord = previousWord,
+            lexicon = lexicon,
+            learning = learning,
+            personalWords = personalWords,
+            maxCandidates = maxCandidates,
+        ).candidates
+
+        /**
+         * Builds the English candidate list and captures the top case-preserved fuzzy correction target
+         * from a single [EnglishLexicon.fuzzyCorrections] traversal so Space/punctuation commits can
+         * reuse it without touching the trie on the main thread.
+         */
+        internal fun buildEnglishCandidateResult(
+            buffer: String,
+            previousWord: String?,
+            lexicon: EnglishLexicon?,
+            learning: LearningRepository,
+            personalWords: List<np.com.nepalikeyboard.data.PersonalWord> = learning.personalState.value,
+            maxCandidates: Int = MAX_CANDIDATES,
+        ): EnglishCandidateResult {
+            if (buffer.isEmpty()) return EnglishCandidateResult(emptyList(), autoCorrection = null)
             val lowercase = EnglishLexicon.asciiLowercase(buffer)
             val result = ArrayList<Candidate>(maxCandidates)
             val seen = HashSet<String>(maxCandidates * 2)
@@ -645,12 +706,15 @@ class CandidateEngine(
                 )
             }
 
+            var autoCorrection: String? = null
             if (lexicon != null) {
                 val isKnown = hasExactPersonalWord || lexicon.isKnownWord(lowercase)
 
                 // (3) Bounded edit-distance corrections for unknown words (1–2 edits + transpositions).
                 if (!isKnown && lowercase.length >= 2) {
-                    for (correction in lexicon.fuzzyCorrections(lowercase, maxDistance = 2, limit = LIMIT)) {
+                    val corrections = lexicon.fuzzyCorrections(lowercase, maxDistance = 2, limit = LIMIT)
+                    autoCorrection = corrections.firstOrNull()?.let { EnglishLexicon.applyCase(buffer, it.word) }
+                    for (correction in corrections) {
                         val cased = EnglishLexicon.applyCase(buffer, correction.word)
                         if (cased.equals(buffer, ignoreCase = true)) continue
                         if (!seen.add(correction.word)) continue
@@ -691,7 +755,7 @@ class CandidateEngine(
                 if (result.size >= maxCandidates) break
                 result += candidate
             }
-            return result
+            return EnglishCandidateResult(candidates = result, autoCorrection = autoCorrection)
         }
 
         private fun englishBigramScore(
