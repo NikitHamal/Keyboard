@@ -961,11 +961,17 @@ internal class KeyboardController(
         val roman = composer.romanText()
         val editor = host.editorDescriptor
         if (mode == KeyboardMode.ENGLISH) {
+            val precomputedCorrection = if (submittedRoman == roman && submittedGeneration == generation) {
+                engine.publishedEnglishAutoCorrection(submittedGeneration)
+            } else {
+                null
+            }
             val payload = resolveEnglishCommitPayload(
                 buffer = roman,
                 correctedWord = correctedWord,
                 allowAutoCorrect = transliterate && snapshot.autoCorrect && editor.autoCorrectAllowed,
                 lexicon = runtime.englishLexicon,
+                precomputedAutoCorrection = precomputedCorrection,
                 isPersonalWord = ::isPersonalEnglishWord,
             )
             composer.commitComposition(ic, payload, addSpaceAfter = addSpaceAfter)
@@ -1095,11 +1101,20 @@ internal class KeyboardController(
 
     /** True when the worker has not yet produced its final answer for the word on screen. */
     private fun shouldDeferSpace(): Boolean {
-        if (mode == KeyboardMode.ENGLISH) return false
-        if (!snapshot.autoTransliterate) return false
-        if (runtime.tlm == null || host.editorDescriptor.sensitive) return false
         val roman = composer.romanText()
         if (submittedRoman != roman || submittedGeneration != generation) return false
+        if (mode == KeyboardMode.ENGLISH) {
+            return shouldDeferEnglishSpace(
+                buffer = roman,
+                autoCorrect = snapshot.autoCorrect,
+                editor = host.editorDescriptor,
+                lexicon = runtime.englishLexicon,
+                isPersonalWord = ::isPersonalEnglishWord,
+                isFinal = engine.isFinal(generation),
+            )
+        }
+        if (!snapshot.autoTransliterate) return false
+        if (runtime.tlm == null || host.editorDescriptor.sensitive) return false
         for (c in roman) if (!(c in 'a'..'z' || c in 'A'..'Z' || c == '\'')) return false
         if (keepsLatin(roman)) return false
         return !engine.isFinal(generation)
@@ -1400,8 +1415,16 @@ internal class KeyboardController(
     private fun refreshCandidates() {
         val editor = host.editorDescriptor
         val romanComposing = composer.hasRomanInput && !editor.sensitive
-        // Hidden suggestion strip still runs the model for the word being typed in Roman mode so Space commits TinyLM spelling.
-        if (editor.sensitive || (!snapshot.showSuggestions && !(romanComposing && mode == KeyboardMode.ROMAN))) {
+        // Hidden suggestion strip still runs the worker for Roman transliteration and English autocorrect.
+        if (!shouldSubmitCandidates(
+                editorSensitive = editor.sensitive,
+                showSuggestions = snapshot.showSuggestions,
+                romanComposing = romanComposing,
+                mode = mode,
+                autoCorrect = snapshot.autoCorrect,
+                editorAutoCorrectAllowed = editor.autoCorrectAllowed,
+            )
+        ) {
             generation++
             candidates = emptyList()
             candidatesLoading = false
@@ -2819,17 +2842,51 @@ internal class KeyboardController(
             }
         }
 
+        internal fun shouldSubmitCandidates(
+            editorSensitive: Boolean,
+            showSuggestions: Boolean,
+            romanComposing: Boolean,
+            mode: KeyboardMode,
+            autoCorrect: Boolean,
+            editorAutoCorrectAllowed: Boolean,
+        ): Boolean {
+            if (editorSensitive) return false
+            if (showSuggestions) return true
+            if (!romanComposing) return false
+            return when (mode) {
+                KeyboardMode.ROMAN -> true
+                KeyboardMode.ENGLISH -> autoCorrect && editorAutoCorrectAllowed
+                KeyboardMode.NATIVE -> false
+            }
+        }
+
+        internal fun shouldDeferEnglishSpace(
+            buffer: String,
+            autoCorrect: Boolean,
+            editor: EditorDescriptor,
+            lexicon: EnglishLexicon?,
+            isPersonalWord: (String) -> Boolean = { false },
+            isFinal: Boolean,
+        ): Boolean {
+            if (isFinal) return false
+            if (!autoCorrect || editor.sensitive || !editor.autoCorrectAllowed) return false
+            if (lexicon == null || buffer.length < 2) return false
+            if (lexicon.isKnownWord(buffer) || isPersonalWord(buffer)) return false
+            return true
+        }
+
         internal fun resolveEnglishCommitPayload(
             buffer: String,
             correctedWord: String?,
             allowAutoCorrect: Boolean,
             lexicon: EnglishLexicon?,
+            precomputedAutoCorrection: String? = null,
             isPersonalWord: (String) -> Boolean = { false },
         ): String {
             if (correctedWord != null) return correctedWord
             if (!allowAutoCorrect || lexicon == null || buffer.length < 2) return buffer
             if (lexicon.isKnownWord(buffer) || isPersonalWord(buffer)) return buffer
-            return lexicon.bestAutoCorrection(buffer) ?: buffer
+            return precomputedAutoCorrection ?: buffer
         }
 
         private fun EditorKind.isNumericPadKind(): Boolean = when (this) {
