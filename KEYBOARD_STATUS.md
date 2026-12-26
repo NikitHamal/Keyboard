@@ -139,3 +139,10 @@ The JVM replay used 47 upstream Byakaran sentences and 887 incremental suggestio
 - Synced `TlmEngine.kt` with upstream `model/hybrid.py` / `docs/tlm.js`: added `ctx_temp`, `ctx_min_lp`, and `join_hon` config support, and fixed `ctxPass()` OOV floor to use `min` (not `max`) of known candidate log-probs.
 - Regenerated `app/src/main/assets/tlm/prefixes.bin` (1,618,601 bytes) for `v8_compact` and verified with `LexiconCheckKt`, `RuntimeCheckKt`, `HarnessKt`, `tools/pack_tlm.py --check`, `tools/verify_transliteration.py --coverage`, and Gradle unit/release/native builds.
 
+## Engine v11 Tiny
+- `s2s.q8_0.gguf` 6.4 -> 3.2 MB, plus `freq_ne.bin` (how common a spelling is, 2.4 MB) read by `TlmFreqTab`. All engine assets together 16.8 -> 15.7 MB.
+- A word typed on its own keeps its curated spelling (`garye` गरेँ). Numbers and Latin words next to a word count as context (`6:30 baje` बजे).
+- `ali`, `baje` and `ki` suggest the common word first (अलि, बजे, कि).
+- `prefixes.bin` regenerated (fingerprint version 3). `tools/sync_tlm.sh` copies the new files and leaves the keyboard's own `lex_ne.tsv` alone.
+- Compared with the previous engine: short chat 77.0 -> 87.6 % exact, chat sentences 53.8 -> 60.1 %, JVM word ranking 66 -> 31 ms median. Long formal paragraphs are slightly worse (word error 6.1 -> 6.6 %).
+- iOS `NepaliKeyboardTLM` mirrors `TlmFreqTab` with memory-mapped `freq_ne.bin` (`.mappedIfSafe`) and fingerprint version 3 validation.

@@ -357,5 +357,300 @@ class SlangAndTieredKeepTest {
         assertEquals("vet", np.com.nepalikeyboard.tlm.altRoman("vet"))
         assertEquals("vip", np.com.nepalikeyboard.tlm.altRoman("vip"))
     }
+
+    @Test
+    fun run5PhoneticRulesAndChatDirectOverrides() {
+        val (engine, direct) = buildEngine()
+        assertEquals("garne", np.com.nepalikeyboard.tlm.altRoman("garnay"))
+        assertEquals("gare", np.com.nepalikeyboard.tlm.altRoman("garay"))
+        assertEquals("maile", np.com.nepalikeyboard.tlm.altRoman("mailay"))
+        assertEquals("le", np.com.nepalikeyboard.tlm.altRoman("lay"))
+        assertEquals("le", np.com.nepalikeyboard.tlm.altRoman("lae"))
+        assertEquals("prachande", np.com.nepalikeyboard.tlm.altRoman("prachandae"))
+        assertEquals("ay", np.com.nepalikeyboard.tlm.altRoman("ay"))
+        assertEquals("ae", np.com.nepalikeyboard.tlm.altRoman("ae"))
+        assertEquals("aay", np.com.nepalikeyboard.tlm.altRoman("aay"))
+
+        val phoneticExpected = listOf(
+            "lagya" to "लाग्या",
+            "vagya" to "भाग्य",
+            "hoo" to "हो",
+            "thyoo" to "थ्यो",
+            "garnay" to "गर्ने",
+            "garay" to "गरे",
+            "mailay" to "मैले",
+            "lay" to "ले",
+            "lae" to "ले",
+            "gyan" to "ज्ञान",
+            "bigyan" to "विज्ञान",
+            "phool" to "फूल",
+            "haroo" to "हरू",
+        )
+        for ((rom, dev) in phoneticExpected) {
+            val cands = engine.candidates(rom, n = 8)
+            assertTrue("Expected $dev in candidates for $rom, got $cands", dev in cands)
+        }
+
+        val directExpected = listOf(
+            "basira" to "बसिरा",
+            "gako" to "गएको",
+            "khate" to "खाते",
+            "buda" to "बुढा",
+            "aauta" to "एउटा",
+            "laaxa" to "लाछ",
+            "aaxa" to "आछ",
+            "hau" to "हौ",
+            "navako" to "नभएको",
+            "talai" to "तँलाई",
+            "thapachaina" to "थाहा पाछैन",
+            "bhandinu" to "भन्दिनु",
+            "gareni" to "गरे नि",
+            "gardinxu" to "गर्दिन्छु",
+            "vayexa" to "भएछ",
+            "tinaru" to "तिनीहरू",
+            "unaru" to "उनीहरू",
+            "sochira" to "सोचिरा",
+            "lagira" to "लागिरा",
+            "thacha" to "थाहा छ",
+        )
+        for ((rom, dev) in directExpected) {
+            assertEquals("Expected direct top-1 $dev for $rom", dev, direct[rom]?.firstOrNull())
+            val cands = engine.candidates(rom, n = 8)
+            assertTrue("Expected $dev in candidates for $rom, got $cands", dev in cands)
+        }
+        for (ambig in listOf("buda", "hau", "gako")) {
+            assertFalse("$ambig must remain unlocked", ambig in engine.definitive)
+        }
+    }
+
+    @Test
+    fun keepStemSuffixSplittingAndInformalSuffixes() {
+        val scoredTargets = ArrayList<String>()
+        val spyNeural = object : Neural {
+            override fun encode(word: String, lang: String): Any = word
+            override fun score(enc: Any, cands: List<String>): FloatArray {
+                scoredTargets.addAll(cands)
+                return FloatArray(cands.size) { -0.5f }
+            }
+            override fun beam(enc: Any, k: Int): List<Pair<String, Float>> = emptyList()
+        }
+        val cfg = Json.parseToJsonElement(assetFile("config.json").readText(Charsets.UTF_8)).jsonObject
+        val lex = TlmLexicon(assetFile("lex_ne.tsv").readText(Charsets.UTF_8))
+        val direct = HashMap<String, List<String>>()
+        for (line in assetFile("direct_ne.tsv").readText(Charsets.UTF_8).lineSequence()) {
+            val p = line.split('\t')
+            if (p.size >= 2) {
+                val v = p.drop(1).toMutableList()
+                if (v[0].startsWith("!")) v[0] = v[0].substring(1)
+                direct[p[0]] = v
+            }
+        }
+        val keep = cfg["keep"]!!.jsonArray.map { it.jsonPrimitive.content }.toSet()
+        val keepTiers = cfg["keep_tiers"]?.jsonObject?.mapValues { (_, v) ->
+            v.jsonArray.map { it.jsonPrimitive.content }.toSet()
+        }.orEmpty()
+        val suffixes = cfg["suffixes"]?.jsonObject?.map { (k, v) -> k to v.jsonPrimitive.content }.orEmpty()
+        val join = cfg["join"]?.jsonArray?.map { it.jsonPrimitive.content }?.toSet().orEmpty()
+        val engine = HybridEngine(
+            neural = spyNeural,
+            lex = lex,
+            direct = direct,
+            keep = keep,
+            suffixes = suffixes,
+            join = join,
+            p = Params(),
+            ctx = null,
+            keepTiers = keepTiers,
+        )
+
+        val latinProbes = mapOf(
+            "examko" to "examको",
+            "internma" to "internमा",
+            "salaryko" to "salaryको",
+            "serverma" to "serverमा",
+            "accountma" to "accountमा",
+            "brokerle" to "brokerले",
+            "facebookma" to "facebookमा",
+            "youtubema" to "youtubeमा",
+            "esewama" to "esewaमा",
+            "darazma" to "darazमा",
+        )
+        for ((rom, want) in latinProbes) {
+            assertEquals("Expected $want for $rom", want, engine.transliterate(rom))
+        }
+        assertFalse(
+            "Neural target scorer must be bypassed for hybrid Latin+Devanagari candidates",
+            scoredTargets.any { tgt -> tgt.any { it in 'a'..'z' } },
+        )
+
+        val devProbes = mapOf(
+            "classma" to "क्लासमा",
+            "bankma" to "बैंकमा",
+            "roomma" to "रुममा",
+            "appma" to "एपमा",
+            "bikeko" to "बाइकको",
+            "shareko" to "सेयरको",
+        )
+        for ((rom, want) in devProbes) {
+            val cands = engine.candidates(rom, n = 12)
+            assertTrue("Expected $want in candidates for $rom, got $cands", want in cands)
+        }
+
+        // chatKeepEnabled gates chat-tier keep-stem splitting and invalidates cache
+        engine.chatKeepEnabled = false
+        assertTrue(engine.keepStemSplit("esewama") == null)
+        assertTrue(engine.keepStemSplit("darazma") == null)
+        assertEquals("facebookमा", engine.transliterate("facebookma"))
+        engine.chatKeepEnabled = true
+        assertEquals("esewaमा", engine.transliterate("esewama"))
+        assertEquals("darazमा", engine.transliterate("darazma"))
+
+        // Informal suffixes
+        for ((rom, want) in mapOf(
+            "jhyammai" to "झ्याम्मै",
+            "bhayepachi" to "भएपछि",
+            "ayepachi" to "आएपछि",
+            "sathihru" to "साथीहरू",
+            "sathihrule" to "साथीहरूले",
+            "sathihrulai" to "साथीहरूलाई",
+            "sathihruko" to "साथीहरूको",
+            "sathihruma" to "साथीहरूमा",
+            "sathihrubata" to "साथीहरूबाट",
+            "gharvanda" to "घरभन्दा",
+            "sathisnga" to "साथीसँग",
+            "gharbta" to "घरबाट",
+        )) {
+            val cands = engine.candidates(rom, n = 12)
+            assertTrue("Expected $want in candidates for $rom, got $cands", want in cands)
+        }
+
+        // Negative probes must not falsely trigger keep-stem splitting
+        for (neg in listOf("drama", "comma", "cinema", "karma", "gharma", "nepalma", "kamai", "aile", "hrma", "dmma")) {
+            assertTrue("Negative probe $neg must not keepStemSplit", engine.keepStemSplit(neg) == null)
+        }
+    }
+
+    @Test
+    fun run5FintechAcronymsChatSlangAndAiIdRestoration() {
+        val (engine, _) = buildEngine()
+        val run5Base = listOf(
+            "tms", "wacc", "edis", "ipo", "demat", "nrb", "mobank", "payoneer",
+            "cg", "nic", "bbc", "ktm", "mba", "gmc", "nid", "gces", "erc",
+            "indriver", "uae", "genz", "ceo", "cli", "macos", "claude", "xkb",
+            "capcut", "excel", "wayland", "zwj",
+            "ai", "id",
+        )
+        val run5Chat = listOf(
+            "xd", "shi", "gngs", "istg", "wassup", "tuff", "werent", "sis",
+            "vs", "pr", "acc", "sanima",
+        )
+
+        for (tok in run5Base + run5Chat) {
+            assertTrue("Expected $tok to stay Latin when chatKeepEnabled=true", engine.keepsLatin(tok))
+            assertEquals(tok, engine.transliterate(tok))
+        }
+        for (dropped in listOf("app", "computer", "file", "internet", "password", "video", "mobile", "see")) {
+            assertFalse("KEEP_DROP token $dropped must not be kept in Latin", engine.keepsLatin(dropped))
+        }
+        for (homo in listOf("can", "un", "wise", "peak")) {
+            assertFalse("Homograph $homo must not be kept in lowercase Latin", engine.keepsLatin(homo))
+        }
+
+        engine.chatKeepEnabled = false
+        for (tok in run5Base) {
+            assertTrue("Expected base token $tok to stay Latin when chatKeepEnabled=false", engine.keepsLatin(tok))
+            assertEquals(tok, engine.transliterate(tok))
+        }
+        for (tok in run5Chat) {
+            assertFalse("Expected chat token $tok to transliterate when chatKeepEnabled=false", engine.keepsLatin(tok))
+        }
+        assertEquals("पार", engine.transliterate("pr"))
+        assertEquals("अक्ष", engine.transliterate("acc"))
+    }
+
+    @Test
+    fun hyphenatedKeepCompoundsAndNepaliReduplications() {
+        val (engine, _) = buildEngine()
+        val baseHyphen = listOf("gen-z", "wi-fi", "t-shirt", "pre-payment", "check-in", "e-commerce", "x-ray")
+
+        for (tok in baseHyphen + listOf("e-sewa", "Gen-Z", "E-Sewa", "Wi-Fi", "T-Shirt", "X-Ray")) {
+            assertTrue("Expected $tok to stay Latin when chatKeepEnabled=true", engine.keepsLatin(tok))
+            assertEquals(tok, engine.transliterate(tok))
+        }
+
+        val reduplications = mapOf(
+            "ram-ram" to "राम-राम",
+            "ghar-ghar" to "घर-घर",
+            "sano-sano" to "सानो-सानो",
+            "aaja-bholi" to "आज-भोलि",
+        )
+        for ((rom, dev) in reduplications) {
+            assertFalse("Expected Nepali reduplication $rom not to stay Latin", engine.keepsLatin(rom))
+            assertEquals(dev, engine.transliterate(rom))
+        }
+
+        // Leading, trailing, and double hyphens remain separate punctuation tokens
+        assertEquals("-घर", engine.transliterate("-ghar"))
+        assertEquals("घर-", engine.transliterate("ghar-"))
+        assertEquals("घर--घर", engine.transliterate("ghar--ghar"))
+
+        // Disabling chatKeepEnabled respects active keep tier for e-sewa while base compounds stay Latin
+        engine.chatKeepEnabled = false
+        for (tok in baseHyphen) {
+            assertTrue("Expected base compound $tok to stay Latin when chatKeepEnabled=false", engine.keepsLatin(tok))
+            assertEquals(tok, engine.transliterate(tok))
+        }
+        assertFalse("Expected e-sewa not to stay Latin when chatKeepEnabled=false", engine.keepsLatin("e-sewa"))
+        assertTrue(engine.transliterate("e-sewa") != "e-sewa")
+    }
+
+    @Test
+    fun expandedDigit6AndNumeralCounterFiltersAndGuardrails() {
+        val (engine, _) = buildEngine()
+
+        // altRoman rewrites
+        assertEquals("hunchha", np.com.nepalikeyboard.tlm.altRoman("hun6"))
+        assertEquals("garchha", np.com.nepalikeyboard.tlm.altRoman("gar6"))
+        assertEquals("parchha", np.com.nepalikeyboard.tlm.altRoman("par6"))
+        assertEquals("lagchha", np.com.nepalikeyboard.tlm.altRoman("lag6"))
+        assertEquals("chhan", np.com.nepalikeyboard.tlm.altRoman("6n"))
+        assertEquals("hunchhan", np.com.nepalikeyboard.tlm.altRoman("hun6n"))
+        assertEquals("v6", np.com.nepalikeyboard.tlm.altRoman("v6"))
+        assertEquals("ipv6", np.com.nepalikeyboard.tlm.altRoman("ipv6"))
+        assertEquals("duiwata", np.com.nepalikeyboard.tlm.altRoman("2wata"))
+        assertEquals("duiwata", np.com.nepalikeyboard.tlm.altRoman("2wota"))
+        assertEquals("duiwatai", np.com.nepalikeyboard.tlm.altRoman("2wotai"))
+        assertEquals("10ta", np.com.nepalikeyboard.tlm.altRoman("10ta"))
+        assertEquals("2din", np.com.nepalikeyboard.tlm.altRoman("2din"))
+        assertEquals("5baje", np.com.nepalikeyboard.tlm.altRoman("5baje"))
+
+        // Positive shorthand transliteration
+        val positive = mapOf(
+            "hun6" to "हुन्छ",
+            "gar6" to "गर्छ",
+            "par6" to "पर्छ",
+            "lag6" to "लाग्छ",
+            "6n" to "छन्",
+            "hun6n" to "हुन्छन्",
+            "2wata" to "दुईवटा",
+            "2wota" to "दुईवटा",
+            "10ta" to "१०टा",
+            "12jana" to "१२जना",
+            "20wata" to "२०वटा",
+            "20wota" to "२०वटा",
+            "2din" to "२दिन",
+            "5baje" to "५बजे",
+        )
+        for ((rom, want) in positive) {
+            assertEquals("Expected $rom -> $want", want, engine.transliterate(rom))
+        }
+
+        // Negative guardrails stay in Latin
+        val negative = listOf("6am", "6AM", "6pm", "v6", "i6", "a6", "ipv6", "mp3", "4k", "50k", "15k", "12months")
+        for (tok in negative) {
+            assertEquals("Expected $tok to remain Latin", tok, engine.transliterate(tok))
+        }
+        assertEquals("२०२६", engine.transliterate("2026"))
+    }
 }
 

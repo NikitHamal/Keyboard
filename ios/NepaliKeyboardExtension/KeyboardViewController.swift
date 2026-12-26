@@ -276,8 +276,18 @@ final class KeyboardExtensionViewModel: ObservableObject {
     private var loadGeneration: UInt64 = 0
     private var englishGeneration: UInt64 = 0
     private var activeEnglishWord: String? = nil
+    private let lifecycle = KeyboardLifecycleCoordinator()
     private var didBackspaceRepeat = false
-    private var ignoreNextTextChange = false
+    private var ignoreNextTextChange: Bool {
+        get { lifecycle.ignoreNextTextChange }
+        set {
+            if newValue {
+                lifecycle.markSelfTriggeredTextChange()
+            } else {
+                lifecycle.clearSelfTriggeredTextChange()
+            }
+        }
+    }
 
     private weak var controller: KeyboardViewController?
     private lazy var proxySink = ProxyDocumentSink { [weak self] in
@@ -383,12 +393,24 @@ final class KeyboardExtensionViewModel: ObservableObject {
         isSettingsOpen = false
     }
 
+    func updateShowGlobeKey(_ newValue: Bool) {
+        if lifecycle.updateShowGlobeKey(newValue), showGlobeKey != newValue {
+            showGlobeKey = newValue
+        }
+    }
+
+    func updateHasFullAccess(_ newValue: Bool) {
+        if lifecycle.updateHasFullAccess(newValue), hasFullAccess != newValue {
+            hasFullAccess = newValue
+        }
+    }
+
     func refreshPendingDictation() {
         let pending = dictationStore.pendingTranscript()
         if pendingDictationTranscript != pending {
             pendingDictationTranscript = pending
         }
-        if pending != nil {
+        if pending != nil && showDictationSetupHint {
             showDictationSetupHint = false
         }
     }
@@ -634,24 +656,62 @@ final class KeyboardExtensionViewModel: ObservableObject {
         transientCancelToken &+= 1
     }
 
-    func handleViewWillAppear(profile: InputFieldProfile) {
+    func handleViewWillAppear(
+        showGlobeKey newShowGlobeKey: Bool,
+        hasFullAccess newHasFullAccess: Bool,
+        profile: InputFieldProfile
+    ) {
+        lifecycle.handleViewWillAppear(
+            showGlobeKey: newShowGlobeKey,
+            hasFullAccess: newHasFullAccess,
+            profile: profile,
+            ergonomics: ergonomics,
+            refreshPreferences: { fullAccess in
+                if showGlobeKey != lifecycle.showGlobeKey {
+                    showGlobeKey = lifecycle.showGlobeKey
+                }
+                if hasFullAccess != lifecycle.hasFullAccess {
+                    hasFullAccess = lifecycle.hasFullAccess
+                }
+                reloadPreferences(hasFullAccess: fullAccess)
+            },
+            refreshPendingDictation: {
+                refreshPendingDictation()
+            }
+        )
         cancelAndResetComposition()
-        ergonomics.applyProfile(profile, isFocusTransition: true)
         syncFromErgonomics(preserveCapsLock: false)
     }
 
-    func handleExternalTextChange(profile: InputFieldProfile) {
-        let profileChanged = ergonomics.applyProfile(profile, isFocusTransition: false)
-        if profileChanged {
-            ignoreNextTextChange = false
+    func handleExternalTextChange(
+        showGlobeKey newShowGlobeKey: Bool,
+        hasFullAccess newHasFullAccess: Bool,
+        profile: InputFieldProfile
+    ) {
+        let action = lifecycle.handleTextDidChange(
+            showGlobeKey: newShowGlobeKey,
+            hasFullAccess: newHasFullAccess,
+            profile: profile,
+            ergonomics: ergonomics,
+            refreshPreferences: { fullAccess in
+                reloadPreferences(hasFullAccess: fullAccess)
+            },
+            refreshPendingDictation: {
+                refreshPendingDictation()
+            }
+        )
+        if action.showGlobeKeyChanged && showGlobeKey != newShowGlobeKey {
+            showGlobeKey = newShowGlobeKey
+        }
+        if action.hasFullAccessChanged && hasFullAccess != newHasFullAccess {
+            hasFullAccess = newHasFullAccess
+        }
+        if action.profileChanged {
             cancelAndResetComposition()
             syncFromErgonomics(preserveCapsLock: false)
             return
         }
-        if ignoreNextTextChange {
-            ignoreNextTextChange = false
-            return
-        }
+        guard action.shouldReconcileExternalText else { return }
 
         guard let proxy = controller?.textDocumentProxy else { return }
         ergonomics.resetSpaceTracking()
@@ -1074,8 +1134,8 @@ public final class KeyboardViewController: UIInputViewController {
     public override func viewDidLoad() {
         super.viewDidLoad()
         viewModel = KeyboardExtensionViewModel(controller: self, activeTask: activeTaskBox, loadTask: loadTaskBox)
-        viewModel.showGlobeKey = needsInputModeSwitchKey
-        viewModel.hasFullAccess = hasFullAccess
+        viewModel.updateShowGlobeKey(needsInputModeSwitchKey)
+        viewModel.updateHasFullAccess(hasFullAccess)
         viewModel.refreshPendingDictation()
 
         let rootView = KeyboardRootView(viewModel: viewModel)
@@ -1097,11 +1157,11 @@ public final class KeyboardViewController: UIInputViewController {
 
     public override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
-        viewModel?.showGlobeKey = needsInputModeSwitchKey
-        viewModel?.hasFullAccess = hasFullAccess
-        viewModel?.reloadPreferences(hasFullAccess: hasFullAccess)
-        viewModel?.refreshPendingDictation()
-        viewModel?.handleViewWillAppear(profile: InputFieldProfile(traits: textDocumentProxy))
+        viewModel?.handleViewWillAppear(
+            showGlobeKey: needsInputModeSwitchKey,
+            hasFullAccess: hasFullAccess,
+            profile: InputFieldProfile(traits: textDocumentProxy)
+        )
         viewModel?.prepareHaptics()
     }
 
@@ -1112,11 +1172,11 @@ public final class KeyboardViewController: UIInputViewController {
 
     public override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
-        viewModel?.showGlobeKey = needsInputModeSwitchKey
-        viewModel?.hasFullAccess = hasFullAccess
-        viewModel?.reloadPreferences(hasFullAccess: hasFullAccess)
-        viewModel?.refreshPendingDictation()
-        viewModel?.handleExternalTextChange(profile: InputFieldProfile(traits: textDocumentProxy))
+        viewModel?.handleExternalTextChange(
+            showGlobeKey: needsInputModeSwitchKey,
+            hasFullAccess: hasFullAccess,
+            profile: InputFieldProfile(traits: textDocumentProxy)
+        )
     }
 
     @discardableResult

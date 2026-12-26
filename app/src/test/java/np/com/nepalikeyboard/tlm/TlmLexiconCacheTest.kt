@@ -76,6 +76,7 @@ class TlmLexiconCacheTest {
         fp.add(assetFile("s2s.q8_0.gguf").readBytes())
         fp.add(lexTsvBytes)
         fp.add(assetFile("direct_ne.tsv").readBytes())
+        fp.add(assetFile("freq_ne.bin").readBytes())
         return fp.value
     }
 
