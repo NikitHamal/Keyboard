@@ -28,6 +28,9 @@ enum class CandidateKind {
 
     /** Recognized Devanagari candidate from the offline handwriting pad. */
     HANDWRITING,
+
+    /** Inline bilingual emoji suggestion from the offline emoji catalog. */
+    EMOJI,
 }
 
 /**
