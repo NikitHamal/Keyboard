@@ -153,9 +153,13 @@ class EnglishAutocorrectPillAndUndoTest {
             Candidate(text = "२०८३-०१-०१", kind = CandidateKind.UTILITY),
         )
         assertEquals(-1, primaryCandidateIndex(utilityOnly))
+        val emojiOnly = listOf(
+            Candidate(text = "🙏", kind = CandidateKind.EMOJI),
+        )
+        assertEquals(-1, primaryCandidateIndex(emojiOnly))
         assertEquals(-1, primaryCandidateIndex(emptyList()))
 
-        // Utility merge keeps active English autocorrect candidate at index 1.
+        // Utility and emoji merges keep active English autocorrect candidate at index 1.
         val englishBase = listOf(
             Candidate(text = "teh", kind = CandidateKind.LITERAL),
             Candidate(text = "the", kind = CandidateKind.LEXICAL, autoCorrect = true),
@@ -167,6 +171,13 @@ class EnglishAutocorrectPillAndUndoTest {
         assertTrue(merged[1].autoCorrect)
         assertEquals(CandidateKind.UTILITY, merged[2].kind)
         assertEquals(1, primaryCandidateIndex(merged))
+
+        val emojiMerged = CandidateEngine.mergeEmojiCandidates(englishBase, emojiOnly)
+        assertEquals("teh", emojiMerged[0].text)
+        assertEquals("the", emojiMerged[1].text)
+        assertTrue(emojiMerged[1].autoCorrect)
+        assertEquals(CandidateKind.EMOJI, emojiMerged[2].kind)
+        assertEquals(1, primaryCandidateIndex(emojiMerged))
     }
 
     @Test
