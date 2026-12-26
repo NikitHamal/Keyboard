@@ -20,5 +20,6 @@ for k in ("model_name", "cfg", "d", "suffixes", "join"):
 old["hybrid"] = {k: v for k, v in new["hybrid"].items() if k not in ("sw_w", "sw_temp")}
 open(sys.argv[2], "w", encoding="utf-8").write(json.dumps(old, ensure_ascii=False, separators=(",", ":")) + "\n")
 PY
+"$PY" tools/pack_lexicon.py "$DST/lex_ne.tsv" "$DST/lex_ne.tlx"
 echo "Assets synced from $(git -C "$SRC" rev-parse --short HEAD)."
 echo "Regenerate prefixes.bin with GeneratePrefixes.kt (tools/tlm_jvm_check/README.md)."
