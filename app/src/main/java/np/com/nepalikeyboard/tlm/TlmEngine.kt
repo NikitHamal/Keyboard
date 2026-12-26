@@ -1,5 +1,5 @@
 // Port of the transliterationlm hybrid engine (docs/tlm.js, model/hybrid.py), synced with NikitHamal/transliterationlm session 42.
-// Layers: 1 lexicon + morphology candidates, 2 seq2seq ensemble (main + m2 + a4kd), 1.5 stem-bigram LM, 2b sentence context scorer, 3 Byakaran rules.
+// Layers: 1 lexicon + morphology candidates, 2 seq2seq model, 2b sentence context scorer, 3 Byakaran rules.
 package np.com.nepalikeyboard.tlm
 
 import kotlin.math.exp
@@ -12,14 +12,11 @@ import kotlin.math.min
 interface Neural {
     fun encode(word: String, lang: String): Any
 
-    /** Like [encode] plus the ensemble knobs of the web engine (capped-veto value, single-word common protection). */
-    fun encodeCap(word: String, lang: String, cap: Double?, swc: Boolean): Any = encode(word, lang)
-
     /** teacher-forced log P(candidate | roman); -1e9 if not representable */
     fun score(enc: Any, cands: List<String>): FloatArray
     fun beam(enc: Any, k: Int): List<Pair<String, Float>>
 
-    /** Releases any native resources owned by an [encode]/[encodeCap] handle. */
+    /** Releases any native resources owned by an [encode] handle. */
     fun releaseEnc(enc: Any?) {}
 
     /** When set and it returns true, long computations abort with [TlmStale] (a newer keystroke superseded the request). */
@@ -565,7 +562,6 @@ data class Params(
     val ctxTemp: Double = 1.0, val ctxMinLp: Double = Double.NaN, val joinHon: Boolean = true,
     val oov: Double = 0.0, val oovConf: Double = 0.0, val confLp: Double = -0.3, val fmin: Int = 0,
     val gateK: Double = 0.0, val gateD: Double = 1.0, val gateHm: Double = 1.0, val genMax: Int = 0, val genPen: Double = 0.0,
-    val lmMu: Double = 0.3, val lmSkel: Double = 0.0, val lmMargin: Double = 4.0, val lmLam: Double = 0.85,
     val shTau: Double = Double.NaN, val shAtt: Double = 0.0, val shBeam: Double = Double.NaN, val shLock: Double = 15.0,
     val altPen: Double = 1.5, val dfloor: Double = -4.0,
 )
@@ -585,7 +581,6 @@ fun paramsFromConfig(h: org.json.JSONObject): Params {
         oov = h.optDouble("oov", d.oov), oovConf = h.optDouble("oov_conf", d.oovConf), confLp = h.optDouble("conf_lp", d.confLp), fmin = h.optInt("fmin", d.fmin),
         gateK = h.optDouble("gate_k", d.gateK), gateD = h.optDouble("gate_d", d.gateD), gateHm = h.optDouble("gate_hm", d.gateHm),
         genMax = h.optInt("gen_max", d.genMax), genPen = h.optDouble("gen_pen", d.genPen),
-        lmMu = h.optDouble("lm_mu", d.lmMu), lmSkel = h.optDouble("lm_skel", d.lmSkel), lmMargin = h.optDouble("lm_margin", d.lmMargin), lmLam = h.optDouble("lm_lam", d.lmLam),
         shTau = h.optDouble("sh_tau", d.shTau), shAtt = h.optDouble("sh_att", d.shAtt), shBeam = h.optDouble("sh_beam", d.shBeam), shLock = h.optDouble("sh_lock", d.shLock),
         altPen = h.optDouble("alt_pen", d.altPen), dfloor = h.optDouble("dfloor", d.dfloor),
     )
@@ -736,12 +731,6 @@ class HybridEngine(
             activeKeep = if (value) combinedKeep else baseKeep
         }
 
-    /** Full 3-model ensemble; until it is attached (background load) the engine runs on [neural] alone. */
-    @Volatile var ensemble: Neural? = null
-
-    /** s32 stem-bigram LM (null until its asset is parsed). */
-    @Volatile var lm: CompactLM? = null
-
     /** Direct-table entries marked with '!' in direct_ne.tsv: Stage 2 never overrides them. */
     @Volatile var definitive: Set<String> = emptySet()
 
@@ -864,23 +853,15 @@ class HybridEngine(
         else -> 0.0
     }
 
-    /** s38 cap_common: curated direct entry or common lexicon entry without a dialectal suffix keeps the single-word weights */
-    private fun capCommon(w: String): Boolean {
-        if (direct.containsKey(w)) return true
-        val f = (lex.full[Keys.rkey(w)] ?: emptyList<String>()).take(p.nFull).maxOfOrNull { lex.freq[it] ?: 0 } ?: 0
-        return f >= Ens.CAP_COMMON_F && !(w.endsWith("nya") || w.endsWith("yako") || w.endsWith("chham") || w.endsWith("tami") || w.endsWith("harule") || w.endsWith("bata"))
-    }
-
     private class E(var kind: String, var f: Int, var lp: Double?)
 
     private fun cacheKey(lang: String, sent: Boolean, w: String) = "$lang|${if (sent) 1 else 0}|$w"
 
     /**
      * Ranked candidates (word, score, kind), best first, for ONE roman word.
-     * [deep] selects an ensemble if one is attached. The bundled v8 Compact model uses the same ranking in both modes.
      */
     @Synchronized
-    fun rankWord(roman: String, topn: Int = 5, lang: String = "ne", sent: Boolean = false, deep: Boolean = true): TlmRanked {
+    fun rankWord(roman: String, topn: Int = 5, lang: String = "ne", sent: Boolean = false): TlmRanked {
         val w = normRoman(roman.lowercase())
         if (lang == "ne") {
             val sp = splitNepaliNumSuf(w)
@@ -889,35 +870,27 @@ class HybridEngine(
                 val prefix = digits.map { "०१२३४५६७८९"[it - '0'] }.joinToString("")
                 val mapped = NEPALI_NUM_SPLIT_MAP[suf]
                 if (mapped != null) return listOf(Triple(prefix + mapped, 0.0, "direct"))
-                return rankWord(suf, topn, lang, sent, deep).map { Triple(prefix + it.first, it.second, it.third) }
+                return rankWord(suf, topn, lang, sent).map { Triple(prefix + it.first, it.second, it.third) }
             }
             if (NEPALI_NUM_WORD_RE.matches(w) && !direct.containsKey(w)) {
-                return rankWord(altRoman(w), topn, lang, sent, deep)
+                return rankWord(altRoman(w), topn, lang, sent)
             }
             if (NEPALI_6_RE.matches(w) && w !in NEPALI_6_EXCL && !direct.containsKey(w)) {
                 val a = altRoman(w)
-                if (a != w) return rankWord(a, topn, lang, sent, deep)
+                if (a != w) return rankWord(a, topn, lang, sent)
             }
         }
-        val ens = ensemble
-        val deepKey = cacheKey(lang, sent, w)
-        val useEns = deep && ens != null
-        if (!useEns && ens != null) cache[deepKey]?.let { return it.take(topn) } // the ensemble answer is better than the fast one
-        val ck = if (useEns) deepKey else "$deepKey|s"
+        val ck = cacheKey(lang, sent, w)
         val hit = cache[ck]
         if (hit != null) return hit.take(topn)
-        val precomputed = if (!useEns && lang == "ne") prefixes?.lookup(w, sent) else null
-        val res = precomputed ?: rank(w, lang, sent, if (useEns) ens!! else neural)
+        val precomputed = if (lang == "ne") prefixes?.lookup(w, sent) else null
+        val res = precomputed ?: rank(w, lang, sent)
         cache[ck] = res
         return res.take(topn)
     }
 
-    private fun rank(w: String, lang: String, sent: Boolean, nn: Neural): TlmRanked {
-        val isCom = nn !== neural && lang == "ne" && capCommon(w)
-        val capOn = nn !== neural && sent && lang == "ne" && !isCom
-        val cap = if (capOn) Ens.CAP else null
-        val swc = !sent && isCom
-        val e = nn.encodeCap(w, lang, cap, swc)
+    private fun rank(w: String, lang: String, sent: Boolean): TlmRanked {
+        val e = neural.encode(w, lang)
         var ea: Any? = null
         val pool = LinkedHashMap<String, E>()
         var mx = -1e9
@@ -928,20 +901,20 @@ class HybridEngine(
                 for ((n, kf) in lexCands(w)) pool[n] = E(kf.first, kf.second, null)
                 (direct[w] ?: emptyList()).forEachIndexed { pos, n -> val x = pool[n]; if (x != null) { x.kind = "direct"; x.f = pos } else pool[n] = E("direct", pos, null) }
                 val names = pool.keys.toList()
-                if (names.isNotEmpty()) nn.score(e, names).forEachIndexed { i, s -> pool[names[i]]!!.lp = s.toDouble() }
+                if (names.isNotEmpty()) neural.score(e, names).forEachIndexed { i, s -> pool[names[i]]!!.lp = s.toDouble() }
             }
             // s14 informal-typing view (v->bh, ye->ya, te->tya): candidates from both views, lp = max(lp(w), lp(alt) - alt_pen)
             var alt: String? = null
             if (lang == "ne") {
                 val a = altRoman(w)
-                if (a != w) { alt = a; ea = nn.encodeCap(a, lang, cap, swc) }
+                if (a != w) { alt = a; ea = neural.encode(a, lang) }
             }
             if (alt != null && ea != null) {
                 for ((n, kf) in lexCands(alt)) if (n !in pool) pool[n] = E(kf.first, kf.second, null)
                 val nul = pool.keys.filter { pool[it]!!.lp == null }
-                if (nul.isNotEmpty()) nn.score(e, nul).forEachIndexed { i, s -> pool[nul[i]]!!.lp = s.toDouble() }
+                if (nul.isNotEmpty()) neural.score(e, nul).forEachIndexed { i, s -> pool[nul[i]]!!.lp = s.toDouble() }
                 val all = pool.keys.toList()
-                nn.score(ea!!, all).forEachIndexed { i, s -> val v = pool[all[i]]!!; v.lp = max(v.lp ?: -1e9, s.toDouble() - p.altPen) }
+                neural.score(ea!!, all).forEachIndexed { i, s -> val v = pool[all[i]]!!; v.lp = max(v.lp ?: -1e9, s.toDouble() - p.altPen) }
             }
             for (v in pool.values) mx = max(mx, v.lp ?: -1e9)
             val thr = if (sent && !p.shBeam.isNaN()) max(p.beamThr, p.shBeam) else p.beamThr
@@ -952,10 +925,10 @@ class HybridEngine(
                 if (lang == "ne") {
                     val c2 = comp2Cands(w).filter { it.key !in pool }
                     for ((n, kf) in c2) pool[n] = E(kf.first, kf.second, null)
-                    if (c2.isNotEmpty()) { val names = c2.keys.toList(); nn.score(e, names).forEachIndexed { i, s -> pool[names[i]]!!.lp = s.toDouble() } }
+                    if (c2.isNotEmpty()) { val names = c2.keys.toList(); neural.score(e, names).forEachIndexed { i, s -> pool[names[i]]!!.lp = s.toDouble() } }
                 }
                 val addW = ArrayList<String>()
-                for ((n, lp) in nn.beam(e, p.k)) {
+                for ((n, lp) in neural.beam(e, p.k)) {
                     val x = pool[n]
                     if (x != null) {
                         x.lp = if (alt != null) max(x.lp ?: -1e9, lp.toDouble()) else lp.toDouble()
@@ -965,7 +938,7 @@ class HybridEngine(
                 }
                 if (alt != null && ea != null) {
                     val addA = ArrayList<String>()
-                    for ((n, lp) in nn.beam(ea!!, p.k)) {
+                    for ((n, lp) in neural.beam(ea!!, p.k)) {
                         val x = pool[n]
                         if (x != null) {
                             x.lp = max(x.lp ?: -1e9, lp.toDouble() - p.altPen)
@@ -973,21 +946,21 @@ class HybridEngine(
                             pool[n] = E("beam", 0, lp.toDouble() - p.altPen); addA.add(n)
                         }
                     }
-                    if (addA.isNotEmpty()) nn.score(e, addA).forEachIndexed { i, s -> val v = pool[addA[i]]!!; v.lp = max(v.lp ?: -1e9, s.toDouble()) }
-                    if (addW.isNotEmpty()) nn.score(ea!!, addW).forEachIndexed { i, s -> val v = pool[addW[i]]!!; v.lp = max(v.lp ?: -1e9, s.toDouble() - p.altPen) }
+                    if (addA.isNotEmpty()) neural.score(e, addA).forEachIndexed { i, s -> val v = pool[addA[i]]!!; v.lp = max(v.lp ?: -1e9, s.toDouble()) }
+                    if (addW.isNotEmpty()) neural.score(ea!!, addW).forEachIndexed { i, s -> val v = pool[addW[i]]!!; v.lp = max(v.lp ?: -1e9, s.toDouble() - p.altPen) }
                 }
             }
         } finally {
-            nn.releaseEnc(ea)
-            nn.releaseEnc(e)
+            neural.releaseEnc(ea)
+            neural.releaseEnc(e)
         }
-        // The single model ignores ensemble caps. Both sentence modes can use this exact pool
-        // only when they agree on whether to run beam search. Apply the shield separately.
-        if (nn === neural && lang == "ne") {
+        // Both sentence modes can reuse this exact pool only when they agree on whether to run beam search.
+        // Apply the shield separately.
+        if (lang == "ne") {
             val otherThr = if (!sent && !p.shBeam.isNaN()) max(p.beamThr, p.shBeam) else p.beamThr
             val otherNeedMinPool = sent && pool.size < 3
             if (needsBeam == (forceBeam || otherNeedMinPool || mx < otherThr)) {
-                cache[cacheKey(lang, !sent, w) + "|s"] = rankPool(w, lang, !sent, pool)
+                cache[cacheKey(lang, !sent, w)] = rankPool(w, lang, !sent, pool)
             }
         }
         return rankPool(w, lang, sent, pool)
@@ -1053,7 +1026,7 @@ class HybridEngine(
         for ((i, t) in toks.withIndex()) {
             when {
                 isWord(t) -> {
-                    val r = rankWord(t, 5, lang, sent, true); ranked[segs.size] = r
+                    val r = rankWord(t, 5, lang, sent); ranked[segs.size] = r
                     val o = r.firstOrNull()?.first ?: t
                     segs.add(Seg(t, o, true, listOf(o) + r.map { it.first }.filter { it != o }, !lex.freq.containsKey(o)))
                 }
@@ -1066,7 +1039,7 @@ class HybridEngine(
             }
         }
         if (!byakaran || lang != "ne") return segs
-        if (ctx != null && ranked.isNotEmpty()) { lmAdjust(segs, ranked); ctxPass(segs, ranked) }
+        if (ctx != null && ranked.isNotEmpty()) ctxPass(segs, ranked)
         agree(segs)
         return joinSegs(segs).res
     }
@@ -1125,83 +1098,6 @@ class HybridEngine(
             if (p == "।" || p == "?" || p == "!") { s++; fresh = true }
         }
         return Triple(ids, sid, pos)
-    }
-
-    private fun isLocked(tl: String, cands: TlmRanked): Boolean {
-        val dl = direct[tl]
-        return cands.size < 2 || tl in lockWords || (dl != null && tl in definitive && cands[0].first == dl[0])
-    }
-
-    /**
-     * s32 Stage 1.5: compact stem-bigram KN Viterbi over chains of consecutive roman words (mirrors Hybrid._lm_adjust).
-     * [startPrev] lets the keyboard seed a chain with the already committed Devanagari word left of the caret.
-     */
-    private fun lmAdjust(segs: List<Seg>, ranked: MutableMap<Int, TlmRanked>, startPrev: Map<Int, String> = emptyMap()) {
-        val lm = lm ?: return
-        val mu = p.lmMu; val bs = p.lmSkel; val marg = p.lmMargin; val lam = p.lmLam
-        if (mu <= 0 && bs <= 0) return
-        class Node(val i: Int, val st: List<Triple<String, Double, String>>, val free: Boolean)
-        val chains = ArrayList<ArrayList<Node>>(); var cur = ArrayList<Node>(); var last = -1
-        for (i in ranked.keys.sorted()) {
-            if (last >= 0) {
-                var brk = false
-                for (j in last + 1 until i) { val t = segs[j].src; if (t.trim().isNotEmpty() || t.contains('\n')) { brk = true; break } }
-                if (brk) { chains.add(cur); cur = ArrayList() }
-            }
-            last = i
-            val cands = ranked[i]!!
-            if (cands.isEmpty() || cands[0].first in join) continue
-            val tl = segs[i].src.lowercase()
-            val top = cands[0].second
-            val st = if (isLocked(tl, cands)) listOf(cands[0]) else cands.filter { top - it.second <= marg && it.first !in join }.take(5)
-            cur.add(Node(i, st, st.size > 1))
-        }
-        chains.add(cur)
-        for (ch in chains) {
-            if (ch.none { it.free }) continue
-            val em = ch.map { node ->
-                if (!(node.free && bs > 0)) node.st.map { it.second }
-                else {
-                    val top = node.st[0].second
-                    val pr = node.st.map { exp(it.second - top) }; val z = pr.sum()
-                    val sk = node.st.map { lm.skel(it.first) }; val mass = HashMap<String, Double>()
-                    sk.forEachIndexed { j, k -> mass[k] = (mass[k] ?: 0.0) + pr[j] }
-                    node.st.mapIndexed { j, c -> c.second + bs * ln(mass[sk[j]]!! / z) }
-                }
-            }
-            val n = ch.size; val fw = ArrayList<DoubleArray>(); val bw = arrayOfNulls<DoubleArray>(n)
-            for (t in 0 until n) {
-                val cs = ch[t].st
-                if (t == 0) fw.add(DoubleArray(cs.size) { j -> em[0][j] + mu * lm.lp(startPrev[ch[0].i], cs[j].first, lam) })
-                else {
-                    val pc = ch[t - 1].st; val prevFw = fw[t - 1]
-                    fw.add(DoubleArray(cs.size) { j ->
-                        var bestV = -Double.MAX_VALUE
-                        for (q in pc.indices) { val v = prevFw[q] + mu * lm.lp(pc[q].first, cs[j].first, lam); if (v > bestV) bestV = v }
-                        em[t][j] + bestV
-                    })
-                }
-            }
-            bw[n - 1] = DoubleArray(ch[n - 1].st.size)
-            for (t in n - 2 downTo 0) {
-                val nx = ch[t + 1].st; val nextBw = bw[t + 1]!!
-                bw[t] = DoubleArray(ch[t].st.size) { j ->
-                    val c = ch[t].st[j].first
-                    var bestV = -Double.MAX_VALUE
-                    for (q in nx.indices) { val v = mu * lm.lp(c, nx[q].first, lam) + em[t + 1][q] + nextBw[q]; if (v > bestV) bestV = v }
-                    bestV
-                }
-            }
-            for ((t, node) in ch.withIndex()) {
-                if (!node.free) continue
-                val st = node.st
-                val mm = DoubleArray(st.size) { fw[t][it] + bw[t]!![it] }; val mb = mm.max(); val old = ranked[node.i]!!; val top = old[0].second
-                val nw = st.indices.map { Triple(st[it].first, top + mm[it] - mb, st[it].third) }.sortedByDescending { it.second }
-                val seen = nw.map { it.first }.toHashSet()
-                ranked[node.i] = nw + old.filter { it.first !in seen }
-                val out = nw[0].first; segs[node.i].out = out; segs[node.i].alts = listOf(out) + segs[node.i].alts.filter { it != out }
-            }
-        }
     }
 
     /** Stage 2: sequential left-to-right contextual rescoring of ambiguous words (mirrors Hybrid._ctx) */
@@ -1348,7 +1244,7 @@ class HybridEngine(
     // ---- keyboard (IME) API --------------------------------------------------------------------------
 
     /** Ranked chips for the word being typed; [joins][i] is true when chip i should be glued to the previous word (Padayog). */
-    class Suggestion(val words: List<String>, val joins: BooleanArray, val pending: Boolean = false)
+    class Suggestion(val words: List<String>, val joins: BooleanArray)
 
     private fun leftSegs(left: String): ArrayList<Seg> {
         val segs = ArrayList<Seg>()
@@ -1370,7 +1266,6 @@ class HybridEngine(
         roman: String,
         n: Int = 6,
         byakaran: Boolean = true,
-        deep: Boolean = true,
         stale: (() -> Boolean)? = null,
         cancelFlagPtr: Long = 0L,
         expectedGen: Long = 0L,
@@ -1378,27 +1273,17 @@ class HybridEngine(
         neural.stale = stale
         neural.cancelFlagPtr = cancelFlagPtr
         neural.expectedGeneration = expectedGen
-        ensemble?.let {
-            it.stale = stale
-            it.cancelFlagPtr = cancelFlagPtr
-            it.expectedGeneration = expectedGen
-        }
         ctx?.let {
             it.stale = stale
             it.cancelFlagPtr = cancelFlagPtr
             it.expectedGeneration = expectedGen
         }
         try {
-            return suggestInner(left, roman, n, byakaran, deep)
+            return suggestInner(left, roman, n, byakaran)
         } finally {
             neural.stale = null
             neural.cancelFlagPtr = 0L
             neural.expectedGeneration = 0L
-            ensemble?.let {
-                it.stale = null
-                it.cancelFlagPtr = 0L
-                it.expectedGeneration = 0L
-            }
             ctx?.let {
                 it.stale = null
                 it.cancelFlagPtr = 0L
@@ -1407,19 +1292,14 @@ class HybridEngine(
         }
     }
 
-    private fun suggestInner(left: String, roman: String, n: Int, byakaran: Boolean, deep: Boolean): Suggestion {
+    private fun suggestInner(left: String, roman: String, n: Int, byakaran: Boolean): Suggestion {
         val segs = leftSegs(left); val i = segs.size
         val sent = segs.any { it.word }
-        val first = rankWord(roman, 12, "ne", sent, deep)
+        val first = rankWord(roman, 12, "ne", sent)
         if (first.isEmpty()) return Suggestion(emptyList(), BooleanArray(0))
         segs.add(Seg(roman, first[0].first, true, first.map { it.first }, !lex.freq.containsKey(first[0].first)))
         val rk = HashMap<Int, TlmRanked>(); rk[i] = first
         if (byakaran) {
-            val startPrev = HashMap<Int, String>()
-            var j = i - 1
-            while (j >= 0 && isWs(segs[j].out) && !segs[j].out.contains('\n')) j--
-            if (j >= 0 && segs[j].word && segs[j].out.isNotEmpty() && isDeva(segs[j].out[0])) startPrev[i] = segs[j].out
-            lmAdjust(segs, rk, startPrev)
             if (ctx != null && (rk[i]?.size ?: 0) >= 2) ctxPass(segs, rk)
             agree(segs)
         }
@@ -1435,8 +1315,7 @@ class HybridEngine(
             val jn = joinSegs(clone); val k = jn.where[i] ?: continue
             joins[j] = jn.head[k] != i
         }
-        val pending = !deep && ensemble != null && !cache.containsKey(cacheKey("ne", sent, normRoman(roman.lowercase())))
-        return Suggestion(words, joins, pending)
+        return Suggestion(words, joins)
     }
 
     /** English/technical tokens (email, app, NEB ...) and English contractions/possessives stay Latin: the literal chip leads for these. */
