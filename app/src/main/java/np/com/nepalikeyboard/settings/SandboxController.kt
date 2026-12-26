@@ -1,5 +1,7 @@
 package np.com.nepalikeyboard.settings
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.CoroutineScope
@@ -17,10 +19,12 @@ import np.com.nepalikeyboard.data.SettingsSnapshot
 import np.com.nepalikeyboard.engine.Candidate
 import np.com.nepalikeyboard.engine.CandidateEngine
 import np.com.nepalikeyboard.engine.CandidateKind
+import np.com.nepalikeyboard.engine.EnglishLexicon
 import np.com.nepalikeyboard.engine.PhoneticEngine
 import np.com.nepalikeyboard.engine.unicode.Devanagari
 import np.com.nepalikeyboard.engine.unicode.Graphemes
 import np.com.nepalikeyboard.ime.CompositionController
+import np.com.nepalikeyboard.ime.CursorDirection
 import np.com.nepalikeyboard.ime.EditorDescriptor
 import np.com.nepalikeyboard.ime.EmojiSearchRouter
 import np.com.nepalikeyboard.ime.HandwritingState
@@ -107,6 +111,273 @@ internal fun applySandboxWriteReplacement(
     return updated to (target.start + replacement.length)
 }
 
+internal fun isSandboxComposingKey(
+    mode: KeyboardMode,
+    text: String,
+    hasComposition: Boolean,
+): Boolean {
+    if (text.length != 1) return false
+    val c = text[0]
+    if (c in 'a'..'z' || c in 'A'..'Z') return true
+    return mode == KeyboardMode.ENGLISH && c == '\'' && hasComposition
+}
+
+internal fun resolveSandboxDoubleSpace(
+    buffer: CharSequence,
+    caret: Int,
+    selectionStart: Int,
+    selectionEnd: Int,
+    mode: KeyboardMode,
+): String? {
+    if (selectionStart != selectionEnd) return null
+    val clampedCaret = caret.coerceIn(0, buffer.length)
+    if (clampedCaret < 2) return null
+    val before = buffer.subSequence(clampedCaret - 2, clampedCaret).toString()
+    return KeyboardController.doubleSpacePunctuation(
+        mode = mode,
+        editor = EditorDescriptor.Text,
+        before = before,
+    )
+}
+
+/**
+ * Pure in-memory text editing session for [SandboxController].
+ *
+ * Manages sticky Select mode, selection anchor tracking, grapheme-safe
+ * navigation (including multi-line Up/Down and Home/End), Select All,
+ * plain-text Cut/Copy/Paste, and Backspace on the sandbox buffer.
+ */
+internal class SandboxTextEditingEngine(
+    private val buffer: StringBuilder,
+    private val getCaret: () -> Int,
+    private val getSelectionStart: () -> Int,
+    private val getSelectionEnd: () -> Int,
+    private val setSelection: (caret: Int, start: Int, end: Int) -> Unit,
+    private val flushComposition: () -> Unit,
+    private val readClipboard: () -> String,
+    private val writeClipboard: (String) -> Unit,
+    private val performBackspace: () -> Unit,
+    private val onStateChanged: () -> Unit,
+    private val onBufferMutated: (insertedText: String?) -> Unit,
+) {
+    var selecting: Boolean = false
+        private set
+
+    var anchor: Int = 0
+        private set
+
+    fun onPanelOpened() {
+        flushComposition()
+        selecting = false
+        anchor = getCaret().coerceIn(0, buffer.length)
+    }
+
+    fun resetSelectionMode(): Boolean {
+        if (!selecting) return false
+        selecting = false
+        return true
+    }
+
+    fun syncAnchor(position: Int) {
+        anchor = position.coerceIn(0, buffer.length)
+    }
+
+    fun toggleSelect() {
+        flushComposition()
+        selecting = !selecting
+        if (selecting) {
+            val len = buffer.length
+            val selStart = getSelectionStart().coerceIn(0, len)
+            val selEnd = getSelectionEnd().coerceIn(0, len)
+            val curCaret = getCaret().coerceIn(0, len)
+            anchor = when {
+                selStart == selEnd -> curCaret
+                curCaret == selStart -> selEnd
+                else -> selStart
+            }
+        }
+        onStateChanged()
+    }
+
+    fun move(direction: CursorDirection) {
+        flushComposition()
+        val len = buffer.length
+        val curCaret = getCaret().coerceIn(0, len)
+        val selStart = getSelectionStart().coerceIn(0, len)
+        val selEnd = getSelectionEnd().coerceIn(0, len)
+        val nextCaret = when (direction) {
+            CursorDirection.LEFT -> {
+                if (!selecting && selStart != selEnd) {
+                    minOf(selStart, selEnd)
+                } else {
+                    Graphemes.prevBoundary(buffer, curCaret)
+                }
+            }
+            CursorDirection.RIGHT -> {
+                if (!selecting && selStart != selEnd) {
+                    maxOf(selStart, selEnd)
+                } else {
+                    Graphemes.nextBoundary(buffer, curCaret, len)
+                }
+            }
+            CursorDirection.UP -> moveVertical(buffer, curCaret, up = true)
+            CursorDirection.DOWN -> moveVertical(buffer, curCaret, up = false)
+        }
+        applyNavigationTarget(nextCaret)
+        onStateChanged()
+    }
+
+    fun moveToLineBoundary(toStart: Boolean) {
+        flushComposition()
+        val len = buffer.length
+        val curCaret = getCaret().coerceIn(0, len)
+        val nextCaret = if (toStart) lineStart(buffer, curCaret) else lineEnd(buffer, curCaret)
+        applyNavigationTarget(nextCaret)
+        onStateChanged()
+    }
+
+    fun selectAll() {
+        flushComposition()
+        val len = buffer.length
+        anchor = 0
+        setSelection(len, 0, len)
+        onStateChanged()
+    }
+
+    fun cut() {
+        flushComposition()
+        selecting = false
+        val len = buffer.length
+        val start = minOf(getSelectionStart(), getSelectionEnd()).coerceIn(0, len)
+        val end = maxOf(getSelectionStart(), getSelectionEnd()).coerceIn(0, len)
+        if (start < end) {
+            val selected = buffer.substring(start, end)
+            writeClipboard(selected)
+            buffer.delete(start, end)
+            anchor = start
+            setSelection(start, start, start)
+            onBufferMutated(null)
+        } else {
+            onStateChanged()
+        }
+    }
+
+    fun copy() {
+        flushComposition()
+        selecting = false
+        val len = buffer.length
+        val start = minOf(getSelectionStart(), getSelectionEnd()).coerceIn(0, len)
+        val end = maxOf(getSelectionStart(), getSelectionEnd()).coerceIn(0, len)
+        if (start < end) {
+            writeClipboard(buffer.substring(start, end))
+        }
+        onStateChanged()
+    }
+
+    fun paste() {
+        flushComposition()
+        selecting = false
+        val clipText = readClipboard()
+        if (clipText.isNotEmpty()) {
+            val len = buffer.length
+            val start = minOf(getSelectionStart(), getSelectionEnd()).coerceIn(0, len)
+            val end = maxOf(getSelectionStart(), getSelectionEnd()).coerceIn(0, len)
+            if (start < end) {
+                buffer.delete(start, end)
+            }
+            buffer.insert(start, clipText)
+            val nextCaret = start + clipText.length
+            anchor = nextCaret
+            setSelection(nextCaret, nextCaret, nextCaret)
+            onBufferMutated(clipText)
+        } else {
+            onStateChanged()
+        }
+    }
+
+    fun backspace() {
+        flushComposition()
+        selecting = false
+        performBackspace()
+        anchor = getCaret().coerceIn(0, buffer.length)
+        onStateChanged()
+    }
+
+    private fun applyNavigationTarget(nextCaret: Int) {
+        val len = buffer.length
+        val clamped = nextCaret.coerceIn(0, len)
+        if (selecting) {
+            val clampedAnchor = anchor.coerceIn(0, len)
+            setSelection(clamped, clampedAnchor, clamped)
+        } else {
+            anchor = clamped
+            setSelection(clamped, clamped, clamped)
+        }
+    }
+
+    internal companion object {
+        fun lineStart(text: CharSequence, pos: Int): Int {
+            var idx = pos.coerceIn(0, text.length)
+            while (idx > 0 && text[idx - 1] != '\n') idx--
+            return idx
+        }
+
+        fun lineEnd(text: CharSequence, pos: Int): Int {
+            var idx = pos.coerceIn(0, text.length)
+            while (idx < text.length && text[idx] != '\n') idx++
+            return idx
+        }
+
+        fun moveVertical(text: CharSequence, pos: Int, up: Boolean): Int {
+            val clamped = pos.coerceIn(0, text.length)
+            val curStart = lineStart(text, clamped)
+            val curEnd = lineEnd(text, clamped)
+            val column = countGraphemes(text, curStart, clamped)
+            return if (up) {
+                if (curStart == 0) {
+                    0
+                } else {
+                    val prevEnd = curStart - 1
+                    val prevStart = lineStart(text, prevEnd)
+                    advanceGraphemes(text, prevStart, prevEnd, column)
+                }
+            } else {
+                if (curEnd == text.length) {
+                    text.length
+                } else {
+                    val nextStart = curEnd + 1
+                    val nextEnd = lineEnd(text, nextStart)
+                    advanceGraphemes(text, nextStart, nextEnd, column)
+                }
+            }
+        }
+
+        private fun countGraphemes(text: CharSequence, start: Int, end: Int): Int {
+            var idx = start
+            var count = 0
+            while (idx < end) {
+                val next = Graphemes.nextBoundary(text, idx, end)
+                if (next <= idx) break
+                idx = next
+                count++
+            }
+            return count
+        }
+
+        private fun advanceGraphemes(text: CharSequence, start: Int, limit: Int, steps: Int): Int {
+            var idx = start
+            var remaining = steps
+            while (remaining > 0 && idx < limit) {
+                val next = Graphemes.nextBoundary(text, idx, limit)
+                if (next <= idx) break
+                idx = next
+                remaining--
+            }
+            return idx
+        }
+    }
+}
+
 /**
  * A real keyboard that types into nothing.
  *
@@ -133,7 +404,10 @@ class SandboxController(
     private val onHideKeyboardRequested: () -> Unit = {},
 ) : KeyboardActionSink, CandidateEngine.Callback {
 
-    private val runtime = ImeRuntime.get(context)
+    private val appContext = context.applicationContext
+    private val runtime = ImeRuntime.get(appContext)
+    private val clipboardManager: ClipboardManager? =
+        appContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
 
     private val engine = CandidateEngine(
         scope = scope,
@@ -141,6 +415,7 @@ class SandboxController(
         lexiconProvider = { runtime.lexicon },
         tlmProvider = { runtime.tlm },
         englishLexiconProvider = { runtime.englishLexicon },
+        emojiRecentsProvider = { runtime.emoji.recents.value },
         callback = this,
     )
 
@@ -171,6 +446,8 @@ class SandboxController(
     private var candidates: List<Candidate> = emptyList()
     private var candidatesLoading = false
     private var generation = 0L
+    private var submittedRoman = ""
+    private var submittedGeneration = 0L
     private var clipboardEntries: List<ClipboardEntry> = emptyList()
     private var emojiRecents: List<String> = emptyList()
     private var emojiQuery = ""
@@ -199,6 +476,32 @@ class SandboxController(
         },
     )
 
+    private val textEditing = SandboxTextEditingEngine(
+        buffer = buffer,
+        getCaret = { caret },
+        getSelectionStart = { selectionStart },
+        getSelectionEnd = { selectionEnd },
+        setSelection = { nextCaret, nextStart, nextEnd ->
+            caret = nextCaret
+            selectionStart = nextStart
+            selectionEnd = nextEnd
+        },
+        flushComposition = ::flushCompositionForTextEditing,
+        readClipboard = ::readPlainClipboard,
+        writeClipboard = ::writePlainClipboard,
+        performBackspace = ::handleBackspace,
+        onStateChanged = { publish() },
+        onBufferMutated = { inserted ->
+            if (inserted != null) {
+                lastCommit = inserted
+                afterInsert(inserted)
+            } else {
+                refreshCandidates()
+                publish()
+            }
+        },
+    )
+
     init {
         runtime.ensureLexicon()
         runtime.ensureEnglishLexicon()
@@ -213,6 +516,7 @@ class SandboxController(
                 val transliterationChanged = settings.autoTransliterate != snapshot.autoTransliterate ||
                     settings.nepanglishChatKeep != snapshot.nepanglishChatKeep
                 val utilitiesChanged = settings.smartUtilitiesEnabled != snapshot.smartUtilitiesEnabled ||
+                    settings.emojiSuggestionsEnabled != snapshot.emojiSuggestionsEnabled ||
                     settings.devanagariNumerals != snapshot.devanagariNumerals
                 snapshot = settings
                 runtime.tlm?.chatKeepEnabled = settings.nepanglishChatKeep
@@ -241,6 +545,11 @@ class SandboxController(
         scope.launch {
             runtime.lexiconReady.collect { available ->
                 if (available) refreshCandidates()
+            }
+        }
+        scope.launch {
+            runtime.englishLexiconReady.collect { available ->
+                if (available && mode == KeyboardMode.ENGLISH) refreshCandidates()
             }
         }
         runtime.ensureTlm()
@@ -359,6 +668,7 @@ class SandboxController(
         selectionStart = nextStart
         selectionEnd = nextEnd
         caret = nextEnd
+        textEditing.syncAnchor(nextStart)
         refreshCandidates()
         publish()
     }
@@ -405,9 +715,9 @@ class SandboxController(
 
     private fun typeCharacter(text: String) {
         if (text.isEmpty()) return
-        if (mode != KeyboardMode.ROMAN || !isRomanKey(text)) {
+        if (!usesComposition() || !isSandboxComposingKey(mode, text, roman.isNotEmpty())) {
             if (roman.isNotEmpty()) {
-                val shouldConvert = mode == KeyboardMode.ROMAN &&
+                val shouldConvert = usesComposition() &&
                     KeyboardController.isTransliterationPunctuation(text)
                 commitRoman(corrected = null, transliterate = shouldConvert)
             }
@@ -449,6 +759,20 @@ class SandboxController(
             afterInsert(" ")
             return
         }
+        val doubleSpace = resolveSandboxDoubleSpace(
+            buffer = buffer,
+            caret = caret,
+            selectionStart = selectionStart,
+            selectionEnd = selectionEnd,
+            mode = mode,
+        )
+        if (doubleSpace != null) {
+            buffer.deleteCharAt(caret - 1)
+            setCaret(caret - 1)
+            insert(doubleSpace)
+            afterInsert(doubleSpace)
+            return
+        }
         insert(" ")
         afterInsert(" ")
     }
@@ -487,7 +811,7 @@ class SandboxController(
         if (target < 0) return
         buffer.delete(target, caret)
         setCaret(target)
-        if (mode == KeyboardMode.ROMAN && reopenTrailingAsciiWord()) {
+        if (usesComposition() && reopenTrailingAsciiWord()) {
             preview = roman.toString()
             publish()
             refreshCandidates()
@@ -513,6 +837,31 @@ class SandboxController(
     private fun commitRoman(corrected: String?, transliterate: Boolean = false): String {
         if (roman.isEmpty()) return ""
         val raw = roman.toString()
+        if (mode == KeyboardMode.ENGLISH) {
+            val precomputedCorrection = if (submittedRoman == raw && submittedGeneration == generation) {
+                engine.publishedEnglishAutoCorrection(submittedGeneration)
+            } else {
+                null
+            }
+            val payload = KeyboardController.resolveEnglishCommitPayload(
+                buffer = raw,
+                correctedWord = corrected,
+                allowAutoCorrect = transliterate && snapshot.autoCorrect,
+                lexicon = runtime.englishLexicon,
+                precomputedAutoCorrection = precomputedCorrection,
+                isPersonalWord = ::isPersonalEnglishWord,
+            )
+            joinNext = false
+            insert(payload)
+            roman.setLength(0)
+            submittedRoman = ""
+            submittedGeneration = 0L
+            preview = ""
+            candidates = emptyList()
+            lastCommit = payload
+            publish()
+            return payload
+        }
         val keepLatin = runtime.tlm?.keepsLatin(raw) == true || runtime.learning.keepsLatin(raw)
         val shouldTransliterate = corrected == null && transliterate && snapshot.autoTransliterate && !keepLatin
         val best = if (shouldTransliterate) sandboxTlm() else null
@@ -532,6 +881,13 @@ class SandboxController(
         lastCommit = payload
         publish()
         return payload
+    }
+
+    private fun isPersonalEnglishWord(word: String): Boolean {
+        if (runtime.learning.isPersonal(word)) return true
+        val lower = EnglishLexicon.asciiLowercase(word)
+        if (runtime.learning.isPersonal(lower)) return true
+        return runtime.learning.personalState.value.any { it.word.equals(word, ignoreCase = true) }
     }
 
     private var joinNext = false
@@ -557,6 +913,7 @@ class SandboxController(
         caret = clamped
         selectionStart = clamped
         selectionEnd = clamped
+        textEditing.syncAnchor(clamped)
     }
 
     private fun deleteSelectionIfAny(): Boolean {
@@ -585,9 +942,10 @@ class SandboxController(
     }
 
     private fun afterInsert(text: String) {
-        val boundary = text.length == 1 && (
+        val trimmed = text.trimEnd(' ')
+        val boundary = (text.length == 1 && (
             text[0] == '.' || text[0] == '!' || text[0] == '?' || text[0] == Devanagari.DANDA || text[0] == '\n'
-            )
+            )) || (trimmed.length == 1 && (trimmed[0] == '.' || trimmed[0] == Devanagari.DANDA))
         if (boundary) {
             shift = if (snapshot.autoCapitalize) ShiftState.AUTO else ShiftState.OFF
             publish(layout = layoutForCurrentState())
@@ -608,12 +966,14 @@ class SandboxController(
             activeNepaliMode = next
         }
         if (next == mode) {
+            if (panel == ImePanel.TEXT_EDITING) textEditing.resetSelectionMode()
             panel = ImePanel.NONE
             emojiSearchActive = false
             publish()
             return
         }
         if (roman.isNotEmpty()) commitRoman(corrected = null)
+        if (panel == ImePanel.TEXT_EDITING) textEditing.resetSelectionMode()
         mode = next
         showingSymbols = false
         symbolsAlt = false
@@ -648,6 +1008,19 @@ class SandboxController(
             handwritingManager.deactivate()
             candidates = emptyList()
         }
+        if (panel == ImePanel.TEXT_EDITING && next != ImePanel.TEXT_EDITING) {
+            textEditing.resetSelectionMode()
+        }
+        if (next == ImePanel.TEXT_EDITING) {
+            textEditing.onPanelOpened()
+            panel = ImePanel.TEXT_EDITING
+            emojiSearchActive = false
+            writeJob?.cancel()
+            writeTarget = null
+            write = WriteToolsState()
+            publish()
+            return
+        }
         panel = next
         emojiSearchActive = false
         if (panel != ImePanel.WRITE) { writeJob?.cancel(); writeTarget = null; write = WriteToolsState() }
@@ -658,6 +1031,67 @@ class SandboxController(
             handwritingManager.activate()
         }
         publish()
+    }
+
+    // -----------------------------------------------------------------------
+    // Text editing panel
+    // -----------------------------------------------------------------------
+
+    private fun flushCompositionForTextEditing() {
+        if (roman.isNotEmpty()) {
+            commitRoman(corrected = null, transliterate = false)
+        }
+    }
+
+    private fun writePlainClipboard(text: String) {
+        if (text.isEmpty()) return
+        try {
+            clipboardManager?.setPrimaryClip(ClipData.newPlainText(SANDBOX_CLIP_LABEL, text))
+        } catch (_: RuntimeException) {
+            // Keep sandbox editing resilient if clipboard access is restricted.
+        }
+    }
+
+    private fun readPlainClipboard(): String {
+        return try {
+            val clip = clipboardManager?.primaryClip ?: return ""
+            if (clip.itemCount <= 0) return ""
+            clip.getItemAt(0)?.coerceToText(appContext)?.toString().orEmpty()
+        } catch (_: RuntimeException) {
+            ""
+        }
+    }
+
+    override fun onTextEditToggleSelect() {
+        textEditing.toggleSelect()
+    }
+
+    override fun onTextEditMove(direction: CursorDirection) {
+        textEditing.move(direction)
+    }
+
+    override fun onTextEditLineBoundary(toStart: Boolean) {
+        textEditing.moveToLineBoundary(toStart)
+    }
+
+    override fun onTextEditSelectAll() {
+        textEditing.selectAll()
+    }
+
+    override fun onTextEditCut() {
+        textEditing.cut()
+    }
+
+    override fun onTextEditCopy() {
+        textEditing.copy()
+    }
+
+    override fun onTextEditPaste() {
+        textEditing.paste()
+    }
+
+    override fun onTextEditBackspace() {
+        textEditing.backspace()
     }
 
     // -----------------------------------------------------------------------
@@ -818,6 +1252,15 @@ class SandboxController(
             refreshCandidates()
             return
         }
+        if (candidate.kind == CandidateKind.EMOJI) {
+            roman.setLength(0)
+            preview = ""
+            insert(candidate.text + " ")
+            lastCommit = ""
+            candidates = emptyList()
+            refreshCandidates()
+            return
+        }
         if (roman.isNotEmpty()) {
             joinNext = candidate.joinPrev
             commitRoman(corrected = candidate.text)
@@ -923,8 +1366,19 @@ class SandboxController(
     }
 
     private fun refreshCandidates() {
-        if (!snapshot.showSuggestions) {
+        val romanComposing = roman.isNotEmpty()
+        if (!KeyboardController.shouldSubmitCandidates(
+                editorSensitive = false,
+                showSuggestions = snapshot.showSuggestions,
+                romanComposing = romanComposing,
+                mode = mode,
+                autoCorrect = snapshot.autoCorrect,
+                editorAutoCorrectAllowed = true,
+            )
+        ) {
             generation++
+            submittedRoman = ""
+            submittedGeneration = 0L
             candidates = emptyList()
             publish()
             return
@@ -932,19 +1386,37 @@ class SandboxController(
         generation++
         val request = generation
         val utilitiesEnabled = snapshot.smartUtilitiesEnabled && snapshot.showSuggestions
-        if (roman.isNotEmpty()) {
+        val emojiEnabled = snapshot.emojiSuggestionsEnabled && snapshot.showSuggestions
+        if (romanComposing) {
             candidatesLoading = true
-            engine.submitRoman(
-                generation = request,
-                buffer = roman.toString(),
-                previousWord = lastCommit.ifEmpty { null },
-                devanagariDigits = snapshot.devanagariNumerals,
-                leftContext = leftText(),
-                smartUtilitiesEnabled = utilitiesEnabled,
-            )
+            val currentRoman = roman.toString()
+            submittedRoman = currentRoman
+            submittedGeneration = request
+            if (mode == KeyboardMode.ENGLISH) {
+                engine.submitEnglish(
+                    generation = request,
+                    buffer = currentRoman,
+                    previousWord = lastCommit.ifEmpty { null },
+                    leftContext = leftText(),
+                    smartUtilitiesEnabled = utilitiesEnabled,
+                    emojiSuggestionsEnabled = emojiEnabled,
+                )
+            } else {
+                engine.submitRoman(
+                    generation = request,
+                    buffer = currentRoman,
+                    previousWord = lastCommit.ifEmpty { null },
+                    devanagariDigits = snapshot.devanagariNumerals,
+                    leftContext = leftText(),
+                    smartUtilitiesEnabled = utilitiesEnabled,
+                    emojiSuggestionsEnabled = emojiEnabled,
+                )
+            }
             publish()
             return
         }
+        submittedRoman = ""
+        submittedGeneration = 0L
         val previous = trailingWordBefore()
         if (previous == null) {
             candidates = emptyList()
@@ -960,6 +1432,8 @@ class SandboxController(
             devanagariDigits = snapshot.devanagariNumerals,
             leftContext = leftText(),
             smartUtilitiesEnabled = utilitiesEnabled,
+            emojiSuggestionsEnabled = emojiEnabled,
+            englishMode = mode == KeyboardMode.ENGLISH,
         )
         publish()
     }
@@ -994,11 +1468,8 @@ class SandboxController(
         )
     }
 
-    private fun isRomanKey(text: String): Boolean {
-        if (text.length != 1) return false
-        val c = text[0]
-        return c in 'a'..'z' || c in 'A'..'Z'
-    }
+    private fun usesComposition(): Boolean =
+        KeyboardController.usesCompositionFor(mode, EditorDescriptor.Text)
 
     private fun publish(layout: KeyboardLayout? = null) {
         val current = _state.value
@@ -1024,7 +1495,7 @@ class SandboxController(
             numberRow = snapshot.numberRow,
             devanagariNumerals = snapshot.devanagariNumerals,
             autoTransliterate = snapshot.autoTransliterate,
-            autoCorrect = false,
+            autoCorrect = snapshot.autoCorrect,
             longPressSymbols = snapshot.longPressSymbols,
             swipeDeleteEnabled = snapshot.swipeDeleteEnabled,
             cursorDragEnabled = snapshot.cursorDragEnabled,
@@ -1046,6 +1517,7 @@ class SandboxController(
             emojiCategory = emojiCategory,
             write = write,
             handwriting = handwriting,
+            textEditingSelecting = panel == ImePanel.TEXT_EDITING && textEditing.selecting,
             theme = snapshot,
         )
         if (next != current) _state.value = next
@@ -1068,16 +1540,20 @@ class SandboxController(
         buffer.setLength(0)
         setCaret(0)
         roman.setLength(0)
+        submittedRoman = ""
+        submittedGeneration = 0L
         preview = ""
         candidates = emptyList()
         lastCommit = ""
         writeJob?.cancel()
         writeTarget = null
         write = WriteToolsState()
+        textEditing.resetSelectionMode()
         publish()
     }
 
     private companion object {
         const val INITIAL_BUFFER = 128
+        const val SANDBOX_CLIP_LABEL = "sandbox"
     }
 }
