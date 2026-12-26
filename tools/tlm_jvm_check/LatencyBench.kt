@@ -17,8 +17,7 @@ fun main(args: Array<String>) {
         val out = StringBuilder()
         for (key in keys) {
             val start = System.nanoTime()
-            val first = engine.suggest(left, key, deep = false)
-            val s = if (first.pending) engine.suggest(left, key, deep = true) else first
+            val s = engine.suggest(left, key)
             times.add(System.nanoTime() - start)
             out.appendLine("$key\t${s.words}\t${s.joins.toList()}")
         }

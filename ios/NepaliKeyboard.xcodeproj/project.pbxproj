@@ -16,6 +16,8 @@
 		A20000010000000000000001 /* KeyboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000006 /* KeyboardViewController.swift */; };
 		A20000010000000000000002 /* KeyboardRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000007 /* KeyboardRootView.swift */; };
 		A20000010000000000000007 /* EmojiKeyboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000012 /* EmojiKeyboardView.swift */; };
+		A20000010000000000000008 /* TextEditingPanelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000014 /* TextEditingPanelView.swift */; };
+		A20000010000000000000009 /* PasteControlView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000015 /* PasteControlView.swift */; };
 		A20000010000000000000003 /* KeyboardSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000004 /* KeyboardSettings.swift */; };
 		A20000010000000000000004 /* KeyboardLayoutModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000005 /* KeyboardLayoutModel.swift */; };
 		A20000010000000000000006 /* InputFieldProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000011 /* InputFieldProfile.swift */; };
@@ -28,6 +30,7 @@
 		A20000010000000000000015 /* config.json in Resources */ = {isa = PBXBuildFile; fileRef = B30000010000000000000006 /* config.json */; };
 		A20000010000000000000016 /* vocab.json in Resources */ = {isa = PBXBuildFile; fileRef = B30000010000000000000007 /* vocab.json */; };
 		A20000010000000000000017 /* ctx_vocab.txt in Resources */ = {isa = PBXBuildFile; fileRef = B30000010000000000000008 /* ctx_vocab.txt */; };
+		A20000010000000000000018 /* freq_ne.bin in Resources */ = {isa = PBXBuildFile; fileRef = B30000010000000000000009 /* freq_ne.bin */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -68,6 +71,8 @@
 		B10000010000000000000011 /* InputFieldProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputFieldProfile.swift; sourceTree = "<group>"; };
 		B10000010000000000000012 /* EmojiKeyboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EmojiKeyboardView.swift; sourceTree = "<group>"; };
 		B10000010000000000000013 /* DictationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DictationView.swift; sourceTree = "<group>"; };
+		B10000010000000000000014 /* TextEditingPanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextEditingPanelView.swift; sourceTree = "<group>"; };
+		B10000010000000000000015 /* PasteControlView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PasteControlView.swift; sourceTree = "<group>"; };
 		B20000010000000000000001 /* NepaliKeyboardApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = NepaliKeyboardApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B20000010000000000000002 /* NepaliKeyboardExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = NepaliKeyboardExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		B30000010000000000000001 /* s2s.q8_0.gguf */ = {isa = PBXFileReference; lastKnownFileType = file; name = s2s.q8_0.gguf; path = ../app/src/main/assets/tlm/s2s.q8_0.gguf; sourceTree = "<group>"; };
@@ -78,6 +83,7 @@
 		B30000010000000000000006 /* config.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = config.json; path = ../app/src/main/assets/tlm/config.json; sourceTree = "<group>"; };
 		B30000010000000000000007 /* vocab.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = vocab.json; path = ../app/src/main/assets/tlm/vocab.json; sourceTree = "<group>"; };
 		B30000010000000000000008 /* ctx_vocab.txt */ = {isa = PBXFileReference; lastKnownFileType = text; name = ctx_vocab.txt; path = ../app/src/main/assets/tlm/ctx_vocab.txt; sourceTree = "<group>"; };
+		B30000010000000000000009 /* freq_ne.bin */ = {isa = PBXFileReference; lastKnownFileType = file; name = freq_ne.bin; path = ../app/src/main/assets/tlm/freq_ne.bin; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -129,6 +135,8 @@
 				B10000010000000000000006 /* KeyboardViewController.swift */,
 				B10000010000000000000007 /* KeyboardRootView.swift */,
 				B10000010000000000000012 /* EmojiKeyboardView.swift */,
+				B10000010000000000000014 /* TextEditingPanelView.swift */,
+				B10000010000000000000015 /* PasteControlView.swift */,
 				B10000010000000000000008 /* Info.plist */,
 				B10000010000000000000010 /* NepaliKeyboardExtension.entitlements */,
 			);
@@ -156,6 +164,7 @@
 				B30000010000000000000006 /* config.json */,
 				B30000010000000000000007 /* vocab.json */,
 				B30000010000000000000008 /* ctx_vocab.txt */,
+				B30000010000000000000009 /* freq_ne.bin */,
 			);
 			name = TlmAssets;
 			sourceTree = "<group>";
@@ -268,6 +277,7 @@
 				A20000010000000000000015 /* config.json in Resources */,
 				A20000010000000000000016 /* vocab.json in Resources */,
 				A20000010000000000000017 /* ctx_vocab.txt in Resources */,
+				A20000010000000000000018 /* freq_ne.bin in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -316,6 +326,8 @@
 				A20000010000000000000001 /* KeyboardViewController.swift in Sources */,
 				A20000010000000000000002 /* KeyboardRootView.swift in Sources */,
 				A20000010000000000000007 /* EmojiKeyboardView.swift in Sources */,
+				A20000010000000000000008 /* TextEditingPanelView.swift in Sources */,
+				A20000010000000000000009 /* PasteControlView.swift in Sources */,
 				A20000010000000000000003 /* KeyboardSettings.swift in Sources */,
 				A20000010000000000000004 /* KeyboardLayoutModel.swift in Sources */,
 				A20000010000000000000006 /* InputFieldProfile.swift in Sources */,

@@ -232,4 +232,14 @@ final class KeyboardSharedTests: XCTestCase {
             }
         }
     }
+
+    func testTextEditingPageReturnsNoKeyGridRows() {
+        let rows = KeyboardLayoutCatalog.rows(
+            page: .textEditing,
+            shift: .lower,
+            isRomanizedNepali: true,
+            showGlobeKey: true
+        )
+        XCTAssertTrue(rows.isEmpty, "textEditing page should render TextEditingPanelView instead of key grid rows")
+    }
 }
