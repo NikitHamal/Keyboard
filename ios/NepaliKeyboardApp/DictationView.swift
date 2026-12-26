@@ -24,21 +24,34 @@ final class DictationSessionController: ObservableObject {
     }
     @Published var isOnDeviceRecognition: Bool = false
     @Published var audioLevel: Float = 0
+    @Published var activeRecognizerLocaleIdentifier: String? = nil
+    @Published var isUsingFallbackLocale: Bool = false
+    @Published var didCopyTranscript: Bool = false
 
     private let handoffStore: DictationHandoffStore
     private let preferences: KeyboardPreferences
-    private let postprocessor: DictationEnglishKeepPostprocessor
+    private var postprocessor: DictationEnglishKeepPostprocessor
+    private var loadedChatKeepEnabled: Bool
     private let audioEngine = AVAudioEngine()
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
     private var speechRecognizer: SFSpeechRecognizer?
+    private var copyResetTask: Task<Void, Never>?
+
+    var activeLocaleDisplayName: String {
+        guard let identifier = activeRecognizerLocaleIdentifier else {
+            return "device language"
+        }
+        return Locale.current.localizedString(forIdentifier: identifier) ?? identifier
+    }
 
     init(
         handoffStore: DictationHandoffStore = DictationHandoffStore(),
-        preferences: KeyboardPreferences = KeyboardPreferences()
+        preferences: KeyboardPreferences = KeyboardPreferences(hasFullAccess: true)
     ) {
         self.handoffStore = handoffStore
         self.preferences = preferences
+        self.loadedChatKeepEnabled = preferences.chatKeepEnabled
         self.postprocessor = DictationEnglishKeepPostprocessor.loadFromBundle(
             bundle: .main,
             includeChatKeep: preferences.chatKeepEnabled
@@ -47,10 +60,14 @@ final class DictationSessionController: ObservableObject {
 
     func startDictation() {
         stopAudioAndRecognition()
+        refreshChatKeepPreferenceIfNeeded()
+        resetCopyFeedback()
         rawTranscript = ""
         displayTranscript = ""
         englishKeepCount = 0
         audioLevel = 0
+        activeRecognizerLocaleIdentifier = nil
+        isUsingFallbackLocale = false
         phase = .requestingPermission
 
         Task {
@@ -98,21 +115,44 @@ final class DictationSessionController: ObservableObject {
         return true
     }
 
+    @discardableResult
+    func copyTranscriptToPasteboard() -> Bool {
+        let finalText = displayTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !finalText.isEmpty else { return false }
+        UIPasteboard.general.string = finalText
+        didCopyTranscript = true
+        copyResetTask?.cancel()
+        copyResetTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard !Task.isCancelled else { return }
+            self?.didCopyTranscript = false
+        }
+        return true
+    }
+
     func cancelSession() {
         stopAudioAndRecognition()
+        resetCopyFeedback()
         handoffStore.clearPendingTranscript()
         phase = .idle
     }
 
     private func beginRecognitionSession() {
         let nepaliRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "ne-NP"))
-        let recognizer = (nepaliRecognizer?.isAvailable == true) ? nepaliRecognizer : SFSpeechRecognizer()
+        let recognizer: SFSpeechRecognizer?
+        if let nepaliRecognizer, nepaliRecognizer.isAvailable {
+            recognizer = nepaliRecognizer
+        } else {
+            recognizer = SFSpeechRecognizer()
+        }
         guard let recognizer, recognizer.isAvailable else {
             handoffStore.updateSessionState(.error)
             phase = .error("Nepali speech recognition is currently unavailable on this device.")
             return
         }
         self.speechRecognizer = recognizer
+        self.activeRecognizerLocaleIdentifier = recognizer.locale.identifier
+        self.isUsingFallbackLocale = !Self.isNepaliLocale(recognizer.locale)
 
         do {
             let session = AVAudioSession.sharedInstance()
@@ -166,6 +206,9 @@ final class DictationSessionController: ObservableObject {
                     self.reapplyPostprocessor()
                     if result.isFinal {
                         self.stopAudioAndRecognition()
+                        if self.phase == .listening {
+                            self.phase = .idle
+                        }
                     }
                 }
                 if let error {
@@ -184,10 +227,14 @@ final class DictationSessionController: ObservableObject {
     }
 
     private func reapplyPostprocessor() {
+        let previousText = displayTranscript
         let trimmed = rawTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             displayTranscript = ""
             englishKeepCount = 0
+            if !previousText.isEmpty {
+                resetCopyFeedback()
+            }
             return
         }
         if keepEnglishEnabled {
@@ -198,6 +245,35 @@ final class DictationSessionController: ObservableObject {
             displayTranscript = trimmed
             englishKeepCount = 0
         }
+        if displayTranscript != previousText {
+            resetCopyFeedback()
+        }
+    }
+
+    private func refreshChatKeepPreferenceIfNeeded() {
+        preferences.reload(hasFullAccess: true)
+        if preferences.chatKeepEnabled != loadedChatKeepEnabled {
+            loadedChatKeepEnabled = preferences.chatKeepEnabled
+            postprocessor = DictationEnglishKeepPostprocessor.loadFromBundle(
+                bundle: .main,
+                includeChatKeep: preferences.chatKeepEnabled
+            )
+        }
+    }
+
+    private func resetCopyFeedback() {
+        copyResetTask?.cancel()
+        copyResetTask = nil
+        if didCopyTranscript {
+            didCopyTranscript = false
+        }
+    }
+
+    private static func isNepaliLocale(_ locale: Locale) -> Bool {
+        let normalized = locale.identifier
+            .replacingOccurrences(of: "_", with: "-")
+            .lowercased()
+        return normalized == "ne" || normalized.hasPrefix("ne-")
     }
 
     private func stopAudioAndRecognition() {
@@ -282,9 +358,9 @@ struct DictationView: View {
                 .padding(12)
                 .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
 
-                actionControls
-
                 Spacer(minLength: 4)
+
+                actionControls
             }
             .padding(16)
             .navigationTitle("Nepali Voice Dictation")
@@ -365,6 +441,27 @@ struct DictationView: View {
         )
     }
 
+    private var hasTranscript: Bool {
+        !controller.displayTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var copyTranscriptButton: some View {
+        Button {
+            _ = controller.copyTranscriptToPasteboard()
+        } label: {
+            Label(
+                controller.didCopyTranscript ? "Copied" : "Copy Transcript",
+                systemImage: controller.didCopyTranscript ? "checkmark" : "doc.on.doc"
+            )
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+        .tint(.teal)
+        .disabled(!hasTranscript)
+    }
+
     @ViewBuilder
     private var actionControls: some View {
         switch controller.phase {
@@ -388,10 +485,14 @@ struct DictationView: View {
 
         case .saved:
             VStack(spacing: 10) {
-                Label("Ready to insert! Return to your app and tap Insert on the keyboard banner.", systemImage: "checkmark.circle.fill")
+                Label("Ready to insert! Return to your app and tap Insert on the keyboard banner, or copy below.", systemImage: "checkmark.circle.fill")
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(.teal)
                     .multilineTextAlignment(.center)
+
+                copyTranscriptButton
+                    .controlSize(.large)
+
                 HStack(spacing: 12) {
                     Button {
                         controller.startDictation()
@@ -400,12 +501,17 @@ struct DictationView: View {
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
+                    .controlSize(.large)
 
-                    Button("Done") {
+                    Button {
                         dismiss()
+                    } label: {
+                        Text("Done")
+                            .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.teal)
+                    .controlSize(.large)
                 }
             }
 
@@ -418,22 +524,39 @@ struct DictationView: View {
                         .multilineTextAlignment(.center)
                 }
 
-                HStack(spacing: 12) {
+                if controller.phase == .listening {
                     Button {
-                        if controller.phase == .listening {
-                            controller.stopListening()
-                        } else {
-                            controller.startDictation()
-                        }
+                        controller.stopListening()
                     } label: {
-                        Label(
-                            controller.phase == .listening ? "Stop" : "Speak",
-                            systemImage: controller.phase == .listening ? "stop.fill" : "mic.fill"
-                        )
-                        .frame(maxWidth: .infinity)
+                        Label("Stop", systemImage: "stop.fill")
+                            .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(controller.phase == .listening ? .red : .teal)
+                    .tint(.red)
+                    .controlSize(.large)
+
+                    HStack(spacing: 12) {
+                        Button {
+                            _ = controller.saveForKeyboardInsertion()
+                        } label: {
+                            Label("Send to Keyboard", systemImage: "arrow.uturn.left.circle.fill")
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.teal)
+                        .controlSize(.large)
+                        .disabled(!hasTranscript)
+
+                        copyTranscriptButton
+                            .controlSize(.large)
+                    }
+                } else if hasTranscript {
+                    Text("Full Access enables one-tap Insert in your keyboard, or copy below anytime.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
 
                     Button {
                         _ = controller.saveForKeyboardInsertion()
@@ -443,7 +566,34 @@ struct DictationView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .tint(.teal)
-                    .disabled(controller.displayTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .controlSize(.large)
+
+                    HStack(spacing: 12) {
+                        copyTranscriptButton
+                            .controlSize(.large)
+
+                        Button {
+                            controller.startDictation()
+                        } label: {
+                            Label("Dictate Again", systemImage: "mic.fill")
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
+                    }
+                } else {
+                    Button {
+                        controller.startDictation()
+                    } label: {
+                        Label("Speak", systemImage: "mic.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.teal)
+                    .controlSize(.large)
+                    .disabled(controller.phase == .requestingPermission)
                 }
             }
         }
@@ -451,40 +601,76 @@ struct DictationView: View {
 
     private var statusTint: Color {
         switch controller.phase {
-        case .listening: return .red
-        case .saved: return .teal
-        case .permissionDenied, .error: return .orange
-        default: return .teal
+        case .listening:
+            return controller.isUsingFallbackLocale ? .orange : .red
+        case .saved:
+            return .teal
+        case .permissionDenied, .error:
+            return .orange
+        default:
+            return (hasTranscript && controller.isUsingFallbackLocale) ? .orange : .teal
         }
     }
 
     private var statusIcon: String {
         switch controller.phase {
-        case .listening: return "waveform"
-        case .saved: return "checkmark.circle.fill"
-        case .permissionDenied, .error: return "exclamationmark.triangle.fill"
-        default: return "mic.fill"
+        case .listening:
+            return "waveform"
+        case .saved:
+            return "checkmark.circle.fill"
+        case .permissionDenied, .error:
+            return "exclamationmark.triangle.fill"
+        case .idle where hasTranscript:
+            return controller.isUsingFallbackLocale ? "exclamationmark.triangle.fill" : "checkmark"
+        default:
+            return "mic.fill"
         }
     }
 
     private var statusTitle: String {
         switch controller.phase {
-        case .idle: return "Ready to Dictate"
-        case .requestingPermission: return "Checking Permissions…"
-        case .listening: return "Listening (नेपाली)…"
-        case .saved: return "Transcript Saved for Keyboard"
-        case .permissionDenied: return "Permission Needed"
-        case .error: return "Dictation Error"
+        case .idle:
+            guard hasTranscript else { return "Ready to Dictate" }
+            if controller.isUsingFallbackLocale {
+                return "Transcript Ready (\(controller.activeLocaleDisplayName))"
+            }
+            return "Transcript Ready (नेपाली)"
+        case .requestingPermission:
+            return "Checking Permissions…"
+        case .listening:
+            if controller.isUsingFallbackLocale {
+                return "Listening (\(controller.activeLocaleDisplayName))…"
+            }
+            return "Listening (नेपाली)…"
+        case .saved:
+            return "Transcript Saved for Keyboard"
+        case .permissionDenied:
+            return "Permission Needed"
+        case .error:
+            return "Dictation Error"
         }
     }
 
     private var statusSubtitle: String {
         switch controller.phase {
         case .listening:
+            if controller.isUsingFallbackLocale {
+                return "Nepali (ne-NP) is unavailable on this device; using \(controller.activeLocaleDisplayName) fallback."
+            }
             return controller.isOnDeviceRecognition
                 ? "On-device Nepali recognition active."
                 : "Speak naturally in Nepali or Nepanglish."
+        case .idle where hasTranscript:
+            if controller.isUsingFallbackLocale {
+                return "Nepali (ne-NP) was unavailable; captured with \(controller.activeLocaleDisplayName) fallback. Ready to insert or copy."
+            }
+            return controller.isOnDeviceRecognition
+                ? "On-device Nepali recognition complete. Ready for keyboard insert or copy."
+                : "Nepali recognition complete. Ready for keyboard insert or copy."
         case .saved:
+            if controller.isUsingFallbackLocale {
+                return "Captured with \(controller.activeLocaleDisplayName) fallback (ne-NP unavailable). Switch back to insert or copy below."
+            }
             return "Switch back to your app to insert. Cleared automatically after use."
         default:
             return "Audio stays private and transcripts expire automatically after insertion."

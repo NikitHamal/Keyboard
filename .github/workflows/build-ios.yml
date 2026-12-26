@@ -48,13 +48,13 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Verify RequestsOpenAccess is false
+      - name: Verify RequestsOpenAccess is true
         run: |
           python3 -c "
           import plistlib
           p = plistlib.load(open('ios/NepaliKeyboardExtension/Info.plist', 'rb'))
-          assert p['NSExtension']['NSExtensionAttributes']['RequestsOpenAccess'] is False
-          print('Verified RequestsOpenAccess == False')
+          assert p['NSExtension']['NSExtensionAttributes']['RequestsOpenAccess'] is True
+          print('Verified RequestsOpenAccess == True')
           "
 
       - name: Build iOS host app and keyboard extension
