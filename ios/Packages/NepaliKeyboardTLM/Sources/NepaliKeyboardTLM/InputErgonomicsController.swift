@@ -18,17 +18,22 @@ public final class InputErgonomicsController {
     /// Maximum interval (in seconds) between two consecutive manual Shift taps to lock Caps Lock.
     public static let doubleTapShiftThreshold: TimeInterval = 0.35
 
-    /// The user's preferred language outside forced-ASCII fields (`true` = Romanized Nepali, `false` = English).
-    public private(set) var preferredRomanizedNepali: Bool
+    /// The user's preferred language mode outside forced-ASCII fields.
+    public private(set) var preferredLanguageMode: InputLanguageMode
+
+    /// Convenience view of `preferredLanguageMode == .romanizedNepali`.
+    public var preferredRomanizedNepali: Bool {
+        preferredLanguageMode == .romanizedNepali
+    }
 
     /// The active host input field profile.
     public private(set) var fieldProfile: InputFieldProfile = .default
 
     /// The currently active keyboard page for the focused field.
-    public private(set) var activePage: KeyboardPage = .qwerty
+    public private(set) var activePage: KeyboardPage
 
     /// Optional per-field manual language override while focused on a non-secure forced-ASCII field.
-    private var manualOverrideInForcedField: Bool? = nil
+    private var manualOverrideInForcedField: InputLanguageMode? = nil
 
     /// Monotonic timestamp of the immediately preceding qualifying single Space tap.
     private var lastSingleSpaceTimestamp: TimeInterval? = nil
@@ -36,27 +41,42 @@ public final class InputErgonomicsController {
     /// Monotonic timestamp of the immediately preceding manual `.lower -> .shifted` Shift tap.
     private var lastShiftTapTimestamp: TimeInterval? = nil
 
-    public init(preferredRomanizedNepali: Bool = true) {
-        self.preferredRomanizedNepali = preferredRomanizedNepali
+    public init(preferredLanguageMode: InputLanguageMode = .romanizedNepali) {
+        self.preferredLanguageMode = preferredLanguageMode
+        self.activePage = preferredLanguageMode.lettersPage
+    }
+
+    public convenience init(preferredRomanizedNepali: Bool) {
+        self.init(preferredLanguageMode: preferredRomanizedNepali ? .romanizedNepali : .english)
     }
 
     /// Effective language mode for the active field.
     ///
-    /// Secure fields never allow Romanized Nepali composition. Non-secure forced-ASCII fields default
-    /// to English until manually overridden for the current field. General fields use `preferredRomanizedNepali`.
-    public var isRomanizedNepali: Bool {
+    /// Secure fields always stay in ASCII English. Non-secure forced-ASCII fields default
+    /// to English until manually overridden for the current field. General fields use `preferredLanguageMode`.
+    public var languageMode: InputLanguageMode {
         if fieldProfile.isSecureTextEntry {
-            return false
+            return .english
         }
         if fieldProfile.forcesTemporaryEnglish {
-            return manualOverrideInForcedField ?? false
+            return manualOverrideInForcedField ?? .english
         }
-        return preferredRomanizedNepali
+        return preferredLanguageMode
+    }
+
+    /// True when the active language mode is Romanized Nepali transliteration.
+    public var isRomanizedNepali: Bool {
+        languageMode == .romanizedNepali
+    }
+
+    /// True when the active language mode is Traditional Devanagari direct input.
+    public var isTraditionalDevanagari: Bool {
+        languageMode == .traditionalDevanagari
     }
 
     /// True when the keyboard is currently in automatic temporary ASCII English mode.
     public var isTemporaryEnglish: Bool {
-        fieldProfile.forcesTemporaryEnglish && !isRomanizedNepali
+        fieldProfile.forcesTemporaryEnglish && languageMode == .english
     }
 
     /// Contextual Return key descriptor for the active field.
@@ -64,9 +84,10 @@ public final class InputErgonomicsController {
         fieldProfile.returnKeyDescriptor
     }
 
-    /// Default keyboard page for the active field.
+    /// Default keyboard page for the active field and active language mode.
     public var initialPage: KeyboardPage {
-        fieldProfile.initialPage
+        let base = fieldProfile.initialPage
+        return base.isLettersPage ? languageMode.lettersPage : base
     }
 
     /// Applies an updated `InputFieldProfile`.
@@ -83,10 +104,22 @@ public final class InputErgonomicsController {
             manualOverrideInForcedField = nil
             lastSingleSpaceTimestamp = nil
             lastShiftTapTimestamp = nil
-            activePage = profile.initialPage
+            activePage = initialPage
             return true
         }
         return false
+    }
+
+    /// Updates the user's preferred language mode (for example from the gear panel default selector).
+    ///
+    /// Preserves forced-ASCII temporary English in secure or technical fields, and updates the active
+    /// letter page when currently on a letter page in a general field.
+    public func setPreferredLanguageMode(_ mode: InputLanguageMode) {
+        lastSingleSpaceTimestamp = nil
+        preferredLanguageMode = mode
+        if !fieldProfile.forcesTemporaryEnglish && activePage.isLettersPage {
+            activePage = languageMode.lettersPage
+        }
     }
 
     /// Updates the active page in response to a manual page-switch key tap.
@@ -96,21 +129,27 @@ public final class InputErgonomicsController {
         activePage = page
     }
 
-    /// Toggles the active language mode in response to the user tapping the language key.
+    /// Cycles the active language mode (`romanizedNepali` -> `traditionalDevanagari` -> `english`)
+    /// in response to the user tapping the language key.
     ///
-    /// - In secure fields, Romanized Nepali composition remains suppressed.
-    /// - In non-secure forced-ASCII fields, toggles only for the current field without mutating `preferredRomanizedNepali`.
-    /// - In general fields, updates `preferredRomanizedNepali`.
+    /// - In secure fields, English ASCII mode remains enforced.
+    /// - In non-secure forced-ASCII fields, cycles only for the current field without mutating `preferredLanguageMode`.
+    /// - In general fields, updates `preferredLanguageMode`.
+    /// - Preserves `.numbers`, `.symbols`, and `.emoji` pages; switches `.qwerty` <-> `.devanagari` when on a letters page.
     public func toggleLanguage() {
         lastSingleSpaceTimestamp = nil
         lastShiftTapTimestamp = nil
         if fieldProfile.isSecureTextEntry {
             return
         }
+        let nextMode = languageMode.next
         if fieldProfile.forcesTemporaryEnglish {
-            manualOverrideInForcedField = !isRomanizedNepali
+            manualOverrideInForcedField = nextMode
         } else {
-            preferredRomanizedNepali.toggle()
+            preferredLanguageMode = nextMode
+        }
+        if activePage.isLettersPage {
+            activePage = languageMode.lettersPage
         }
     }
 
@@ -156,7 +195,8 @@ public final class InputErgonomicsController {
 
     /// Computes the recommended shift state given `documentContextBeforeInput` and the current shift state.
     ///
-    /// Never auto-capitalizes while Romanized Nepali mode is active, or in URL, email, or password fields.
+    /// Never auto-capitalizes while Romanized Nepali or Traditional Devanagari mode is active,
+    /// or in URL, email, or password fields.
     public func recommendedShift(
         contextBeforeInput: String?,
         currentShift: AutoCapitalizationShift = .lower,
@@ -165,7 +205,7 @@ public final class InputErgonomicsController {
         if preserveCapsLock && currentShift == .capsLock {
             return .capsLock
         }
-        guard !isRomanizedNepali, fieldProfile.allowsEnglishAutoCapitalization else {
+        guard languageMode == .english, fieldProfile.allowsEnglishAutoCapitalization else {
             return .lower
         }
         return Self.shouldCapitalize(
@@ -190,8 +230,8 @@ public final class InputErgonomicsController {
         now: TimeInterval = ProcessInfo.processInfo.systemUptime
     ) -> Bool {
         lastShiftTapTimestamp = nil
-        if (activePage == .numbers || activePage == .symbols) && fieldProfile.initialPage == .qwerty {
-            activePage = .qwerty
+        if (activePage == .numbers || activePage == .symbols) && fieldProfile.initialPage.isLettersPage {
+            activePage = languageMode.lettersPage
         }
 
         guard fieldProfile.allowsDoubleSpacePeriod else {
@@ -207,7 +247,7 @@ public final class InputErgonomicsController {
            (now - lastTime) <= Self.doubleSpaceThreshold,
            Self.canReplaceTrailingSpaceWithPeriod(contextBeforeInput: before) {
             sink.deleteBackward()
-            sink.insertText(isRomanizedNepali ? "। " : ". ")
+            sink.insertText(languageMode.isNepali ? "। " : ". ")
             lastSingleSpaceTimestamp = nil
             return true
         }

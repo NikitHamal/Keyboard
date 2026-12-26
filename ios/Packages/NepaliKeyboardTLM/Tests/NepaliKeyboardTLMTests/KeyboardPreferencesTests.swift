@@ -91,6 +91,28 @@ final class KeyboardPreferencesTests: XCTestCase {
         XCTAssertEqual(prefs.theme, .system)
     }
 
+    func testDefaultLanguageModePersistsReloadsAndFallsBack() {
+        let writer = KeyboardPreferences(defaults: isolatedDefaults)
+        XCTAssertEqual(writer.defaultLanguageMode, .romanizedNepali)
+
+        writer.defaultLanguageMode = .traditionalDevanagari
+        XCTAssertEqual(
+            isolatedDefaults.string(forKey: KeyboardPreferences.defaultLanguageModeKey),
+            InputLanguageMode.traditionalDevanagari.rawValue
+        )
+
+        let reader = KeyboardPreferences(defaults: isolatedDefaults)
+        XCTAssertEqual(reader.defaultLanguageMode, .traditionalDevanagari)
+
+        isolatedDefaults.set(InputLanguageMode.english.rawValue, forKey: KeyboardPreferences.defaultLanguageModeKey)
+        reader.reload()
+        XCTAssertEqual(reader.defaultLanguageMode, .english)
+
+        isolatedDefaults.set("invalid_mode", forKey: KeyboardPreferences.defaultLanguageModeKey)
+        reader.reload()
+        XCTAssertEqual(reader.defaultLanguageMode, .romanizedNepali)
+    }
+
     func testReloadReusesCachedDefaultsWhenHasFullAccessIsUnchanged() {
         let groupSuiteName = "np.com.nepalikeyboard.tests.group.\(UUID().uuidString)"
         let groupDefaults = UserDefaults(suiteName: groupSuiteName)!
