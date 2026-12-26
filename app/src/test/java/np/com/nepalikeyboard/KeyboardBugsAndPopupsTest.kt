@@ -4,8 +4,14 @@ import android.view.inputmethod.InputConnection
 import java.lang.reflect.Proxy
 import np.com.nepalikeyboard.ime.CompositionController
 import np.com.nepalikeyboard.ime.EditorDescriptor
+import np.com.nepalikeyboard.ime.EditorKind
+import np.com.nepalikeyboard.ime.EmojiSearchRouter
 import np.com.nepalikeyboard.ime.ImeHost
+import np.com.nepalikeyboard.ime.ImeKeySink
+import np.com.nepalikeyboard.ime.ImePanel
 import np.com.nepalikeyboard.ime.KeyboardController
+import np.com.nepalikeyboard.ime.KeyboardMode
+import np.com.nepalikeyboard.keyboard.KeyDef
 import np.com.nepalikeyboard.keyboard.KeyKind
 import np.com.nepalikeyboard.keyboard.LayoutCatalog
 import np.com.nepalikeyboard.keyboard.LayoutId
@@ -270,5 +276,129 @@ class KeyboardBugsAndPopupsTest {
         assertTrue(byLabel.getValue("b").longPress.contains(";"))
         assertTrue(byLabel.getValue("c").longPress.containsAll(listOf("'", "ç", "ć", "č")))
         assertTrue(byLabel.getValue("d").longPress.containsAll(listOf("$", "ď", "đ")))
+    }
+
+    // -----------------------------------------------------------------------
+    // 5. Auto-return from symbols on Space and symbols slide callbacks
+    // -----------------------------------------------------------------------
+
+    @Test
+    fun clearingSymbolsOnSpaceReturnsFromBothSymbolsPagesToActiveLetterLayout() {
+        val textEditor = EditorDescriptor.Text
+
+        val cases = listOf(
+            Triple(KeyboardMode.ROMAN, false, LayoutId.ROMAN),
+            Triple(KeyboardMode.NATIVE, false, LayoutId.DEVANAGARI),
+            Triple(KeyboardMode.NATIVE, true, LayoutId.DEVANAGARI_ALT),
+            Triple(KeyboardMode.ENGLISH, false, LayoutId.ENGLISH),
+        )
+
+        for ((mode, devanagariAlt, expectedLetterLayout) in cases) {
+            // Page 1 (?123) and Page 2 (=\<) both resolve to symbols while showingSymbols is true.
+            assertEquals(
+                LayoutId.SYMBOLS,
+                KeyboardController.resolveLayoutId(
+                    editor = textEditor,
+                    mode = mode,
+                    showingSymbols = true,
+                    symbolsAlt = false,
+                    devanagariAlt = devanagariAlt,
+                ),
+            )
+            assertEquals(
+                LayoutId.SYMBOLS_ALT,
+                KeyboardController.resolveLayoutId(
+                    editor = textEditor,
+                    mode = mode,
+                    showingSymbols = true,
+                    symbolsAlt = true,
+                    devanagariAlt = devanagariAlt,
+                ),
+            )
+
+            // Clearing showingSymbols and symbolsAlt on Space returns directly to the active letter layout.
+            assertEquals(
+                expectedLetterLayout,
+                KeyboardController.resolveLayoutId(
+                    editor = textEditor,
+                    mode = mode,
+                    showingSymbols = false,
+                    symbolsAlt = false,
+                    devanagariAlt = devanagariAlt,
+                ),
+            )
+        }
+    }
+
+    @Test
+    fun clearingSymbolsOnSpaceDoesNotAlterNumericOrPhoneEditors() {
+        val numericKinds = listOf(EditorKind.NUMBER, EditorKind.DECIMAL, EditorKind.DATE, EditorKind.TIME)
+        for (kind in numericKinds) {
+            val editor = EditorDescriptor.Text.copy(kind = kind)
+            for (showingSymbols in listOf(false, true)) {
+                for (symbolsAlt in listOf(false, true)) {
+                    assertEquals(
+                        LayoutId.NUMERIC,
+                        KeyboardController.resolveLayoutId(
+                            editor = editor,
+                            mode = KeyboardMode.ROMAN,
+                            showingSymbols = showingSymbols,
+                            symbolsAlt = symbolsAlt,
+                            devanagariAlt = false,
+                        ),
+                    )
+                }
+            }
+        }
+
+        val phoneEditor = EditorDescriptor.Text.copy(kind = EditorKind.PHONE)
+        for (showingSymbols in listOf(false, true)) {
+            for (symbolsAlt in listOf(false, true)) {
+                assertEquals(
+                    LayoutId.PHONE,
+                    KeyboardController.resolveLayoutId(
+                        editor = phoneEditor,
+                        mode = KeyboardMode.ROMAN,
+                        showingSymbols = showingSymbols,
+                        symbolsAlt = symbolsAlt,
+                        devanagariAlt = false,
+                    ),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun emojiSearchContinuesInterceptingSpaceBeforeHandleSpace() {
+        val spaceKey = KeyDef(
+            id = KeyDef.keyId(KeyKind.SPACE, " "),
+            label = "",
+            output = " ",
+            kind = KeyKind.SPACE,
+        )
+        val step = EmojiSearchRouter.onKeyReleased(
+            panel = ImePanel.EMOJI,
+            emojiSearchActive = true,
+            query = "heart",
+            key = spaceKey,
+        )
+        assertEquals(EmojiSearchRouter.Outcome.CONSUMED, step.outcome)
+        assertEquals("heart ", step.query)
+    }
+
+    @Test
+    fun imeKeySinkProvidesDefaultNoOpSymbolsSlideCallbacks() {
+        val sink = object : ImeKeySink {
+            override fun onKeyPressed(key: KeyDef) = Unit
+            override fun onKeyReleased(key: KeyDef) = Unit
+            override fun onKeyLongPressed(key: KeyDef, option: String?) = Unit
+            override fun onKeySlid(key: KeyDef) = Unit
+            override fun onCursorDrag(characters: Int) = Unit
+            override fun onSwipeDelete(words: Int) = Unit
+            override fun onGestureFinished() = Unit
+        }
+        // Must invoke cleanly without requiring override.
+        sink.onSymbolsSlideStarted()
+        sink.onSymbolsSlideEnded()
     }
 }

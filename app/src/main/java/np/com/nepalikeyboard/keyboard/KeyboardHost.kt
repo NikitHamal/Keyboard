@@ -62,6 +62,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import np.com.nepalikeyboard.R
 import np.com.nepalikeyboard.data.OneHandedSide
 import np.com.nepalikeyboard.ime.ImePanel
@@ -90,12 +93,15 @@ import np.com.nepalikeyboard.util.EmojiCatalog
  * panels are swapped in place of the key grid rather than pushed as new screens,
  * so the keyboard height never changes between layers.
  */
+internal val IdleVoiceMeterFlow: StateFlow<Float> = MutableStateFlow(0f).asStateFlow()
+
 @Composable
 fun KeyboardHost(
     state: ImeUiState,
     sink: KeyboardActionSink,
     modifier: Modifier = Modifier,
     bottomInsetPx: Int = 0,
+    voiceMeterLevel: StateFlow<Float> = IdleVoiceMeterFlow,
 ) {
     val tokens = LocalKeyboardTokens.current
     val view = LocalView.current
@@ -240,6 +246,7 @@ fun KeyboardHost(
                 ImePanel.VOICE -> VoicePanel(
                     state = state,
                     sink = sink,
+                    voiceMeterLevel = voiceMeterLevel,
                     modifier = Modifier.fillMaxSize(),
                 )
 

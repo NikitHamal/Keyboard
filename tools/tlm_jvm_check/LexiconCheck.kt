@@ -122,7 +122,6 @@ fun main() {
         val tLoadMiss0 = System.nanoTime()
         val engMiss = TlmLoader.load(
             read = assetReader,
-            full = false,
             readLexiconCache = { TlmLexiconCache.read(cacheFile) },
             writeLexiconCache = { bytes ->
                 TlmLexiconCache.writeAtomically(cacheFile, bytes)
@@ -145,7 +144,6 @@ fun main() {
         val tLoadHit0 = System.nanoTime()
         val engHit = TlmLoader.load(
             read = assetReader,
-            full = false,
             readLexiconCache = { TlmLexiconCache.read(cacheFile) },
             writeLexiconCache = { error("Cache write should not run on cache hit") },
         )
@@ -160,7 +158,6 @@ fun main() {
         val repairWriteDone = CountDownLatch(1)
         val engCorrupt = TlmLoader.load(
             read = assetReader,
-            full = false,
             readLexiconCache = { TlmLexiconCache.read(cacheFile) },
             writeLexiconCache = { bytes ->
                 TlmLexiconCache.writeAtomically(cacheFile, bytes)
@@ -177,7 +174,6 @@ fun main() {
         TlmLoader.notes.clear()
         val engRecovered = TlmLoader.load(
             read = assetReader,
-            full = false,
             readLexiconCache = { TlmLexiconCache.read(cacheFile) },
             writeLexiconCache = { error("Cache write should not run after cache recovery") },
         )
@@ -205,7 +201,7 @@ fun main() {
             "LexiconCheck passed: ${fromTlx.freq.size} words, ${fromTlx.full.size} full, " +
                 "${fromTlx.nn.size} nn, ${fromTlx.snap.size} snap, ${tlxBytes.size} bytes | " +
                 "TlmLexicon tsv=${tsvMs}ms tlx=${tlxMs}ms | " +
-                "TlmLoader.load(full=false) tsv_miss=${loadMissMs}ms tlx_hit=${loadHitMs}ms",
+                "TlmLoader.load() tsv_miss=${loadMissMs}ms tlx_hit=${loadHitMs}ms",
         )
     } finally {
         cacheDir.deleteRecursively()
