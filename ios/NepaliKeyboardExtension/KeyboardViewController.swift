@@ -568,6 +568,8 @@ final class KeyboardExtensionViewModel: ObservableObject {
 
     func beginTrackpadMode() {
         guard controller != nil else { return }
+        ergonomics.resetSpaceTracking()
+        ergonomics.resetShiftTracking()
         if composer.isComposing {
             commitCurrent(trailing: "")
         } else {
@@ -625,6 +627,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
 
         guard let proxy = controller?.textDocumentProxy else { return }
         ergonomics.resetSpaceTracking()
+        ergonomics.resetShiftTracking()
         if composer.isComposing {
             let before = proxy.documentContextBeforeInput ?? ""
             if !before.hasSuffix(composer.displayedText) {
@@ -642,16 +645,12 @@ final class KeyboardExtensionViewModel: ObservableObject {
         switch action {
         case .character(let ch):
             ergonomics.resetSpaceTracking()
+            ergonomics.resetShiftTracking()
             handleCharacter(ch)
         case .shift:
-            ergonomics.resetSpaceTracking()
-            switch shift {
-            case .lower: shift = .shifted
-            case .shifted: shift = .capsLock
-            case .capsLock: shift = .lower
-            }
+            let nextShift = ergonomics.handleShiftTap(currentShift: shift.asAutoCapShift)
+            shift = ShiftState(nextShift)
         case .backspace:
-            ergonomics.resetSpaceTracking()
             handleBackspace()
         case .switchPage(let target):
             if composer.isComposing {
@@ -674,12 +673,14 @@ final class KeyboardExtensionViewModel: ObservableObject {
             syncFromErgonomics(preserveCapsLock: false)
         case .nextKeyboard:
             ergonomics.resetSpaceTracking()
+            ergonomics.resetShiftTracking()
             commitCompositionIfNeeded()
             controller?.advanceToNextInputMode()
         case .space:
             handleSpace()
         case .returnKey:
             ergonomics.resetSpaceTracking()
+            ergonomics.resetShiftTracking()
             commitCurrent(trailing: "\n")
             if !isRomanizedNepali {
                 refreshEnglishAutoCapShift(preserveCapsLock: true)
@@ -695,6 +696,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
                 return
             }
             ergonomics.resetSpaceTracking()
+            ergonomics.resetShiftTracking()
             let expectedWord = activeEnglishWord
             clearEnglishPredictions()
             ignoreNextTextChange = true
@@ -712,6 +714,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
             return
         }
         ergonomics.resetSpaceTracking()
+        ergonomics.resetShiftTracking()
         activeTask.cancel()
         ignoreNextTextChange = true
         composer.commitChip(chip, appendSpace: true, in: proxySink)
@@ -747,6 +750,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
     private func insertEmoji(_ emoji: String) {
         guard !emoji.isEmpty else { return }
         ergonomics.resetSpaceTracking()
+        ergonomics.resetShiftTracking()
         if composer.isComposing {
             commitCurrent(trailing: "")
         }
@@ -760,19 +764,17 @@ final class KeyboardExtensionViewModel: ObservableObject {
     }
 
     private func handleSpace() {
-        if isRomanizedNepali {
-            ergonomics.resetSpaceTracking()
-            commitCurrent(trailing: " ")
-            return
-        }
         if composer.isComposing {
             commitCurrent(trailing: "")
-        } else {
+        } else if !isRomanizedNepali {
             clearEnglishPredictions()
         }
         ignoreNextTextChange = true
-        _ = ergonomics.handleEnglishSpace(in: proxySink)
-        refreshEnglishAutoCapShift(preserveCapsLock: true)
+        _ = ergonomics.handleSpace(in: proxySink)
+        page = ergonomics.activePage
+        if !isRomanizedNepali {
+            refreshEnglishAutoCapShift(preserveCapsLock: true)
+        }
     }
 
     private func handleCharacter(_ ch: String) {
@@ -808,6 +810,8 @@ final class KeyboardExtensionViewModel: ObservableObject {
     }
 
     private func handleBackspace() {
+        ergonomics.resetSpaceTracking()
+        ergonomics.resetShiftTracking()
         if !isRomanizedNepali {
             ignoreNextTextChange = true
             proxySink.deleteBackward()
