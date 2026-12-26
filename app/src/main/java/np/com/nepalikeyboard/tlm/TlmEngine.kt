@@ -555,7 +555,7 @@ class TlmLexicon {
 
 
 data class Params(
-    val lam: Double = 0.5, val mu: Double = 2.0, val direct: Double = 8.0, val directStep: Double = 3.0, val snapRatio: Double = 0.1,
+    val lam: Double = 0.5, val mu: Double = 2.0, val direct: Double = 8.0, val directSent: Double = direct, val directStep: Double = 3.0, val snapRatio: Double = 0.1,
     val comp2Pen: Double = 2.5, val compPen: Double = 3.0, val nnPen: Double = 1.0, val nFull: Int = 16, val nNn: Int = 6, val nStem: Int = 4,
     val k: Int = 5, val snapMin: Int = 30, val beamThr: Double = -1.5,
     val ctxBeta: Double = 1.0, val ctxMargin: Double = 8.0, val ctxUnk: Double = 2.0,
@@ -564,13 +564,14 @@ data class Params(
     val gateK: Double = 0.0, val gateD: Double = 1.0, val gateHm: Double = 1.0, val genMax: Int = 0, val genPen: Double = 0.0,
     val shTau: Double = Double.NaN, val shAtt: Double = 0.0, val shBeam: Double = Double.NaN, val shLock: Double = 15.0,
     val altPen: Double = 1.5, val dfloor: Double = -4.0,
+    val ftLam: Double = 0.6, val ftUnk: Double = -1.5, val ftCmp: Double = -1.5, val ftCmin: Int = 500, val ftLex: Double = 0.0, val ftOff: Double = 0.0, val ftGate: Double = 0.0, val ftGap: Double = 1.5,
 )
 
 /** Build [Params] from config.json -> "hybrid" (same keys and defaults as docs/tlm.js `Transliterator.P`). */
 fun paramsFromConfig(h: org.json.JSONObject): Params {
     val d = Params()
     return Params(
-        lam = h.optDouble("lam", d.lam), mu = h.optDouble("mu", d.mu), direct = h.optDouble("direct", d.direct), directStep = h.optDouble("direct_step", d.directStep),
+        lam = h.optDouble("lam", d.lam), mu = h.optDouble("mu", d.mu), direct = h.optDouble("direct", d.direct), directSent = h.optDouble("direct_sent", h.optDouble("direct", d.direct)), directStep = h.optDouble("direct_step", d.directStep),
         snapRatio = h.optDouble("snap_ratio", d.snapRatio), comp2Pen = h.optDouble("comp2_pen", d.comp2Pen), compPen = h.optDouble("comp_pen", d.compPen),
         nnPen = h.optDouble("nn_pen", d.nnPen), nFull = h.optInt("n_full", d.nFull), nNn = h.optInt("n_nn", d.nNn), nStem = h.optInt("n_stem", d.nStem),
         k = h.optInt("K", d.k), snapMin = h.optInt("snap_min", d.snapMin), beamThr = h.optDouble("beam_thr", d.beamThr),
@@ -583,6 +584,8 @@ fun paramsFromConfig(h: org.json.JSONObject): Params {
         genMax = h.optInt("gen_max", d.genMax), genPen = h.optDouble("gen_pen", d.genPen),
         shTau = h.optDouble("sh_tau", d.shTau), shAtt = h.optDouble("sh_att", d.shAtt), shBeam = h.optDouble("sh_beam", d.shBeam), shLock = h.optDouble("sh_lock", d.shLock),
         altPen = h.optDouble("alt_pen", d.altPen), dfloor = h.optDouble("dfloor", d.dfloor),
+        ftLam = h.optDouble("ft_lam", d.ftLam), ftUnk = h.optDouble("ft_unk", d.ftUnk), ftCmp = h.optDouble("ft_cmp", d.ftCmp), ftCmin = h.optInt("ft_cmin", d.ftCmin), ftLex = h.optDouble("ft_lex", d.ftLex),
+        ftOff = h.optDouble("ft_off", d.ftOff), ftGate = h.optDouble("ft_gate", d.ftGate), ftGap = h.optDouble("ft_gap", d.ftGap),
     )
 }
 
@@ -609,15 +612,35 @@ private val ALT_IRAKHE_RE = Regex("irakhe")
 private val ALT_EY_RE = Regex("([bcdfghjklmnpqrstvwxz])ey(?=$|[bcdfghjklmnpqrstvwxz])")
 private val ALT_CONS_W_RE = Regex("([bcdfghjklmnpqrstvxz])w$")
 private val ALT_SIX_RE = Regex("6(?=[aeiou])")
-private val NEPALI_6_RE = Regex("^[A-Za-z]*6[aeiouAEIOU][A-Za-z'\u2019]*$")
-private val NEPALI_NUM_SUF_RE = Regex("^[1-9](?:tai|ta|ota|otai|jana|janai)$", RegexOption.IGNORE_CASE)
+private val ALT_SIX_N_RE = Regex("6(?=[nN])")
+private val ALT_SIX_TRAIL_RE = Regex("([A-Za-z]{2,})6$")
+private val NEPALI_6_RE = Regex("^(?:[A-Za-z]*6[aeiouAEIOUnN][A-Za-z'\u2019]*|[A-Za-z]{2,}6)$")
+private val NEPALI_6_EXCL = setOf("6am", "ipv6")
+private val NEPALI_NUM_SUF_RE = Regex("^[1-9][0-9]?(?:tai|ta|ota|otai|wata|watai|wota|wotai|jana|janai|din|baje)$", RegexOption.IGNORE_CASE)
+private val NEPALI_NUM_WORD_RE = Regex("^([1-9])(tai|ta|ota|otai|wata|watai|wota|wotai|jana|janai)$", RegexOption.IGNORE_CASE)
+private val NEPALI_NUM_SPLIT_RE = Regex("^([1-9][0-9]?)(din|baje)$|^([1-9][0-9])(tai|ta|ota|otai|wata|watai|wota|wotai|jana|janai)$", RegexOption.IGNORE_CASE)
 private val NEPALI_NUM_WORDS = mapOf('1' to "ek", '2' to "dui", '3' to "tin", '4' to "char", '5' to "panch", '6' to "chha", '7' to "sat", '8' to "aath", '9' to "nau")
+private val NEPALI_NUM_SPLIT_MAP = mapOf(
+    "ta" to "टा", "tai" to "टै",
+    "ota" to "ओटा", "otai" to "ओटै",
+    "wata" to "वटा", "watai" to "वटै",
+    "wota" to "वटा", "wotai" to "वटै",
+    "jana" to "जना", "janai" to "जनै",
+    "din" to "दिन", "baje" to "बजे",
+)
+
+private fun splitNepaliNumSuf(w: String): Pair<String, String>? {
+    val m = NEPALI_NUM_SPLIT_RE.matchEntire(w) ?: return null
+    val d1 = m.groupValues[1]
+    return if (d1.isNotEmpty()) d1 to m.groupValues[2].lowercase() else m.groupValues[3] to m.groupValues[4].lowercase()
+}
 private val WORD_RE = Regex("^(?:[0-9]+(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_'\u2019]*$")
 private val EN_CONTRACTION_RE = Regex("^(?:[a-z]+n't+|[a-z]+'(?:s+|m+|re+|ve+|ll+|d+)|y'a+ll+)$")
 private val NUM_RE = Regex("^\\d+(?:[.,]\\d+)*$")
 private val TOKEN_RE = Regex(
-    """[Hh][Tt][Tt][Pp][Ss]?://\S+|[Ww][Ww][Ww]\.\S+|[\p{L}\p{M}\p{N}_.+-]+@[\p{L}\p{M}\p{N}_-]+\.[\p{L}\p{M}\p{N}_.-]+|[#@][\p{L}\p{M}\p{N}_]+|(?:[0-9]+(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_]*(?:['\u2019]+[A-Za-z0-9_]+)*|\d+(?:[.,]\d+)*|\s+|[\s\S]""",
+    """[Hh][Tt][Tt][Pp][Ss]?://\S+|[Ww][Ww][Ww]\.\S+|[\p{L}\p{M}\p{N}_.+-]+@[\p{L}\p{M}\p{N}_-]+\.[\p{L}\p{M}\p{N}_.-]+|[#@][\p{L}\p{M}\p{N}_]+|(?:[0-9]+(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_]*(?:(?:['\u2019]+|-)[A-Za-z0-9_]+)*|\d+(?:[.,]\d+)*|\s+|[\s\S]""",
 )
+private val HYPHEN_WORD_RE = Regex("^(?:[0-9]+(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_]*(?:(?:['\u2019]+|-)[A-Za-z0-9_]+)*$")
 private val LEFT_TOKEN_RE = Regex("\\s+|[।?!,;:]|[^\\s।?!,;:]+")
 
 private fun isWs(s: String): Boolean {
@@ -632,11 +655,25 @@ private fun isDevl(c: Char) = c in '\u0900'..'\u0963' || c in '\u0971'..'\u097F'
 /** s14 informal typing: collapse 3+ repeated ASCII letter runs to one character (paraaaa -> para, merooo -> mero). */
 fun normRoman(w: String): String = NORM_RUN_RE.replace(w, "$1")
 
-/** s14 chat conventions (ye->ya, te->tya, v->bh, -ey->-e, eo->yo, 6->chh, -Cw->-Ca, digit-suffix) so the model can score words typed the way people text. */
+/** s14 chat conventions (ye->ya, te->tya, v->bh, -ey->-e, eo->yo, 6->chh/chha, -Cw->-Ca, digit-suffix) so the model can score words typed the way people text. */
 fun altRoman(w: String): String {
-    if (NEPALI_NUM_SUF_RE.matches(w)) return NEPALI_NUM_WORDS[w[0]]!! + w.substring(1)
+    val numMatch = NEPALI_NUM_WORD_RE.matchEntire(w)
+    if (numMatch != null) {
+        val rawSuf = numMatch.groupValues[2].lowercase()
+        val suf = when (rawSuf) {
+            "wota" -> "wata"
+            "wotai" -> "watai"
+            else -> rawSuf
+        }
+        return NEPALI_NUM_WORDS[numMatch.groupValues[1][0]]!! + suf
+    }
     var a = w
-    if ('6' in a && a.any { it in 'a'..'z' }) a = ALT_SIX_RE.replace(a, "chh")
+    if (a.lowercase() in NEPALI_6_EXCL) return a
+    if ('6' in a && a.any { it in 'a'..'z' || it in 'A'..'Z' }) {
+        a = ALT_SIX_RE.replace(a, "chh")
+        a = ALT_SIX_N_RE.replace(a, "chha")
+        a = ALT_SIX_TRAIL_RE.replace(a, "$1chha")
+    }
     if (a.length >= 4) {
         a = ALT_IRAKHE_RE.replace(ALT_VH_RE.replace(ALT_TE_RE.replace(ALT_YE_RE.replace(a, "ya"), "tya"), "bh"), "irahe").replace("eo", "yo")
     }
@@ -698,6 +735,9 @@ class HybridEngine(
             activeKeep = if (value) combinedKeep else baseKeep
             synchronized(this) { cache.clear() }
         }
+
+    /** v11 spelling frequencies; null for older bundles, which then score with the lexicon alone. */
+    @Volatile var freqTab: TlmFreqTab? = null
 
     /** Direct-table entries marked with '!' in direct_ne.tsv: Stage 2 never overrides them. */
     @Volatile var definitive: Set<String> = emptySet()
@@ -856,6 +896,23 @@ class HybridEngine(
     @Synchronized
     fun rankWord(roman: String, topn: Int = 5, lang: String = "ne", sent: Boolean = false): TlmRanked {
         val w = normRoman(roman.lowercase())
+        if (lang == "ne") {
+            val sp = splitNepaliNumSuf(w)
+            if (sp != null) {
+                val (digits, suf) = sp
+                val prefix = digits.map { "०१२३४५६७८९"[it - '0'] }.joinToString("")
+                val mapped = NEPALI_NUM_SPLIT_MAP[suf]
+                if (mapped != null) return listOf(Triple(prefix + mapped, 0.0, "direct"))
+                return rankWord(suf, topn, lang, sent).map { Triple(prefix + it.first, it.second, it.third) }
+            }
+            if (NEPALI_NUM_WORD_RE.matches(w) && !direct.containsKey(w)) {
+                return rankWord(altRoman(w), topn, lang, sent)
+            }
+            if (NEPALI_6_RE.matches(w) && w !in NEPALI_6_EXCL && !direct.containsKey(w)) {
+                val a = altRoman(w)
+                if (a != w) return rankWord(a, topn, lang, sent)
+            }
+        }
         val ck = cacheKey(lang, sent, w)
         val hit = cache[ck]
         if (hit != null) return hit.take(topn)
@@ -951,6 +1008,7 @@ class HybridEngine(
             if (lang == "ne" && x.kind == "lex" && x.f >= 50 && !n.contains("ाँ") && (n.contains("ं") || n.contains("ण्ड") || n.contains("न्द"))) hasShortNasal = true
             if (lang == "ne" && (n.endsWith("छु") || n.endsWith("उन्छु"))) isChhu = true
         }
+        val ft = if (lang == "ne") freqTab else null
         hasShortNasal = hasShortNasal && !w.contains("aa") && NASAL_RE.containsMatchIn(w)
         isChhu = isChhu && (w.endsWith("chhu") || w.endsWith("xu"))
         val gbk = gbn?.let { Keys.hdkey(it) }; val rkW = if (lang == "ne") Keys.rkey(w) else null; gmx = maxOf(gmx, -25.0)
@@ -958,8 +1016,14 @@ class HybridEngine(
             val l = x.lp ?: -1e9
             val m = if (lang == "ne") canon(n, x.kind, w, l) else n
             val fEff = if (lang == "ne" && w == "pani" && n == "पानी" && x.kind == "direct" && x.f == 0) 1 else x.f
-            val pr = prior(n, x.kind, fEff, l, rkW, hasStrongLex)
-            var sc = l + (if (lang == "ne") shield(n, x.kind, fEff, pr, l, gmx, sent) else pr) - (if (lang == "ne") gate(n, x.kind, l, gmx, gbk, rkW, hasStrongLex) else 0.0)
+            var sc = if (ft != null && x.kind != "direct") {
+                val lf = ft.logf(n)
+                l + p.ftOff + (if (!lf.isNaN()) p.ftLam * lf else if (x.kind == "comp" && x.f >= p.ftCmin) p.ftCmp else p.ftUnk) + (if (lex.freq.containsKey(n)) p.ftLex else 0.0) - p.ftGate * maxOf(0.0, gmx - l - p.ftGap)
+            } else {
+                // inside a sentence a curated entry leaves room for the context scorer
+                val pr = prior(n, x.kind, fEff, l, rkW, hasStrongLex) + (if (sent && x.kind == "direct") p.directSent - p.direct else 0.0)
+                l + (if (lang == "ne") shield(n, x.kind, fEff, pr, l, gmx, sent) else pr) - (if (lang == "ne") gate(n, x.kind, l, gmx, gbk, rkW, hasStrongLex) else 0.0)
+            }
             if (lang == "ne") {
                 if (hasShortNasal && n.contains("ाँ")) sc -= 1.2
                 if (isChhu) { if (m.endsWith("छु")) sc += 3.0 else if (m.endsWith("ला")) sc -= 8.0 }
@@ -990,15 +1054,32 @@ class HybridEngine(
         if (!WORD_RE.matches(t)) return false
         val norm = t.replace('\u2019', '\'')
         if (keepsLatin(t)) return false
-        if (norm.any { it.isDigit() } && !((NEPALI_6_RE.matches(norm) && !norm.equals("6am", ignoreCase = true)) || NEPALI_NUM_SUF_RE.matches(norm) || keepStemSplit(norm) != null)) return false
+        if (norm.any { it.isDigit() } && !((NEPALI_6_RE.matches(norm) && norm.lowercase() !in NEPALI_6_EXCL) || NEPALI_NUM_SUF_RE.matches(norm) || keepStemSplit(norm) != null)) return false
         return true
+    }
+
+    private fun expandTokens(toks: List<String>): List<String> {
+        val out = ArrayList<String>(toks.size)
+        for (t in toks) {
+            if ('-' in t && HYPHEN_WORD_RE.matches(t) && !keepsLatin(t)) {
+                val parts = t.split('-')
+                for ((j, part) in parts.withIndex()) {
+                    if (j > 0) out.add("-")
+                    out.add(part)
+                }
+            } else {
+                out.add(t)
+            }
+        }
+        return out
     }
 
     // ---- layer 3
     @Synchronized
     fun analyze(text: String, byakaran: Boolean = true, lang: String = "ne"): List<Seg> {
-        val toks = TOKEN_RE.findAll(text).map { it.value }.toList(); val segs = ArrayList<Seg>(); val ranked = HashMap<Int, TlmRanked>()
-        val sent = toks.count { isWord(it) } >= 2
+        val toks = expandTokens(TOKEN_RE.findAll(text).map { it.value }.toList()); val segs = ArrayList<Seg>(); val ranked = HashMap<Int, TlmRanked>()
+        // v11: numbers and Latin words around a word are context too, and a word on its own has no context to rescore it with
+        val sent = toks.count { isWord(it) || (freqTab != null && (it[0] in '0'..'9' || it[0] in 'a'..'z' || it[0] in 'A'..'Z')) } >= 2
         for ((i, t) in toks.withIndex()) {
             when {
                 isWord(t) -> {
@@ -1015,7 +1096,7 @@ class HybridEngine(
             }
         }
         if (!byakaran || lang != "ne") return segs
-        if (ctx != null && ranked.isNotEmpty()) ctxPass(segs, ranked)
+        if (ctx != null && ranked.isNotEmpty() && (sent || freqTab == null)) ctxPass(segs, ranked)
         agree(segs)
         return joinSegs(segs).res
     }
@@ -1206,7 +1287,7 @@ class HybridEngine(
             else if (subj == "1s" && t.endsWith("ये") && (F[t.dropLast(2) + "एँ"] ?: 0) >= 20) g.out = t.dropLast(2) + "एँ"
             if (t == "की" || t == "कि") {
                 val prev = prevOf(segs, i); val nx = nextOut(segs, i)
-                g.out = if (kiVerb.any { prev.endsWith(it) } || ((prev == "" || prev in punct) && nx in kiSubj)) "कि" else "की"
+                g.out = if (kiVerb.any { prev.endsWith(it) } || ((prev == "" || prev in punct) && (nx.isEmpty() || nx in kiSubj))) "कि" else "की"
             }
             if (g.out != t) g.alts = listOf(g.out) + g.alts.filter { it != g.out }
         }
@@ -1270,13 +1351,13 @@ class HybridEngine(
 
     private fun suggestInner(left: String, roman: String, n: Int, byakaran: Boolean): Suggestion {
         val segs = leftSegs(left); val i = segs.size
-        val sent = segs.any { it.word }
+        val sent = segs.any { it.word || (freqTab != null && it.out.any { c -> c.isDigit() || c in 'a'..'z' || c in 'A'..'Z' }) }
         val first = rankWord(roman, 12, "ne", sent)
         if (first.isEmpty()) return Suggestion(emptyList(), BooleanArray(0))
         segs.add(Seg(roman, first[0].first, true, first.map { it.first }, !lex.freq.containsKey(first[0].first)))
         val rk = HashMap<Int, TlmRanked>(); rk[i] = first
         if (byakaran) {
-            if (ctx != null && (rk[i]?.size ?: 0) >= 2) ctxPass(segs, rk)
+            if ((sent || freqTab == null) && ctx != null && (rk[i]?.size ?: 0) >= 2) ctxPass(segs, rk)
             agree(segs)
         }
         val ranked = rk[i] ?: first
@@ -1297,7 +1378,12 @@ class HybridEngine(
     /** English/technical tokens (email, app, NEB ...) and English contractions/possessives stay Latin: the literal chip leads for these. */
     fun keepsLatin(t: String): Boolean {
         val k = t.replace('\u2019', '\'').lowercase().trimEnd('\'')
-        return k in activeKeep || ('\'' in k && EN_CONTRACTION_RE.matches(k)) || (t.length >= 2 && t == t.uppercase())
+        if (k in activeKeep) return true
+        if ('-' in k) {
+            val stripped = k.replace("-", "")
+            if (stripped.isNotEmpty() && stripped in activeKeep) return true
+        }
+        return ('\'' in k && EN_CONTRACTION_RE.matches(k)) || (t.length >= 2 && t == t.uppercase())
     }
 
     fun transliterate(text: String, byakaran: Boolean = true): String = analyze(text, byakaran).joinToString("") { it.out }

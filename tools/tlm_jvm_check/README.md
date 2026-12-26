@@ -41,7 +41,7 @@ entries, curated Roman keys and aliases, warm-up words and alphabetic English ke
 and candidate kinds. The keyboard still evaluates context, agreement and joins at the caret. The generator reads only
 bundled assets and the warm-up list. No benchmark or user input goes into the table.
 
-After syncing the v8 Compact model with `tools/sync_tlm.sh` or changing these dictionaries, run the following with the
+After syncing the v11 Tiny model with `tools/sync_tlm.sh` or changing these dictionaries, run the following with the
 classes compiled above. For changes to ranking logic, first bump the version byte in `TlmPrefixTable.Fingerprint`
 and recompile. The generator bypasses the old table and verifies every decoded ranking before saving the file.
 

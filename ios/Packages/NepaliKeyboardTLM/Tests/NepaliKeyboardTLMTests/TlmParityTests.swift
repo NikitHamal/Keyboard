@@ -957,12 +957,12 @@ final class TlmParityTests: XCTestCase {
         let s2sWeights = try TlmWeights(contentsOf: dir.appendingPathComponent("s2s.q8_0.gguf"))
         let se = try s2sWeights.get("se.weight")
         XCTAssertEqual(se.kind, 0)
-        XCTAssertEqual(se.dims, [29, 256])
-        XCTAssertEqual(se.f?.count, 29 * 256)
+        XCTAssertEqual(se.dims, [29, 192])
+        XCTAssertEqual(se.f?.count, 29 * 192)
 
         let qWeight = try s2sWeights.get("enc.0.att.q.weight")
         XCTAssertEqual(qWeight.kind, 1)
-        XCTAssertEqual(qWeight.dims, [256, 256])
+        XCTAssertEqual(qWeight.dims, [192, 192])
         XCTAssertNil(qWeight.f)
         XCTAssertGreaterThan(qWeight.qOffset, 0)
         XCTAssertLessThanOrEqual(qWeight.qOffset + qWeight.count, s2sWeights.data.count)
@@ -1048,11 +1048,13 @@ final class TlmParityTests: XCTestCase {
             }
         }
 
-        // 4. Bad magic is rejected
-        XCTAssertThrowsError(try TlmWeights(data: Data("NOPE1234".utf8))) { error in
-            guard case TlmWeightsError.badMagic = error else {
-                XCTFail("Expected badMagic, got \(error)")
-                return
+        // 4. Bad magic (including removed legacy TLW1) is rejected
+        for badMagic in [Data("NOPE1234".utf8), Data("TLW1\u{00}\u{00}\u{00}\u{00}".utf8)] {
+            XCTAssertThrowsError(try TlmWeights(data: badMagic)) { error in
+                guard case TlmWeightsError.badMagic = error else {
+                    XCTFail("Expected badMagic, got \(error)")
+                    return
+                }
             }
         }
 
@@ -1120,7 +1122,7 @@ final class TlmParityTests: XCTestCase {
         }
     }
 
-    func testTlmLoaderFallsBackToTlmwWhenGgufMissing() async throws {
+    func testTlmLoaderThrowsWhenGgufMissing() async throws {
         let dir = Self.assetsDirURL()
         final class LockedLog: @unchecked Sendable {
             private let lock = NSLock()
@@ -1136,28 +1138,29 @@ final class TlmParityTests: XCTestCase {
                 return items
             }
         }
-        let requestedLog = LockedLog()
-        let result = try await TlmLoader.load(readData: { name in
-            requestedLog.append(name)
-            if name == "s2s.q8_0.gguf" || name == "ctx.q8_0.gguf" {
-                throw TlmLoaderError.missingAsset(name)
-            }
-            let mappedName: String
-            switch name {
-            case "s2s.tlmw": mappedName = "s2s.q8_0.gguf"
-            case "ctx.tlmw": mappedName = "ctx.q8_0.gguf"
-            default: mappedName = name
-            }
-            return try Data(contentsOf: dir.appendingPathComponent(mappedName), options: .mappedIfSafe)
-        })
 
-        let requested = requestedLog.snapshot()
-        XCTAssertTrue(requested.contains("s2s.q8_0.gguf"))
-        XCTAssertTrue(requested.contains("s2s.tlmw"))
-        XCTAssertTrue(requested.contains("ctx.q8_0.gguf"))
-        XCTAssertTrue(requested.contains("ctx.tlmw"))
-        XCTAssertNotNil(result.engine.prefixes)
-        XCTAssertEqual(try result.engine.transliterate("ghar ko"), "घरको")
+        for missingFile in ["s2s.q8_0.gguf", "ctx.q8_0.gguf"] {
+            let requestedLog = LockedLog()
+            do {
+                _ = try await TlmLoader.load(readData: { name in
+                    requestedLog.append(name)
+                    if name == missingFile {
+                        throw TlmLoaderError.missingAsset(name)
+                    }
+                    return try Data(contentsOf: dir.appendingPathComponent(name), options: .mappedIfSafe)
+                })
+                XCTFail("Expected TlmLoaderError.missingAsset(\(missingFile)) when \(missingFile) is missing")
+            } catch let error as TlmLoaderError {
+                guard case .missingAsset(let name) = error else {
+                    XCTFail("Expected missingAsset(\(missingFile)), got \(error)")
+                    return
+                }
+                XCTAssertEqual(name, missingFile)
+            }
+            let requested = requestedLog.snapshot()
+            XCTAssertTrue(requested.contains(missingFile))
+            XCTAssertFalse(requested.contains { $0.hasSuffix(".tlmw") })
+        }
     }
 
     private static func referenceAttend(
@@ -1341,9 +1344,7 @@ final class TlmParityTests: XCTestCase {
             let benchDir = URL(fileURLWithPath: benchDirPath, isDirectory: true)
             let cfgData = try Data(contentsOf: benchDir.appendingPathComponent("config.json"))
             let vocabData = try Data(contentsOf: benchDir.appendingPathComponent("vocab.json"))
-            let s2sURL = FileManager.default.fileExists(atPath: benchDir.appendingPathComponent("s2s.q8_0.gguf").path)
-                ? benchDir.appendingPathComponent("s2s.q8_0.gguf")
-                : benchDir.appendingPathComponent("s2s.tlmw")
+            let s2sURL = benchDir.appendingPathComponent("s2s.q8_0.gguf")
             let s2sData = try Data(contentsOf: s2sURL)
             let cfg = try JSONSerialization.jsonObject(with: cfgData) as! [String: Any]
             let vocab = try JSONSerialization.jsonObject(with: vocabData) as! [String: Any]
@@ -1405,5 +1406,354 @@ final class TlmParityTests: XCTestCase {
             XCTAssertTrue(cands.contains(expected), "Expected '\(expected)' in candidates for '\(roman)', got \(cands)")
         }
         XCTAssertEqual(try engine.transliterate("taw"), "त")
+    }
+
+    func testV11FreqTabAndDirectRanking() async throws {
+        let dir = Self.assetsDirURL()
+        let loadResult = try await TlmLoader.load(from: dir)
+        let engine = loadResult.engine
+        XCTAssertNotNil(engine.freqTab, "freq_ne.bin must load into TlmFreqTab: \(loadResult.notes)")
+        XCTAssertNotNil(engine.prefixes, "prefixes.bin (fingerprint v3) must validate cleanly: \(loadResult.notes)")
+
+        // Direct frequency table lookups match known Nepali spellings and return NaN on unseen strings
+        let ft = try XCTUnwrap(engine.freqTab)
+        XCTAssertFalse(ft.logf("नेपाल").isNaN)
+        XCTAssertFalse(ft.logf("अलि").isNaN)
+        XCTAssertFalse(ft.logf("बजे").isNaN)
+        XCTAssertFalse(ft.logf("कि").isNaN)
+        XCTAssertTrue(ft.logf("असम्भवशब्द१२३").isNaN)
+
+        // Direct dictionary rankings & number/Latin context
+        XCTAssertEqual(try engine.suggest(left: "", roman: "ali").words.first, "अलि")
+        XCTAssertEqual(try engine.suggest(left: "", roman: "baje").words.first, "बजे")
+        XCTAssertEqual(try engine.suggest(left: "", roman: "ki").words.first, "कि")
+        XCTAssertEqual(try engine.transliterate("ki"), "कि")
+        XCTAssertEqual(try engine.transliterate("6:30 baje"), "६:३० बजे")
+
+        // Invalid/missing freq_ne.bin falls back cleanly to lexicon scoring without crashing
+        let corruptRes = try await TlmLoader.load(readData: { name in
+            if name == "freq_ne.bin" { return Data([0x00, 0x01, 0x02, 0x03]) }
+            return try Data(contentsOf: dir.appendingPathComponent(name), options: .mappedIfSafe)
+        })
+        XCTAssertNil(corruptRes.engine.freqTab)
+        XCTAssertTrue(corruptRes.notes.contains { $0.contains("Frequency table unavailable") })
+        XCTAssertEqual(try corruptRes.engine.transliterate("namaste"), "नमस्ते")
+    }
+
+    // MARK: - Batched int8 projection tests & benchmarks
+
+    func testTlmLinBatchedMatchesMv() throws {
+        let dir = Self.assetsDirURL()
+        let s2sWeights = try TlmWeights(contentsOf: dir.appendingPathComponent("s2s.q8_0.gguf"))
+        let int8Layers: [(String, TlmLin)] = [
+            ("enc.0.att.q", try s2sWeights.lin("enc.0.att.q")),
+            ("enc.0.ff.a", try s2sWeights.lin("enc.0.ff.a")),
+            ("enc.0.ff.b", try s2sWeights.lin("enc.0.ff.b")),
+            ("out", try s2sWeights.lin("out")),
+        ]
+
+        // Also build synthetic int8 (non-multiple of tileRows) and float32 linear layers.
+        let synNOut = 135
+        let synNIn = 97
+        let synInt8Raw: [Int8] = (0..<(synNOut * synNIn)).map { idx in
+            let v = ((idx * 37 + 13) % 251) - 125
+            return Int8(v)
+        }
+        let synFloatW = Self.deterministicFloats(count: synNOut * synNIn, seed: 0x5151_6262)
+        let synBias = Self.deterministicFloats(count: synNOut, seed: 0x7373_8484)
+        let synGguf = Self.buildSyntheticGguf(
+            tensors: [
+                ("q.weight", [UInt64(synNIn), UInt64(synNOut)], 24, nil, Self.int8Data(synInt8Raw)),
+                ("q.scale", [1], 0, nil, Self.floatData([0.03125])),
+                ("q.bias", [UInt64(synNOut)], 0, nil, Self.floatData(synBias)),
+                ("f.weight", [UInt64(synNIn), UInt64(synNOut)], 0, nil, Self.floatData(synFloatW)),
+                ("f.bias", [UInt64(synNOut)], 0, nil, Self.floatData(synBias)),
+            ]
+        )
+        let synWeights = try TlmWeights(data: synGguf)
+        let allLayers: [(String, TlmLin)] = int8Layers + [
+            ("synthetic.int8", try synWeights.lin("q")),
+            ("synthetic.float32", try synWeights.lin("f")),
+        ]
+
+        let batchSizes = [1, 5, 11, 34]
+        var rowScratch: [Float] = []
+        var stripScratch: [Float] = []
+
+        for (name, lin) in allLayers {
+            for batch in batchSizes {
+                let xo = 7
+                let yo = 11
+                let sentinel: Float = -999.25
+                let x = Self.deterministicFloats(count: xo + batch * lin.nIn + 5, seed: UInt64(batch * 1009 + lin.nOut * 31 + lin.nIn))
+                var yExpected = [Float](repeating: sentinel, count: yo + batch * lin.nOut + 5)
+                var yActual = [Float](repeating: sentinel, count: yo + batch * lin.nOut + 5)
+
+                for b in 0..<batch {
+                    lin.mv(x, xo + b * lin.nIn, &yExpected, yo + b * lin.nOut, rowScratch: &rowScratch)
+                }
+                lin.mm(x, xo, batch: batch, &yActual, yo, stripScratch: &stripScratch)
+
+                for i in 0..<yo {
+                    XCTAssertEqual(yActual[i], sentinel, "\(name) B=\(batch) prefix sentinel clobbered at \(i)")
+                }
+                for i in (yo + batch * lin.nOut)..<yActual.count {
+                    XCTAssertEqual(yActual[i], sentinel, "\(name) B=\(batch) suffix sentinel clobbered at \(i)")
+                }
+                for b in 0..<batch {
+                    for o in 0..<lin.nOut {
+                        let idx = yo + b * lin.nOut + o
+                        XCTAssertEqual(
+                            yActual[idx],
+                            yExpected[idx],
+                            accuracy: 1e-4,
+                            "\(name) B=\(batch) mismatch at b=\(b) o=\(o)"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    func testBatchedInt8DequantizationPassCount() throws {
+        let dir = Self.assetsDirURL()
+        let cfg = try JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("config.json"))) as! [String: Any]
+        let vocab = try JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("vocab.json"))) as! [String: Any]
+        let m = cfg["cfg"] as! [String: Any]
+        let srcVocab = vocab["src"] as! [String]
+        let tgtVocab = vocab["tgt"] as! [String]
+
+        let s2sData = try Data(contentsOf: dir.appendingPathComponent("s2s.q8_0.gguf"), options: .mappedIfSafe)
+        let s2sWeights = try TlmWeights(data: s2sData)
+        let net = try TlmSeq2Seq(
+            weights: s2sWeights,
+            d: m["d"] as! Int,
+            heads: m["h"] as! Int,
+            nEnc: m["enc"] as! Int,
+            nDec: m["dec"] as! Int,
+            nTgt: tgtVocab.count
+        )
+
+        let ctxData = try Data(contentsOf: dir.appendingPathComponent("ctx.q8_0.gguf"), options: .mappedIfSafe)
+        let ctxWords = try String(contentsOf: dir.appendingPathComponent("ctx_vocab.txt"), encoding: .utf8)
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map(String.init)
+        let ctx = try SwiftCtx(data: ctxData, words: ctxWords)
+
+        TlmLin.trackDequantization = true
+        defer {
+            TlmLin.trackDequantization = false
+            TlmLin.resetDequantizationCounters()
+        }
+
+        // 1. TlmSeq2Seq.encode: s=11 must dequantize each of the 36 int8 matrices once (same as s=1).
+        TlmLin.resetDequantizationCounters()
+        _ = try net.encode([1], stale: nil)
+        let enc1Calls = TlmLin.int8ProjectionCalls
+        let enc1Rows = TlmLin.dequantizedInt8Rows
+        let enc1Elems = TlmLin.dequantizedInt8Elements
+
+        TlmLin.resetDequantizationCounters()
+        let enc11 = try net.encode([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], stale: nil)
+        XCTAssertEqual(TlmLin.int8ProjectionCalls, 36, "Expected 36 int8 projection passes in encode")
+        XCTAssertEqual(TlmLin.int8ProjectionCalls, enc1Calls)
+        XCTAssertEqual(TlmLin.dequantizedInt8Rows, enc1Rows)
+        XCTAssertEqual(TlmLin.dequantizedInt8Elements, enc1Elems)
+        XCTAssertEqual(TlmLin.dequantizedInt8Rows, 11_776)
+        XCTAssertEqual(TlmLin.dequantizedInt8Elements, 3_670_016)
+
+        // 2. TlmSeq2Seq.stepBatch / SwiftNeural.beam: k=5 active beams must perform 1 pass per int8 decoder layer.
+        let r = net.newScr()
+        let states = (0..<5).map { _ in net.newDec() }
+        var lpBatch = [Float](repeating: 0, count: 5 * net.nTgt)
+
+        TlmLin.resetDequantizationCounters()
+        try net.stepBatch(enc11, states: states, activeIndices: [0], tokens: [1], activeCount: 1, pos: 0, r, out: &lpBatch)
+        let dec1Calls = TlmLin.int8ProjectionCalls
+        let dec1Rows = TlmLin.dequantizedInt8Rows
+        let dec1Elems = TlmLin.dequantizedInt8Elements
+
+        TlmLin.resetDequantizationCounters()
+        try net.stepBatch(enc11, states: states, activeIndices: [0, 1, 2, 3, 4], tokens: [3, 4, 5, 6, 7], activeCount: 5, pos: 1, r, out: &lpBatch)
+        XCTAssertEqual(TlmLin.int8ProjectionCalls, dec1Calls, "stepBatch dequantization calls must not scale with beam count")
+        XCTAssertEqual(TlmLin.dequantizedInt8Rows, dec1Rows)
+        XCTAssertEqual(TlmLin.dequantizedInt8Elements, dec1Elems)
+        XCTAssertGreaterThanOrEqual(TlmLin.int8ProjectionCalls, 24)
+
+        // Also verify full SwiftNeural.beam(k=5) matches step-by-step single-pass invariant.
+        let neural = try SwiftNeural(
+            data: s2sData,
+            vocabSrc: srcVocab,
+            vocabTgt: tgtVocab,
+            maxSrc: cfg["max_src"] as! Int,
+            d: m["d"] as! Int,
+            heads: m["h"] as! Int,
+            nEnc: m["enc"] as! Int,
+            nDec: m["dec"] as! Int,
+            lower: srcVocab.count < 50
+        )
+        let encodedWord = try neural.encode(word: "prabidhiharu", lang: "ne")
+        TlmLin.resetDequantizationCounters()
+        let beams = try neural.beam(enc: encodedWord, k: 5)
+        XCTAssertFalse(beams.isEmpty)
+        XCTAssertEqual(TlmLin.int8ProjectionCalls % dec1Calls, 0, "Each beam decode step must perform exactly one pass over decoder int8 layers")
+        let decodeSteps = TlmLin.int8ProjectionCalls / dec1Calls
+        XCTAssertGreaterThan(decodeSteps, 1)
+        XCTAssertLessThanOrEqual(decodeSteps, 34)
+
+        // 3. SwiftCtx.encodeWindow: 11 active tokens must perform 1 pass per int8 linear layer (same as 1 active token).
+        TlmLin.resetDequantizationCounters()
+        ctx.encodeWindow([0, 0, 0, 0, 0, 6, 0, 0, 0, 0, 0])
+        let ctx1Calls = TlmLin.int8ProjectionCalls
+        let ctx1Rows = TlmLin.dequantizedInt8Rows
+        let ctx1Elems = TlmLin.dequantizedInt8Elements
+
+        TlmLin.resetDequantizationCounters()
+        ctx.encodeWindow([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+        XCTAssertEqual(TlmLin.int8ProjectionCalls, ctx1Calls, "encodeWindow dequantization calls must not scale with active token count")
+        XCTAssertEqual(TlmLin.dequantizedInt8Rows, ctx1Rows)
+        XCTAssertEqual(TlmLin.dequantizedInt8Elements, ctx1Elems)
+    }
+
+    func testBatchedInferenceLatencyBenchmark() throws {
+        let dir = Self.assetsDirURL()
+        let cfg = try JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("config.json"))) as! [String: Any]
+        let vocab = try JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("vocab.json"))) as! [String: Any]
+        let m = cfg["cfg"] as! [String: Any]
+        let srcVocab = vocab["src"] as! [String]
+        let tgtVocab = vocab["tgt"] as! [String]
+
+        let s2sData = try Data(contentsOf: dir.appendingPathComponent("s2s.q8_0.gguf"), options: .mappedIfSafe)
+        let s2sWeights = try TlmWeights(data: s2sData)
+        let neural = try SwiftNeural(
+            data: s2sData,
+            vocabSrc: srcVocab,
+            vocabTgt: tgtVocab,
+            maxSrc: cfg["max_src"] as! Int,
+            d: m["d"] as! Int,
+            heads: m["h"] as! Int,
+            nEnc: m["enc"] as! Int,
+            nDec: m["dec"] as! Int,
+            lower: srcVocab.count < 50
+        )
+
+        let ctxData = try Data(contentsOf: dir.appendingPathComponent("ctx.q8_0.gguf"), options: .mappedIfSafe)
+        let ctxWords = try String(contentsOf: dir.appendingPathComponent("ctx_vocab.txt"), encoding: .utf8)
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map(String.init)
+        let ctx = try SwiftCtx(data: ctxData, words: ctxWords)
+
+        // 1. Micro-benchmark: single-vector mv loop vs batched mm on real int8 FFN matrix (768x256, B=11).
+        let ffA = try s2sWeights.lin("enc.0.ff.a")
+        let batch = 11
+        let x = Self.deterministicFloats(count: batch * ffA.nIn, seed: 0xA1B2_C3D4)
+        var yMv = [Float](repeating: 0, count: batch * ffA.nOut)
+        var yMm = [Float](repeating: 0, count: batch * ffA.nOut)
+        var rowScratch: [Float] = []
+        var stripScratch: [Float] = []
+
+        for _ in 0..<5 {
+            for b in 0..<batch { ffA.mv(x, b * ffA.nIn, &yMv, b * ffA.nOut, rowScratch: &rowScratch) }
+            ffA.mm(x, 0, batch: batch, &yMm, 0, stripScratch: &stripScratch)
+        }
+        let microIters = 100
+        let mvT0 = DispatchTime.now().uptimeNanoseconds
+        for _ in 0..<microIters {
+            for b in 0..<batch {
+                ffA.mv(x, b * ffA.nIn, &yMv, b * ffA.nOut, rowScratch: &rowScratch)
+            }
+        }
+        let mvMs = Double(DispatchTime.now().uptimeNanoseconds - mvT0) / 1_000_000.0
+
+        let mmT0 = DispatchTime.now().uptimeNanoseconds
+        for _ in 0..<microIters {
+            ffA.mm(x, 0, batch: batch, &yMm, 0, stripScratch: &stripScratch)
+        }
+        let mmMs = Double(DispatchTime.now().uptimeNanoseconds - mmT0) / 1_000_000.0
+        let microSpeedup = mvMs / max(mmMs, 0.001)
+        print(String(format: "[BENCH] TlmLin enc.0.ff.a (768x256, B=%d, iters=%d): mv=%.2f ms vs mm=%.2f ms (%.2fx speedup)", batch, microIters, mvMs, mmMs, microSpeedup))
+        XCTAssertLessThan(mmMs, mvMs, "Batched TlmLin.mm should be faster than per-vector TlmLin.mv loop")
+
+        // 2. End-to-end uncached encode, beam, and encodeWindow timings.
+        let words = ["prabidhiharu", "kathmandubata", "transliteration", "namaste", "byakaran"]
+        let warmEnc = try neural.encode(word: "namaste", lang: "ne")
+        _ = try neural.beam(enc: warmEnc, k: 5)
+
+        let encT0 = DispatchTime.now().uptimeNanoseconds
+        var encoded: [Any] = []
+        for _ in 0..<3 {
+            for w in words {
+                encoded.append(try neural.encode(word: w, lang: "ne"))
+            }
+        }
+        let encMs = Double(DispatchTime.now().uptimeNanoseconds - encT0) / 1_000_000.0
+
+        let beamT0 = DispatchTime.now().uptimeNanoseconds
+        var topWords: [String] = []
+        for enc in encoded {
+            let beams = try neural.beam(enc: enc, k: 5)
+            topWords.append(beams.first?.0 ?? "")
+        }
+        let beamMs = Double(DispatchTime.now().uptimeNanoseconds - beamT0) / 1_000_000.0
+
+        let win = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        for _ in 0..<5 { ctx.encodeWindow(win) }
+        let ctxIters = 40
+        let ctxT0 = DispatchTime.now().uptimeNanoseconds
+        for _ in 0..<ctxIters {
+            ctx.encodeWindow(win)
+        }
+        let ctxMs = Double(DispatchTime.now().uptimeNanoseconds - ctxT0) / 1_000_000.0
+
+        print(String(format: "[BENCH] Uncached encode (15 calls): %.2f ms (%.2f ms/call)", encMs, encMs / 15.0))
+        print(String(format: "[BENCH] Uncached beam k=5 (15 calls): %.2f ms (%.2f ms/call, top=%@)", beamMs, beamMs / 15.0, topWords.prefix(5).joined(separator: ",")))
+        print(String(format: "[BENCH] Uncached encodeWindow 11-active (%d calls): %.2f ms (%.2f ms/call)", ctxIters, ctxMs, ctxMs / Double(ctxIters)))
+        XCTAssertEqual(topWords.count, 15)
+        XCTAssertEqual(stripScratch.count * MemoryLayout<Float>.size, TlmLin.tileRows * ffA.nIn * MemoryLayout<Float>.size)
+        XCTAssertLessThan(stripScratch.count * MemoryLayout<Float>.size, 1024 * 1024)
+    }
+
+    func testExpandedDigit6AndNumeralCounterFiltersAndGuardrails() async throws {
+        XCTAssertEqual(altRoman("hun6"), "hunchha")
+        XCTAssertEqual(altRoman("gar6"), "garchha")
+        XCTAssertEqual(altRoman("par6"), "parchha")
+        XCTAssertEqual(altRoman("lag6"), "lagchha")
+        XCTAssertEqual(altRoman("6n"), "chhan")
+        XCTAssertEqual(altRoman("hun6n"), "hunchhan")
+        XCTAssertEqual(altRoman("v6"), "v6")
+        XCTAssertEqual(altRoman("ipv6"), "ipv6")
+        XCTAssertEqual(altRoman("2wata"), "duiwata")
+        XCTAssertEqual(altRoman("2wota"), "duiwata")
+        XCTAssertEqual(altRoman("2wotai"), "duiwatai")
+        XCTAssertEqual(altRoman("10ta"), "10ta")
+        XCTAssertEqual(altRoman("2din"), "2din")
+        XCTAssertEqual(altRoman("5baje"), "5baje")
+
+        let engine = try await TlmLoader.load(from: Self.assetsDirURL(), usePrefixes: false).engine
+        let positive: [(String, String)] = [
+            ("hun6", "हुन्छ"),
+            ("gar6", "गर्छ"),
+            ("par6", "पर्छ"),
+            ("lag6", "लाग्छ"),
+            ("6n", "छन्"),
+            ("hun6n", "हुन्छन्"),
+            ("2wata", "दुईवटा"),
+            ("2wota", "दुईवटा"),
+            ("10ta", "१०टा"),
+            ("12jana", "१२जना"),
+            ("20wata", "२०वटा"),
+            ("20wota", "२०वटा"),
+            ("2din", "२दिन"),
+            ("5baje", "५बजे"),
+        ]
+        for (roman, expected) in positive {
+            XCTAssertEqual(try engine.transliterate(roman), expected, "Expected \(roman) -> \(expected)")
+        }
+
+        let negative = ["6am", "6AM", "6pm", "v6", "i6", "a6", "ipv6", "mp3", "4k", "50k", "15k", "12months"]
+        for tok in negative {
+            XCTAssertEqual(try engine.transliterate(tok), tok, "Expected \(tok) to remain Latin")
+        }
+        XCTAssertEqual(try engine.transliterate("2026"), "२०२६")
     }
 }
