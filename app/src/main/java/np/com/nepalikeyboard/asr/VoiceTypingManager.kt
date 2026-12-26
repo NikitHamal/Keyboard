@@ -7,6 +7,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -93,6 +96,9 @@ internal class VoiceTypingManager(
     private val activeRecorder = AtomicReference<VoiceAudioCapture?>(null)
     private var sessionJob: Job? = null
     private var audioChannel: Channel<LoopEvent>? = null
+    private val meterLock = Any()
+    private val _meterLevel = MutableStateFlow(0f)
+    val meterLevel: StateFlow<Float> = _meterLevel.asStateFlow()
     @Volatile
     private var currentState: VoiceTypingState = VoiceTypingState()
     private val generation = AtomicLong(0L)
@@ -110,7 +116,6 @@ internal class VoiceTypingManager(
             VoiceTypingState(
                 status = VoiceStatus.LOADING_MODEL,
                 partialText = "",
-                meterLevel = 0f,
                 isSpeaking = false,
                 errorCode = null,
                 systemFallbackAvailable = systemFallbackAvailable,
@@ -141,7 +146,6 @@ internal class VoiceTypingManager(
                 emit(
                     currentState.copy(
                         status = VoiceStatus.ERROR,
-                        meterLevel = 0f,
                         isSpeaking = false,
                         errorCode = VoiceErrorCode.MODEL_UNAVAILABLE,
                         aedRescorerReady = isAedReady(),
@@ -170,7 +174,6 @@ internal class VoiceTypingManager(
                                 emit(
                                     currentState.copy(
                                         status = VoiceStatus.ERROR,
-                                        meterLevel = 0f,
                                         isSpeaking = false,
                                         errorCode = errorCode,
                                     ),
@@ -185,10 +188,10 @@ internal class VoiceTypingManager(
                     return@launch
                 }
 
+                resetMeterLevel()
                 emit(
                     currentState.copy(
                         status = VoiceStatus.LISTENING,
-                        meterLevel = 0f,
                         isSpeaking = false,
                         errorCode = null,
                         aedRescorerReady = engine.hasAedRescorer || isAedReady(),
@@ -243,7 +246,7 @@ internal class VoiceTypingManager(
         activeRecorder.getAndSet(null)?.stop()
         audioChannel?.close()
         if (currentState.status == VoiceStatus.LISTENING) {
-            emit(currentState.copy(status = VoiceStatus.PROCESSING, meterLevel = 0f, isSpeaking = false))
+            emit(currentState.copy(status = VoiceStatus.PROCESSING, isSpeaking = false))
         } else if (currentState.status != VoiceStatus.PROCESSING && currentState.partialText.isNotBlank()) {
             val devaText = SpokenPunctuationMapper.apply(currentState.partialText.trim())
             val keep = if (isEnglishKeepEnabled() && devaText.isNotEmpty()) {
@@ -253,7 +256,7 @@ internal class VoiceTypingManager(
             }
             val text = keep?.text ?: devaText
             if (runGen == generation.get()) {
-                emit(currentState.copy(status = VoiceStatus.IDLE, partialText = "", meterLevel = 0f, isSpeaking = false))
+                emit(currentState.copy(status = VoiceStatus.IDLE, partialText = "", isSpeaking = false))
                 if (text.isNotEmpty()) {
                     deliverTranscript(text, devaText, keep?.replacementCount ?: 0)
                 }
@@ -353,6 +356,7 @@ internal class VoiceTypingManager(
         val vad = VoiceActivityTracker()
         var streamSession: VoiceStreamingSession? = null
         var lastPartial = ""
+        var lastSpeaking = false
         var timedOutSilent = false
         val uiSeq = AtomicLong(0L)
         val lastAppliedUiSeq = AtomicLong(0L)
@@ -376,6 +380,8 @@ internal class VoiceTypingManager(
                         val combinedDeva = appendTrailingPunct(baseDeva, punct)
                         vad.reset()
                         lastPartial = ""
+                        lastSpeaking = false
+                        resetMeterLevel()
                         val seq = uiSeq.incrementAndGet()
                         scope.launch {
                             if (runGen != generation.get()) return@launch
@@ -384,7 +390,6 @@ internal class VoiceTypingManager(
                                 currentState.copy(
                                     status = VoiceStatus.LISTENING,
                                     partialText = "",
-                                    meterLevel = 0f,
                                     isSpeaking = false,
                                     errorCode = null,
                                 ),
@@ -404,26 +409,31 @@ internal class VoiceTypingManager(
                         val result = applyEnglishKeepIfNeeded(streamSession.feedPcm(event.pcm, event.length))
                         if (runGen != generation.get()) break
 
-                        val textChanged = result.text != lastPartial
-                        if (textChanged) lastPartial = result.text
+                        updateMeterLevel(runGen, event.meterLevel)
 
-                        val partialSnapshot = lastPartial
-                        val meterSnapshot = event.meterLevel
-                        val speakingSnapshot = vadSnap.isSpeaking
-                        val seq = uiSeq.incrementAndGet()
-                        scope.launch {
-                            if (runGen != generation.get()) return@launch
-                            if (currentState.status != VoiceStatus.LISTENING) return@launch
-                            if (!advanceMonotonic(lastAppliedUiSeq, seq)) return@launch
-                            emit(
-                                currentState.copy(
+                        val textChanged = result.text != lastPartial
+                        val speakingChanged = vadSnap.isSpeaking != lastSpeaking
+                        if (textChanged) lastPartial = result.text
+                        if (speakingChanged) lastSpeaking = vadSnap.isSpeaking
+
+                        if (textChanged || speakingChanged) {
+                            val partialSnapshot = lastPartial
+                            val speakingSnapshot = lastSpeaking
+                            val seq = uiSeq.incrementAndGet()
+                            scope.launch {
+                                if (runGen != generation.get()) return@launch
+                                if (currentState.status != VoiceStatus.LISTENING) return@launch
+                                if (!advanceMonotonic(lastAppliedUiSeq, seq)) return@launch
+                                val next = currentState.copy(
                                     status = VoiceStatus.LISTENING,
                                     partialText = partialSnapshot,
-                                    meterLevel = meterSnapshot,
                                     isSpeaking = speakingSnapshot,
                                     errorCode = null,
-                                ),
-                            )
+                                )
+                                if (next != currentState) {
+                                    emit(next)
+                                }
+                            }
                         }
 
                         if (vadSnap.shouldAutoStop && lastPartial.isNotBlank()) {
@@ -443,6 +453,8 @@ internal class VoiceTypingManager(
                             val committedDeva = finalized.originalDevanagariText.trimEnd(' ', '\t').trimStart(' ', '\t')
                             vad.reset()
                             lastPartial = ""
+                            lastSpeaking = false
+                            resetMeterLevel()
                             val flushSeq = uiSeq.incrementAndGet()
                             scope.launch {
                                 if (runGen != generation.get()) return@launch
@@ -451,7 +463,6 @@ internal class VoiceTypingManager(
                                     currentState.copy(
                                         status = VoiceStatus.LISTENING,
                                         partialText = "",
-                                        meterLevel = 0f,
                                         isSpeaking = false,
                                         errorCode = null,
                                     ),
@@ -480,7 +491,6 @@ internal class VoiceTypingManager(
                     current.copy(
                         status = VoiceStatus.IDLE,
                         partialText = "",
-                        meterLevel = 0f,
                         isSpeaking = false,
                         errorCode = null,
                         silenceTimedOut = true,
@@ -492,7 +502,6 @@ internal class VoiceTypingManager(
             emitOnScope(runGen) { current ->
                 current.copy(
                     status = VoiceStatus.PROCESSING,
-                    meterLevel = 0f,
                     isSpeaking = false,
                 )
             }
@@ -519,7 +528,6 @@ internal class VoiceTypingManager(
                     currentState.copy(
                         status = VoiceStatus.IDLE,
                         partialText = "",
-                        meterLevel = 0f,
                         isSpeaking = false,
                         errorCode = null,
                     ),
@@ -535,7 +543,6 @@ internal class VoiceTypingManager(
                 emitOnScope(runGen) { current ->
                     current.copy(
                         status = VoiceStatus.ERROR,
-                        meterLevel = 0f,
                         isSpeaking = false,
                         errorCode = VoiceErrorCode.RECOGNITION_FAILED,
                     )
@@ -582,11 +589,11 @@ internal class VoiceTypingManager(
             sessionJob?.cancel()
             sessionJob = null
         }
+        resetMeterLevel()
         emit(
             VoiceTypingState(
                 status = nextStatus,
                 partialText = "",
-                meterLevel = 0f,
                 isSpeaking = false,
                 errorCode = null,
                 systemFallbackAvailable = systemFallbackAvailable,
@@ -628,8 +635,28 @@ internal class VoiceTypingManager(
         }
     }
 
+    private fun updateMeterLevel(runGen: Long, level: Float) {
+        val clamped = if (level.isFinite()) level.coerceIn(0f, 1f) else 0f
+        synchronized(meterLock) {
+            if (runGen != generation.get()) return
+            if (currentState.status != VoiceStatus.LISTENING) return
+            _meterLevel.value = clamped
+        }
+    }
+
+    private fun resetMeterLevel() {
+        synchronized(meterLock) {
+            _meterLevel.value = 0f
+        }
+    }
+
     private fun emit(next: VoiceTypingState) {
-        currentState = next
+        synchronized(meterLock) {
+            currentState = next
+            if (next.status != VoiceStatus.LISTENING) {
+                _meterLevel.value = 0f
+            }
+        }
         onStateChanged(next)
     }
 
