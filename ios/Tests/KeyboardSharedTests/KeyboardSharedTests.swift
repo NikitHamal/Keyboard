@@ -221,4 +221,14 @@ final class KeyboardSharedTests: XCTestCase {
         second.reload()
         XCTAssertFalse(second.devanagariNumerals, "reload() should sync updated value from defaults")
     }
+
+    func testTextEditingPageReturnsNoKeyGridRows() {
+        let rows = KeyboardLayoutCatalog.rows(
+            page: .textEditing,
+            shift: .lower,
+            isRomanizedNepali: true,
+            showGlobeKey: true
+        )
+        XCTAssertTrue(rows.isEmpty, "textEditing page should render TextEditingPanelView instead of key grid rows")
+    }
 }
