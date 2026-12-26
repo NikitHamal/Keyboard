@@ -93,76 +93,124 @@ final class InputTraitsAndErgonomicsTests: XCTestCase {
     }
 
     func testLanguageModeTransitionsAndRestore() {
-        let controller = InputErgonomicsController(preferredRomanizedNepali: true)
+        let controller = InputErgonomicsController(preferredLanguageMode: .romanizedNepali)
+        XCTAssertEqual(controller.languageMode, .romanizedNepali)
         XCTAssertTrue(controller.isRomanizedNepali)
+        XCTAssertFalse(controller.isTraditionalDevanagari)
         XCTAssertFalse(controller.isTemporaryEnglish)
+        XCTAssertEqual(controller.activePage, .qwerty)
 
         // Move to URL field -> temporary English
         let urlProfile = InputFieldProfile(keyboardType: .URL, returnKeyType: .go)
         XCTAssertTrue(controller.applyProfile(urlProfile, isFocusTransition: false))
+        XCTAssertEqual(controller.languageMode, .english)
         XCTAssertFalse(controller.isRomanizedNepali)
         XCTAssertTrue(controller.isTemporaryEnglish)
         XCTAssertEqual(controller.returnKeyDescriptor, ReturnKeyDescriptor(label: "Go", isAccent: true))
 
-        // Manual override within URL field switches to Nepali without changing preferred language
+        // Manual override within URL field cycles English -> Romanized -> Traditional without changing preferredLanguageMode
         controller.toggleLanguage()
+        XCTAssertEqual(controller.languageMode, .romanizedNepali)
         XCTAssertTrue(controller.isRomanizedNepali)
         XCTAssertFalse(controller.isTemporaryEnglish)
-        XCTAssertTrue(controller.preferredRomanizedNepali)
+        XCTAssertEqual(controller.preferredLanguageMode, .romanizedNepali)
+        XCTAssertEqual(controller.activePage, .qwerty)
 
         // Same-field textDidChange preserves manual override
         XCTAssertFalse(controller.applyProfile(urlProfile, isFocusTransition: false))
-        XCTAssertTrue(controller.isRomanizedNepali)
+        XCTAssertEqual(controller.languageMode, .romanizedNepali)
 
-        // Explicit focus transition resets manual override back to temporary English
+        // Second tap in URL field switches to Traditional Devanagari on .devanagari page
+        controller.toggleLanguage()
+        XCTAssertEqual(controller.languageMode, .traditionalDevanagari)
+        XCTAssertTrue(controller.isTraditionalDevanagari)
+        XCTAssertEqual(controller.activePage, .devanagari)
+        XCTAssertEqual(controller.preferredLanguageMode, .romanizedNepali)
+
+        // Explicit focus transition resets manual override back to temporary English on .qwerty
         XCTAssertTrue(controller.applyProfile(urlProfile, isFocusTransition: true))
+        XCTAssertEqual(controller.languageMode, .english)
         XCTAssertFalse(controller.isRomanizedNepali)
         XCTAssertTrue(controller.isTemporaryEnglish)
+        XCTAssertEqual(controller.activePage, .qwerty)
 
         // Returning to a general text field restores Romanized Nepali
         XCTAssertTrue(controller.applyProfile(.default, isFocusTransition: false))
+        XCTAssertEqual(controller.languageMode, .romanizedNepali)
         XCTAssertTrue(controller.isRomanizedNepali)
         XCTAssertFalse(controller.isTemporaryEnglish)
 
-        // Secure password field forces English and rejects manual Nepali toggle
+        // Secure password field forces English and rejects manual language cycling
         let secureProfile = InputFieldProfile(keyboardType: .default, returnKeyType: .done, isSecureTextEntry: true)
         controller.applyProfile(secureProfile, isFocusTransition: false)
+        XCTAssertEqual(controller.languageMode, .english)
         XCTAssertFalse(controller.isRomanizedNepali)
         XCTAssertTrue(controller.isTemporaryEnglish)
         controller.toggleLanguage()
-        XCTAssertFalse(controller.isRomanizedNepali)
+        XCTAssertEqual(controller.languageMode, .english)
         XCTAssertTrue(controller.isTemporaryEnglish)
 
         // Returning from password field restores Romanized Nepali
         controller.applyProfile(.default, isFocusTransition: false)
-        XCTAssertTrue(controller.isRomanizedNepali)
+        XCTAssertEqual(controller.languageMode, .romanizedNepali)
         XCTAssertFalse(controller.isTemporaryEnglish)
 
-        // User's manual English preference is preserved across forced-ASCII transitions
+        // Cycle Romanized -> Traditional -> English in general field
         controller.toggleLanguage()
-        XCTAssertFalse(controller.isRomanizedNepali)
+        XCTAssertEqual(controller.languageMode, .traditionalDevanagari)
+        XCTAssertEqual(controller.preferredLanguageMode, .traditionalDevanagari)
+        XCTAssertEqual(controller.activePage, .devanagari)
+
+        // Traditional Devanagari preference is preserved across forced-ASCII transitions
+        controller.applyProfile(InputFieldProfile(keyboardType: .emailAddress, returnKeyType: .next), isFocusTransition: false)
+        XCTAssertEqual(controller.languageMode, .english)
+        XCTAssertTrue(controller.isTemporaryEnglish)
+        XCTAssertEqual(controller.activePage, .qwerty)
+
+        controller.applyProfile(.default, isFocusTransition: false)
+        XCTAssertEqual(controller.languageMode, .traditionalDevanagari)
         XCTAssertFalse(controller.isTemporaryEnglish)
-        XCTAssertFalse(controller.preferredRomanizedNepali)
+        XCTAssertEqual(controller.activePage, .devanagari)
+
+        // Next cycle moves Traditional -> English, also preserved across forced-ASCII transitions
+        controller.toggleLanguage()
+        XCTAssertEqual(controller.languageMode, .english)
+        XCTAssertEqual(controller.preferredLanguageMode, .english)
+        XCTAssertFalse(controller.isTemporaryEnglish)
+        XCTAssertEqual(controller.activePage, .qwerty)
 
         controller.applyProfile(InputFieldProfile(keyboardType: .emailAddress, returnKeyType: .next), isFocusTransition: false)
-        XCTAssertFalse(controller.isRomanizedNepali)
+        XCTAssertEqual(controller.languageMode, .english)
         XCTAssertTrue(controller.isTemporaryEnglish)
 
         controller.applyProfile(.default, isFocusTransition: false)
-        XCTAssertFalse(controller.isRomanizedNepali)
+        XCTAssertEqual(controller.languageMode, .english)
         XCTAssertFalse(controller.isTemporaryEnglish)
+
+        // Third tap returns to Romanized Nepali
+        controller.toggleLanguage()
+        XCTAssertEqual(controller.languageMode, .romanizedNepali)
+        XCTAssertEqual(controller.activePage, .qwerty)
     }
 
     func testAutoCapitalizationBoundaries() {
-        let controller = InputErgonomicsController(preferredRomanizedNepali: true)
+        let controller = InputErgonomicsController(preferredLanguageMode: .romanizedNepali)
 
         // Romanized Nepali never auto-capitalizes
         controller.applyProfile(InputFieldProfile(autocapitalizationType: .sentences), isFocusTransition: true)
         XCTAssertEqual(controller.recommendedShift(contextBeforeInput: ""), .lower)
         XCTAssertEqual(controller.recommendedShift(contextBeforeInput: "Hello. "), .lower)
 
+        // Traditional Devanagari never auto-capitalizes
+        controller.toggleLanguage()
+        XCTAssertEqual(controller.languageMode, .traditionalDevanagari)
+        XCTAssertEqual(controller.recommendedShift(contextBeforeInput: ""), .lower)
+        XCTAssertEqual(controller.recommendedShift(contextBeforeInput: "Hello. "), .lower)
+        XCTAssertEqual(controller.recommendedShift(contextBeforeInput: "नमस्ते। "), .lower)
+
         // Switch to manual English
         controller.toggleLanguage()
+        XCTAssertEqual(controller.languageMode, .english)
         XCTAssertFalse(controller.isRomanizedNepali)
 
         // .sentences boundaries
@@ -551,21 +599,24 @@ final class InputTraitsAndErgonomicsTests: XCTestCase {
 
     func testToggleLanguagePreservesActivePageForAllKeyboardTypes() {
         for keyboardType in InputKeyboardType.allCases {
-            let controller = InputErgonomicsController(preferredRomanizedNepali: true)
+            let controller = InputErgonomicsController(preferredLanguageMode: .romanizedNepali)
             let profile = InputFieldProfile(keyboardType: keyboardType)
             controller.applyProfile(profile, isFocusTransition: true)
 
-            // Toggling language while on .numbers stays on .numbers
+            // Toggling language while on .numbers stays on .numbers across full 3-state cycle
             controller.switchPage(.numbers)
-            let beforeNepali = controller.isRomanizedNepali
+            let initialMode = controller.languageMode
             controller.toggleLanguage()
             XCTAssertEqual(controller.activePage, .numbers, "toggleLanguage should keep .numbers for \(keyboardType)")
-            XCTAssertEqual(controller.isRomanizedNepali, !beforeNepali, "toggleLanguage should flip language for \(keyboardType)")
+            XCTAssertEqual(controller.languageMode, initialMode.next, "toggleLanguage should advance mode for \(keyboardType)")
 
-            // Toggling back stays on .numbers
             controller.toggleLanguage()
             XCTAssertEqual(controller.activePage, .numbers, "second toggleLanguage should keep .numbers for \(keyboardType)")
-            XCTAssertEqual(controller.isRomanizedNepali, beforeNepali)
+            XCTAssertEqual(controller.languageMode, initialMode.next.next)
+
+            controller.toggleLanguage()
+            XCTAssertEqual(controller.activePage, .numbers, "third toggleLanguage should keep .numbers for \(keyboardType)")
+            XCTAssertEqual(controller.languageMode, initialMode)
 
             // Toggling language while on .symbols stays on .symbols
             controller.switchPage(.symbols)
@@ -574,12 +625,41 @@ final class InputTraitsAndErgonomicsTests: XCTestCase {
         }
 
         // Secure field keeps .numbers/.symbols active even though language stays English
-        let secureController = InputErgonomicsController(preferredRomanizedNepali: true)
+        let secureController = InputErgonomicsController(preferredLanguageMode: .romanizedNepali)
         secureController.applyProfile(InputFieldProfile(keyboardType: .default, isSecureTextEntry: true), isFocusTransition: true)
         secureController.switchPage(.numbers)
         secureController.toggleLanguage()
         XCTAssertEqual(secureController.activePage, .numbers)
-        XCTAssertFalse(secureController.isRomanizedNepali)
+        XCTAssertEqual(secureController.languageMode, .english)
         XCTAssertTrue(secureController.isTemporaryEnglish)
+    }
+
+    func testTraditionalDevanagariPreferredModeAndPageRestoration() {
+        let controller = InputErgonomicsController(preferredLanguageMode: .traditionalDevanagari)
+        controller.applyProfile(.default, isFocusTransition: true)
+        XCTAssertEqual(controller.languageMode, .traditionalDevanagari)
+        XCTAssertEqual(controller.activePage, .devanagari)
+
+        // Switching to numbers, symbols, emoji and returning via lettersPage restores .devanagari
+        for transientPage in [KeyboardPage.numbers, .symbols, .emoji] {
+            controller.switchPage(transientPage)
+            XCTAssertEqual(controller.activePage, transientPage)
+            controller.switchPage(controller.languageMode.lettersPage)
+            XCTAssertEqual(controller.activePage, .devanagari)
+        }
+
+        // setPreferredLanguageMode switches letters page in general fields, not in forced-ASCII fields
+        controller.setPreferredLanguageMode(.romanizedNepali)
+        XCTAssertEqual(controller.languageMode, .romanizedNepali)
+        XCTAssertEqual(controller.activePage, .qwerty)
+
+        controller.applyProfile(InputFieldProfile(keyboardType: .URL), isFocusTransition: true)
+        controller.setPreferredLanguageMode(.traditionalDevanagari)
+        XCTAssertEqual(controller.languageMode, .english)
+        XCTAssertEqual(controller.activePage, .qwerty)
+
+        controller.applyProfile(.default, isFocusTransition: false)
+        XCTAssertEqual(controller.languageMode, .traditionalDevanagari)
+        XCTAssertEqual(controller.activePage, .devanagari)
     }
 }

@@ -239,7 +239,8 @@ private extension ShiftState {
 final class KeyboardExtensionViewModel: ObservableObject {
     @Published var page: KeyboardPage = .qwerty
     @Published var shift: ShiftState = .lower
-    @Published var isRomanizedNepali: Bool = true
+    @Published var languageMode: InputLanguageMode = .romanizedNepali
+    @Published var defaultLanguageMode: InputLanguageMode = .romanizedNepali
     @Published var isTemporaryEnglish: Bool = false
     @Published var isSecureTextEntry: Bool = false {
         didSet {
@@ -276,8 +277,16 @@ final class KeyboardExtensionViewModel: ObservableObject {
     @Published var showClipboardSetupHint: Bool = false
     @Published var hasSelectedText: Bool = false
 
+    var isRomanizedNepali: Bool {
+        languageMode == .romanizedNepali
+    }
+
+    var isTraditionalDevanagari: Bool {
+        languageMode == .traditionalDevanagari
+    }
+
     private let composer = RomanComposer()
-    private let ergonomics = InputErgonomicsController()
+    private let ergonomics: InputErgonomicsController
     private let inference: TlmInferenceActor
     private let englishChecker = EnglishTextCheckerEngine()
     private let preferences: KeyboardPreferences
@@ -317,8 +326,10 @@ final class KeyboardExtensionViewModel: ObservableObject {
         loadTask: TaskBox = TaskBox()
     ) {
         let resolvedPreferences = preferences ?? KeyboardPreferences(hasFullAccess: controller.hasFullAccess)
+        let resolvedErgonomics = InputErgonomicsController(preferredLanguageMode: resolvedPreferences.defaultLanguageMode)
         self.controller = controller
         self.preferences = resolvedPreferences
+        self.ergonomics = resolvedErgonomics
         self.haptics = KeyboardHaptics(isEnabled: resolvedPreferences.hapticsEnabled)
         self.activeTask = activeTask
         self.loadTask = loadTask
@@ -328,9 +339,12 @@ final class KeyboardExtensionViewModel: ObservableObject {
         self.chatKeepEnabled = resolvedPreferences.chatKeepEnabled
         self.hapticsEnabled = resolvedPreferences.hapticsEnabled
         self.devanagariNumerals = resolvedPreferences.devanagariNumerals
+        self.defaultLanguageMode = resolvedPreferences.defaultLanguageMode
+        self.languageMode = resolvedErgonomics.languageMode
+        self.page = resolvedErgonomics.activePage
         self.recentEmojis = resolvedPreferences.recentEmojis
         self.composer.joinPadayog = resolvedPreferences.joinPadayog
-        self.composer.isRomanizedNepali = true
+        self.composer.isRomanizedNepali = resolvedErgonomics.isRomanizedNepali
         loadEngineInBackground()
     }
 
@@ -379,6 +393,19 @@ final class KeyboardExtensionViewModel: ObservableObject {
         guard devanagariNumerals != enabled else { return }
         devanagariNumerals = enabled
         preferences.devanagariNumerals = enabled
+    }
+
+    func setDefaultLanguageMode(_ mode: InputLanguageMode) {
+        guard defaultLanguageMode != mode else { return }
+        defaultLanguageMode = mode
+        preferences.defaultLanguageMode = mode
+        if composer.isComposing && controller != nil {
+            commitCurrent(trailing: "")
+        } else {
+            clearEnglishPredictions()
+        }
+        ergonomics.setPreferredLanguageMode(mode)
+        syncFromErgonomics(preserveCapsLock: false)
     }
 
     func toggleSettings() {
@@ -699,6 +726,11 @@ final class KeyboardExtensionViewModel: ObservableObject {
         if devanagariNumerals != preferences.devanagariNumerals {
             devanagariNumerals = preferences.devanagariNumerals
         }
+        if defaultLanguageMode != preferences.defaultLanguageMode {
+            defaultLanguageMode = preferences.defaultLanguageMode
+            ergonomics.setPreferredLanguageMode(preferences.defaultLanguageMode)
+            syncFromErgonomics(preserveCapsLock: true)
+        }
         if recentEmojis != preferences.recentEmojis {
             recentEmojis = preferences.recentEmojis
         }
@@ -903,7 +935,6 @@ final class KeyboardExtensionViewModel: ObservableObject {
         )
         cancelAndResetComposition()
         isSettingsOpen = false
-        page = .qwerty
         syncFromErgonomics(preserveCapsLock: false)
         refreshSelectionState()
         refreshClipboardState()
@@ -937,7 +968,6 @@ final class KeyboardExtensionViewModel: ObservableObject {
             showClipboardSetupHint = false
             cancelAndResetComposition()
             isSettingsOpen = false
-            page = .qwerty
             syncFromErgonomics(preserveCapsLock: false)
             refreshSelectionState()
             refreshClipboardState()
@@ -958,7 +988,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
                 cancelAndResetComposition()
             }
         }
-        if !isRomanizedNepali {
+        if languageMode == .english {
             refreshEnglishAutoCapShift(preserveCapsLock: true)
             refreshEnglishPredictionsForExternalChange(contextBeforeInput: proxy.documentContextBeforeInput)
         }
@@ -1012,7 +1042,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
             ergonomics.resetSpaceTracking()
             ergonomics.resetShiftTracking()
             commitCurrent(trailing: "\n")
-            if !isRomanizedNepali {
+            if languageMode == .english {
                 refreshEnglishAutoCapShift(preserveCapsLock: true)
             }
         }
@@ -1020,7 +1050,10 @@ final class KeyboardExtensionViewModel: ObservableObject {
 
     func selectChip(_ chip: CandidateChip) {
         guard !isSecureTextEntry else { return }
-        if !isRomanizedNepali {
+        switch languageMode {
+        case .traditionalDevanagari:
+            return
+        case .english:
             guard ergonomics.fieldProfile.allowsEnglishPredictions else {
                 clearEnglishPredictions()
                 return
@@ -1042,14 +1075,15 @@ final class KeyboardExtensionViewModel: ObservableObject {
                 shift = .lower
             }
             return
+        case .romanizedNepali:
+            ergonomics.resetSpaceTracking()
+            ergonomics.resetShiftTracking()
+            activeTask.cancel()
+            ignoreNextTextChange = true
+            composer.commitChip(chip, appendSpace: true, in: proxySink)
+            chips = []
+            if shift == .shifted { shift = .lower }
         }
-        ergonomics.resetSpaceTracking()
-        ergonomics.resetShiftTracking()
-        activeTask.cancel()
-        ignoreNextTextChange = true
-        composer.commitChip(chip, appendSpace: true, in: proxySink)
-        chips = []
-        if shift == .shifted { shift = .lower }
     }
 
     func selectEmojiCategory(_ category: EmojiCategory) {
@@ -1068,7 +1102,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         isSettingsOpen = false
         haptics.keyPressed()
         if page == .emoji {
-            ergonomics.switchPage(.qwerty)
+            ergonomics.switchPage(ergonomics.languageMode.lettersPage)
             page = ergonomics.activePage
         } else {
             if selectedEmojiCategory == .recent && recentEmojis.isEmpty {
@@ -1086,7 +1120,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         isSettingsOpen = false
         haptics.keyPressed()
         if page == .textEditing {
-            ergonomics.switchPage(.qwerty)
+            ergonomics.switchPage(ergonomics.languageMode.lettersPage)
             page = ergonomics.activePage
         } else {
             ergonomics.switchPage(.textEditing)
@@ -1115,13 +1149,16 @@ final class KeyboardExtensionViewModel: ObservableObject {
     private func handleSpace() {
         if composer.isComposing {
             commitCurrent(trailing: "")
-        } else if !isRomanizedNepali {
+        } else if languageMode == .english {
             clearEnglishPredictions()
         }
         ignoreNextTextChange = true
         _ = ergonomics.handleSpace(in: proxySink)
         page = ergonomics.activePage
-        if !isRomanizedNepali {
+        switch languageMode {
+        case .romanizedNepali, .traditionalDevanagari:
+            if shift == .shifted { shift = .lower }
+        case .english:
             refreshEnglishAutoCapShift(preserveCapsLock: true)
         }
     }
@@ -1132,7 +1169,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
             return (v >= 0x41 && v <= 0x5A) || (v >= 0x61 && v <= 0x7A)
         }()
 
-        if isRomanizedNepali && !isSecureTextEntry && page == .qwerty && isAsciiLetter {
+        if languageMode == .romanizedNepali && !isSecureTextEntry && page == .qwerty && isAsciiLetter {
             ignoreNextTextChange = true
             composer.typeRomanLetter(ch, into: proxySink)
             chips = composer.chips
@@ -1145,9 +1182,10 @@ final class KeyboardExtensionViewModel: ObservableObject {
                 ignoreNextTextChange = true
                 proxySink.insertText(ch)
             }
-            if isRomanizedNepali {
+            switch languageMode {
+            case .romanizedNepali, .traditionalDevanagari:
                 if shift == .shifted { shift = .lower }
-            } else {
+            case .english:
                 refreshEnglishAutoCapShift(preserveCapsLock: true)
                 if ergonomics.fieldProfile.allowsEnglishPredictions && EnglishWordPredictor.isWordCharacter(ch) {
                     scheduleEnglishPrediction()
@@ -1161,7 +1199,11 @@ final class KeyboardExtensionViewModel: ObservableObject {
     private func handleBackspace() {
         ergonomics.resetSpaceTracking()
         ergonomics.resetShiftTracking()
-        if !isRomanizedNepali {
+        switch languageMode {
+        case .traditionalDevanagari:
+            ignoreNextTextChange = true
+            proxySink.deleteBackward()
+        case .english:
             ignoreNextTextChange = true
             proxySink.deleteBackward()
             if ergonomics.fieldProfile.allowsEnglishPredictions {
@@ -1169,16 +1211,16 @@ final class KeyboardExtensionViewModel: ObservableObject {
             } else {
                 clearEnglishPredictions()
             }
-            return
-        }
-        ignoreNextTextChange = true
-        let needsRefresh = composer.handleBackspace(in: proxySink)
-        chips = isSecureTextEntry ? [] : composer.chips
-        if needsRefresh && !isSecureTextEntry {
-            scheduleSuggestion()
-        } else {
-            activeTask.cancel()
-            _ = inference.beginKeystrokeGeneration()
+        case .romanizedNepali:
+            ignoreNextTextChange = true
+            let needsRefresh = composer.handleBackspace(in: proxySink)
+            chips = isSecureTextEntry ? [] : composer.chips
+            if needsRefresh && !isSecureTextEntry {
+                scheduleSuggestion()
+            } else {
+                activeTask.cancel()
+                _ = inference.beginKeystrokeGeneration()
+            }
         }
     }
 
@@ -1195,13 +1237,13 @@ final class KeyboardExtensionViewModel: ObservableObject {
     private func stopBackspaceRepeat(refreshSuggestion: Bool) {
         backspaceRepeatTask.cancel()
         if refreshSuggestion {
-            if isRomanizedNepali && composer.isComposing && !isSecureTextEntry {
+            if languageMode == .romanizedNepali && composer.isComposing && !isSecureTextEntry {
                 scheduleSuggestion()
-            } else if !isRomanizedNepali && ergonomics.fieldProfile.allowsEnglishPredictions {
+            } else if languageMode == .english && ergonomics.fieldProfile.allowsEnglishPredictions {
                 scheduleEnglishPrediction()
             }
         }
-        if !isRomanizedNepali {
+        if languageMode == .english {
             refreshEnglishAutoCapShift(preserveCapsLock: true)
         }
     }
@@ -1224,21 +1266,24 @@ final class KeyboardExtensionViewModel: ObservableObject {
     }
 
     private func syncFromErgonomics(preserveCapsLock: Bool) {
-        isRomanizedNepali = ergonomics.isRomanizedNepali
+        languageMode = ergonomics.languageMode
         isTemporaryEnglish = ergonomics.isTemporaryEnglish
         isSecureTextEntry = ergonomics.fieldProfile.isSecureTextEntry
         keyboardType = ergonomics.fieldProfile.keyboardType
         returnKeyDescriptor = ergonomics.returnKeyDescriptor
         page = ergonomics.activePage
-        composer.isRomanizedNepali = isRomanizedNepali
-        if isSecureTextEntry || (!isRomanizedNepali && !ergonomics.fieldProfile.allowsEnglishPredictions) {
+        composer.isRomanizedNepali = ergonomics.isRomanizedNepali
+        if isSecureTextEntry
+            || languageMode == .traditionalDevanagari
+            || (languageMode == .english && !ergonomics.fieldProfile.allowsEnglishPredictions) {
             cancelAndResetComposition()
         }
-        if isRomanizedNepali {
+        switch languageMode {
+        case .romanizedNepali, .traditionalDevanagari:
             if !preserveCapsLock || shift == .shifted {
                 shift = .lower
             }
-        } else {
+        case .english:
             refreshEnglishAutoCapShift(preserveCapsLock: preserveCapsLock)
         }
     }
@@ -1257,7 +1302,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         activeTask.cancel()
         englishGeneration &+= 1
         activeEnglishWord = nil
-        if !isRomanizedNepali {
+        if languageMode != .romanizedNepali {
             chips = []
         }
     }
@@ -1278,7 +1323,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
 
     private func scheduleEnglishPrediction() {
         guard controller != nil else { return }
-        guard !isRomanizedNepali, ergonomics.fieldProfile.allowsEnglishPredictions else {
+        guard languageMode == .english, ergonomics.fieldProfile.allowsEnglishPredictions else {
             clearEnglishPredictions()
             return
         }
@@ -1302,7 +1347,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
             await MainActor.run {
                 guard let self = self,
                       self.controller != nil,
-                      !self.isRomanizedNepali,
+                      self.languageMode == .english,
                       self.ergonomics.fieldProfile.allowsEnglishPredictions,
                       self.englishGeneration == generation,
                       !Task.isCancelled else { return }
