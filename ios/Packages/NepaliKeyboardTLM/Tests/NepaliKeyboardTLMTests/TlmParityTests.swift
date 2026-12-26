@@ -859,6 +859,19 @@ final class TlmParityTests: XCTestCase {
         XCTAssertEqual(altRoman("4jana"), "charjana")
         XCTAssertEqual(altRoman("4k"), "4k")
         XCTAssertEqual(altRoman("mp3"), "mp3")
+        XCTAssertEqual(altRoman("garnay"), "garne")
+        XCTAssertEqual(altRoman("garay"), "gare")
+        XCTAssertEqual(altRoman("mailay"), "maile")
+        XCTAssertEqual(altRoman("lay"), "le")
+        XCTAssertEqual(altRoman("lae"), "le")
+        XCTAssertEqual(altRoman("prachandae"), "prachande")
+        XCTAssertEqual(altRoman("ay"), "ay")
+        XCTAssertEqual(altRoman("ae"), "ae")
+        XCTAssertEqual(altRoman("aay"), "aay")
+        XCTAssertEqual(TlmKeys.rkey("gyan"), TlmKeys.dkey("ज्ञान"))
+        XCTAssertEqual(TlmKeys.rkey("bigyan"), TlmKeys.dkey("विज्ञान"))
+        XCTAssertEqual(TlmKeys.rkey("phool"), TlmKeys.dkey("फूल"))
+        XCTAssertEqual(TlmKeys.rkey("haroo"), TlmKeys.dkey("हरू"))
     }
 
     // MARK: - GGUF v3 weight loader tests
