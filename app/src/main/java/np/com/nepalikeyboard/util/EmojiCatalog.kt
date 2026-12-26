@@ -762,6 +762,313 @@ object EmojiCatalog {
     fun entriesFor(category: EmojiCategory): List<EmojiEntry> =
         byCategory[category] ?: emptyList()
 
+    /**
+     * Lazy, allocation-light inverted token index mapping normalized English keywords,
+     * Devanagari keywords, and Romanized Nepali terms to matching [EmojiEntry] lists.
+     * Built once on first lookup (on the candidate worker thread) and never mutated.
+     */
+    private val tokenIndex: Map<String, List<EmojiEntry>> by lazy { buildTokenIndex() }
+
+    /**
+     * Exact-token lookup over the bilingual inverted index.
+     *
+     * Requires at least 2 characters for Latin/ASCII tokens (avoiding false positives on
+     * 1-letter fragments like "a" or non-keyword 2-letter fragments like "ma") while still
+     * matching known Devanagari keywords directly.
+     */
+    fun lookupExact(token: String): List<EmojiEntry> {
+        val normalized = normalizeLookupToken(token) ?: return emptyList()
+        return tokenIndex[normalized] ?: emptyList()
+    }
+
+    /**
+     * Returns up to [limit] deduplicated [EmojiEntry] matches for [tokens], ranking emojis
+     * present in [recentEmojis] (most-recent-first) ahead of unused matches.
+     */
+    fun suggest(
+        tokens: List<String>,
+        recentEmojis: List<String> = emptyList(),
+        limit: Int = 2,
+    ): List<EmojiEntry> {
+        if (tokens.isEmpty() || limit <= 0) return emptyList()
+        val matched = ArrayList<EmojiEntry>(8)
+        val seenEmojis = HashSet<String>(16)
+        for (i in tokens.indices) {
+            val entries = lookupExact(tokens[i])
+            for (j in entries.indices) {
+                val entry = entries[j]
+                if (seenEmojis.add(entry.emoji)) {
+                    matched += entry
+                }
+            }
+        }
+        if (matched.isEmpty()) return emptyList()
+        if (recentEmojis.isEmpty() || matched.size == 1) {
+            return if (matched.size <= limit) matched else matched.subList(0, limit).toList()
+        }
+        val recencyRank = HashMap<String, Int>(recentEmojis.size * 2)
+        for (idx in recentEmojis.indices) {
+            val recent = recentEmojis[idx]
+            if (!recencyRank.containsKey(recent)) {
+                recencyRank[recent] = idx
+            }
+        }
+        val ordered = matched.withIndex().sortedWith(
+            compareBy<IndexedValue<EmojiEntry>>(
+                { recencyRank[it.value.emoji] ?: Int.MAX_VALUE },
+                { it.index },
+            ),
+        )
+        val result = ArrayList<EmojiEntry>(minOf(limit, ordered.size))
+        for (i in 0 until minOf(limit, ordered.size)) {
+            result += ordered[i].value
+        }
+        return result
+    }
+
+    /** Short readable label for TalkBack content descriptions (first 1-2 English keywords). */
+    fun labelFor(entry: EmojiEntry): String {
+        val kw = entry.keywords
+        if (kw.isEmpty()) return entry.emoji
+        var words = 0
+        var start = 0
+        val out = StringBuilder(24)
+        var i = 0
+        while (i <= kw.length) {
+            val end = i == kw.length || kw[i] == ' '
+            if (end) {
+                if (i > start) {
+                    val token = kw.substring(start, i)
+                    if (!containsDevanagari(token)) {
+                        if (out.isNotEmpty()) out.append(' ')
+                        out.append(token)
+                        words++
+                        if (words >= 2) break
+                    }
+                }
+                start = i + 1
+            }
+            i++
+        }
+        return if (out.isNotEmpty()) out.toString() else entry.emoji
+    }
+
+    private fun normalizeLookupToken(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        if (containsDevanagari(trimmed)) return trimmed
+        if (trimmed.length < 2) return null
+        val lower = asciiLowercase(trimmed)
+        if (lower in STOPWORDS) return null
+        return lower
+    }
+
+    private fun buildTokenIndex(): Map<String, List<EmojiEntry>> {
+        val index = HashMap<String, ArrayList<EmojiEntry>>(1024)
+        for (entryIdx in all.indices) {
+            val entry = all[entryIdx]
+            val kw = entry.keywords
+            var start = 0
+            var i = 0
+            while (i <= kw.length) {
+                if (i == kw.length || kw[i] == ' ') {
+                    if (i > start) {
+                        val rawToken = kw.substring(start, i)
+                        if (containsDevanagari(rawToken)) {
+                            addIndexEntry(index, rawToken, entry)
+                            val roman = romanizeDevanagari(rawToken)
+                            if (roman.length >= 2 && roman !in STOPWORDS) {
+                                addIndexEntry(index, roman, entry)
+                            }
+                        } else if (rawToken.length >= 2) {
+                            val lower = asciiLowercase(rawToken)
+                            if (lower !in STOPWORDS) {
+                                addIndexEntry(index, lower, entry)
+                            }
+                        }
+                    }
+                    start = i + 1
+                }
+                i++
+            }
+        }
+        for ((alias, devanagariKey) in ROMAN_NEPALI_ALIASES) {
+            val entries = index[devanagariKey] ?: continue
+            for (k in entries.indices) {
+                addIndexEntry(index, alias, entries[k])
+            }
+        }
+        return index
+    }
+
+    private fun addIndexEntry(
+        index: HashMap<String, ArrayList<EmojiEntry>>,
+        key: String,
+        entry: EmojiEntry,
+    ) {
+        val list = index.getOrPut(key) { ArrayList(4) }
+        for (i in list.indices) {
+            if (list[i].emoji == entry.emoji) return
+        }
+        list += entry
+    }
+
+    private fun containsDevanagari(text: String): Boolean {
+        for (i in text.indices) {
+            val c = text[i]
+            if (c in '\u0900'..'\u097F') return true
+        }
+        return false
+    }
+
+    private fun asciiLowercase(text: String): String {
+        var needsChange = false
+        for (i in text.indices) {
+            val c = text[i]
+            if (c in 'A'..'Z') {
+                needsChange = true
+                break
+            }
+        }
+        if (!needsChange) return text
+        val sb = StringBuilder(text.length)
+        for (i in text.indices) {
+            val c = text[i]
+            sb.append(if (c in 'A'..'Z') (c.code + 32).toChar() else c)
+        }
+        return sb.toString()
+    }
+
+    /** Lightweight deterministic Devanagari-to-Romanizer for indexing Nepali emoji keywords. */
+    internal fun romanizeDevanagari(word: String): String {
+        val sb = StringBuilder(word.length * 2)
+        val len = word.length
+        var i = 0
+        while (i < len) {
+            val c = word[i]
+            val consonant = DEVANAGARI_CONSONANTS[c]
+            if (consonant != null) {
+                sb.append(consonant)
+                val next = if (i + 1 < len) word[i + 1] else '\u0000'
+                val matra = DEVANAGARI_MATRAS[next]
+                when {
+                    next == '\u094D' -> {
+                        // Halant suppresses inherent vowel.
+                        i += 2
+                        continue
+                    }
+                    matra != null -> {
+                        sb.append(matra)
+                        i += 2
+                        continue
+                    }
+                    else -> {
+                        // Nepali schwa deletion: omit inherent 'a' on word-final consonant.
+                        val hasFollowingLetter = (i + 1 < len) &&
+                            word[i + 1] != '\u0901' &&
+                            word[i + 1] != '\u0902' &&
+                            word[i + 1] != '\u0903'
+                        if (hasFollowingLetter) {
+                            sb.append('a')
+                        }
+                        i++
+                        continue
+                    }
+                }
+            }
+            val vowel = DEVANAGARI_VOWELS[c]
+            if (vowel != null) {
+                sb.append(vowel)
+                i++
+                continue
+            }
+            when (c) {
+                '\u0902' -> sb.append('n') // anusvara
+                '\u0901' -> Unit // chandrabindu omitted in default form; nasalized forms in aliases
+                '\u0903' -> Unit // visarga
+                else -> if (c in 'a'..'z' || c in 'A'..'Z') sb.append(c.lowercaseChar())
+            }
+            i++
+        }
+        return sb.toString()
+    }
+
+    private val STOPWORDS: Set<String> = setOf("of", "a", "an", "in", "on", "to", "at", "by", "or")
+
+    private val DEVANAGARI_CONSONANTS: Map<Char, String> = mapOf(
+        'क' to "k", 'ख' to "kh", 'ग' to "g", 'घ' to "gh", 'ङ' to "ng",
+        'च' to "ch", 'छ' to "chh", 'ज' to "j", 'झ' to "jh", 'ञ' to "ny",
+        'ट' to "t", 'ठ' to "th", 'ड' to "d", 'ढ' to "dh", 'ण' to "n",
+        'त' to "t", 'थ' to "th", 'द' to "d", 'ध' to "dh", 'न' to "n",
+        'प' to "p", 'फ' to "ph", 'ब' to "b", 'भ' to "bh", 'म' to "m",
+        'य' to "y", 'र' to "r", 'ल' to "l", 'व' to "w",
+        'श' to "sh", 'ष' to "sh", 'स' to "s", 'ह' to "h",
+    )
+
+    private val DEVANAGARI_VOWELS: Map<Char, String> = mapOf(
+        'अ' to "a", 'आ' to "a", 'इ' to "i", 'ई' to "i",
+        'उ' to "u", 'ऊ' to "u", 'ऋ' to "ri",
+        'ए' to "e", 'ऐ' to "ai", 'ओ' to "o", 'औ' to "au",
+    )
+
+    private val DEVANAGARI_MATRAS: Map<Char, String> = mapOf(
+        'ा' to "a", 'ि' to "i", 'ी' to "i",
+        'ु' to "u", 'ू' to "u", 'ृ' to "ri",
+        'े' to "e", 'ै' to "ai", 'ो' to "o", 'ौ' to "au",
+    )
+
+    /** Common Romanized Nepali spelling variants mapped to Devanagari keywords in the catalog. */
+    private val ROMAN_NEPALI_ALIASES: Map<String, String> = mapOf(
+        "khushi" to "खुसी",
+        "momo" to "मःम",
+        "haso" to "हाँसो",
+        "hanso" to "हाँसो",
+        "aakha" to "आँखा",
+        "ankha" to "आँखा",
+        "aasu" to "आँसु",
+        "ansu" to "आँसु",
+        "aago" to "आगो",
+        "paani" to "पानी",
+        "geet" to "गीत",
+        "laaj" to "लाज",
+        "shanti" to "शान्ति",
+        "santi" to "शान्ति",
+        "chinta" to "चिन्ता",
+        "dukha" to "दुख",
+        "pariwar" to "परिवार",
+        "parivar" to "परिवार",
+        "ruwai" to "रुवाइ",
+        "dudh" to "दूध",
+        "doodh" to "दूध",
+        "ful" to "फूल",
+        "phool" to "फूल",
+        "surya" to "घाम",
+        "hiu" to "हिउँ",
+        "hiun" to "हिउँ",
+        "batti" to "बत्ती",
+        "saap" to "साँप",
+        "sarpa" to "सर्प",
+        "gaai" to "गाई",
+        "gaadi" to "गाडी",
+        "kukhura" to "कुखुरा",
+        "bandar" to "बाँदर",
+        "bhainsi" to "भैंसी",
+        "bhaalu" to "भालु",
+        "syau" to "स्याउ",
+        "aap" to "आँप",
+        "aanp" to "आँप",
+        "aalu" to "आलु",
+        "pyaj" to "प्याज",
+        "mithai" to "मिठाई",
+        "tarkari" to "तरकारी",
+        "chabi" to "चाबी",
+        "ghadi" to "घडी",
+        "dharma" to "धर्म",
+        "vichar" to "विचार",
+        "bichar" to "विचार",
+        "shaitan" to "शैतान",
+    )
+
     private const val VARIATION_SELECTOR_16 = 0xFE0F
     private const val ZWJ = 0x200D
     private const val FITZPATRICK_FIRST = 0x1F3FB

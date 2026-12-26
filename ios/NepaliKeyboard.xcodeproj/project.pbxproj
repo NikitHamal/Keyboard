@@ -30,6 +30,7 @@
 		A20000010000000000000015 /* config.json in Resources */ = {isa = PBXBuildFile; fileRef = B30000010000000000000006 /* config.json */; };
 		A20000010000000000000016 /* vocab.json in Resources */ = {isa = PBXBuildFile; fileRef = B30000010000000000000007 /* vocab.json */; };
 		A20000010000000000000017 /* ctx_vocab.txt in Resources */ = {isa = PBXBuildFile; fileRef = B30000010000000000000008 /* ctx_vocab.txt */; };
+		A20000010000000000000018 /* freq_ne.bin in Resources */ = {isa = PBXBuildFile; fileRef = B30000010000000000000009 /* freq_ne.bin */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -82,6 +83,7 @@
 		B30000010000000000000006 /* config.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = config.json; path = ../app/src/main/assets/tlm/config.json; sourceTree = "<group>"; };
 		B30000010000000000000007 /* vocab.json */ = {isa = PBXFileReference; lastKnownFileType = text.json; name = vocab.json; path = ../app/src/main/assets/tlm/vocab.json; sourceTree = "<group>"; };
 		B30000010000000000000008 /* ctx_vocab.txt */ = {isa = PBXFileReference; lastKnownFileType = text; name = ctx_vocab.txt; path = ../app/src/main/assets/tlm/ctx_vocab.txt; sourceTree = "<group>"; };
+		B30000010000000000000009 /* freq_ne.bin */ = {isa = PBXFileReference; lastKnownFileType = file; name = freq_ne.bin; path = ../app/src/main/assets/tlm/freq_ne.bin; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -162,6 +164,7 @@
 				B30000010000000000000006 /* config.json */,
 				B30000010000000000000007 /* vocab.json */,
 				B30000010000000000000008 /* ctx_vocab.txt */,
+				B30000010000000000000009 /* freq_ne.bin */,
 			);
 			name = TlmAssets;
 			sourceTree = "<group>";
@@ -274,6 +277,7 @@
 				A20000010000000000000015 /* config.json in Resources */,
 				A20000010000000000000016 /* vocab.json in Resources */,
 				A20000010000000000000017 /* ctx_vocab.txt in Resources */,
+				A20000010000000000000018 /* freq_ne.bin in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
