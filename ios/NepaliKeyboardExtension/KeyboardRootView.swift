@@ -79,7 +79,7 @@ struct KeyboardRootView: View {
                         },
                         onReturnToLetters: {
                             viewModel.triggerKeyPressHaptic()
-                            viewModel.handleKey(.switchPage(.qwerty))
+                            viewModel.handleKey(.switchPage(viewModel.languageMode.lettersPage))
                         },
                         onBackspacePressDown: {
                             viewModel.beginBackspacePress()
@@ -124,12 +124,18 @@ struct KeyboardRootView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     if viewModel.isSecureTextEntry || viewModel.chips.isEmpty {
-                        if !viewModel.isRomanizedNepali {
+                        switch viewModel.languageMode {
+                        case .english:
                             Text(viewModel.isTemporaryEnglish ? "English · Auto" : "English")
                                 .font(.footnote)
                                 .foregroundStyle(palette.subtleText)
                                 .padding(.horizontal, 10)
-                        } else {
+                        case .traditionalDevanagari:
+                            Text("नेपाली (परम्परागत) · Offline")
+                                .font(.footnote)
+                                .foregroundStyle(palette.subtleText)
+                                .padding(.horizontal, 10)
+                        case .romanizedNepali:
                             switch viewModel.engineState {
                             case .loading:
                                 Text("Loading Nepali engine…")
@@ -367,6 +373,41 @@ struct KeyboardRootView: View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 6) {
+                    Text("Default Input Mode")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(palette.subtleText)
+                        .padding(.horizontal, 2)
+
+                    HStack(spacing: 4) {
+                        ForEach(InputLanguageMode.allCases) { option in
+                            let isSelected = viewModel.defaultLanguageMode == option
+                            Button {
+                                viewModel.setDefaultLanguageMode(option)
+                            } label: {
+                                Text(option.displayName)
+                                    .font(.footnote.weight(isSelected ? .semibold : .medium))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                                    .padding(.horizontal, 4)
+                                    .foregroundStyle(isSelected ? palette.primaryChipText : palette.keyText)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .fill(isSelected ? palette.primaryChipBackground : Color.clear)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(4)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(palette.stripBackground)
+                    )
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
                     Text("Theme")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(palette.subtleText)
@@ -505,7 +546,7 @@ struct KeyboardRootView: View {
         let rows = KeyboardLayoutCatalog.rows(
             page: viewModel.page,
             shift: viewModel.shift,
-            isRomanizedNepali: viewModel.isRomanizedNepali,
+            languageMode: viewModel.languageMode,
             isTemporaryEnglish: viewModel.isTemporaryEnglish,
             showGlobeKey: viewModel.showGlobeKey,
             returnKey: viewModel.returnKeyDescriptor,
@@ -705,9 +746,16 @@ private struct KeyCapView: View {
     @State private var trayActivationX: CGFloat = 0
     @State private var holdTask: Task<Void, Never>?
 
+    private var isActiveLanguageKey: Bool {
+        key.action == .toggleLanguage && key.isActive
+    }
+
     private var backgroundColor: Color {
         if key.isProminentAction {
             return isPressed ? palette.returnAccentBackground.opacity(0.82) : palette.returnAccentBackground
+        }
+        if isActiveLanguageKey {
+            return isPressed ? palette.primaryChipBackground.opacity(0.32) : palette.primaryChipBackground.opacity(0.20)
         }
         if key.isActive {
             return isPressed ? palette.pressedKeyFace : palette.activeModifierKeyFace
@@ -721,6 +769,9 @@ private struct KeyCapView: View {
     private var foregroundColor: Color {
         if key.isProminentAction {
             return palette.returnAccentText
+        }
+        if isActiveLanguageKey {
+            return palette.keyText
         }
         if key.isActive {
             return palette.activeModifierKeyText
@@ -761,6 +812,10 @@ private struct KeyCapView: View {
         ZStack {
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .fill(backgroundColor)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .stroke(isActiveLanguageKey ? palette.primaryChipBackground : Color.clear, lineWidth: 1)
+                )
                 .shadow(color: isPressed ? .clear : palette.keyShadow, radius: 0, x: 0, y: 1)
 
             if let symbol = key.systemImage {

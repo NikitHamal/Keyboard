@@ -3,9 +3,82 @@ import Foundation
 /// Active keyboard layout page shared between `NepaliKeyboardTLM` and the iOS keyboard extension UI.
 public enum KeyboardPage: String, Equatable, Hashable, Sendable, CaseIterable {
     case qwerty
+    case devanagari
     case numbers
     case symbols
     case emoji
+
+    /// True when this page displays a primary letter layout (Latin QWERTY or Traditional Devanagari).
+    public var isLettersPage: Bool {
+        self == .qwerty || self == .devanagari
+    }
+}
+
+/// Three-state input language mode cycled by the bottom-row language key and persisted as the default preference.
+public enum InputLanguageMode: String, Equatable, Hashable, Sendable, CaseIterable, Identifiable {
+    case romanizedNepali
+    case traditionalDevanagari
+    case english
+
+    public var id: String { rawValue }
+
+    /// Next mode in the language-key cycle: Romanized -> Traditional -> English -> Romanized.
+    public var next: InputLanguageMode {
+        switch self {
+        case .romanizedNepali: return .traditionalDevanagari
+        case .traditionalDevanagari: return .english
+        case .english: return .romanizedNepali
+        }
+    }
+
+    /// Short label rendered on the bottom-row language key.
+    public var keyLabel: String {
+        switch self {
+        case .romanizedNepali: return "ने"
+        case .traditionalDevanagari: return "क"
+        case .english: return "EN"
+        }
+    }
+
+    /// Label rendered on the spacebar.
+    public var spacebarLabel: String {
+        switch self {
+        case .romanizedNepali: return "नेपाली"
+        case .traditionalDevanagari: return "नेपाली (परम्परागत)"
+        case .english: return "English"
+        }
+    }
+
+    /// Human-readable display name shown in the in-keyboard gear panel selector.
+    public var displayName: String {
+        switch self {
+        case .romanizedNepali: return "Romanized"
+        case .traditionalDevanagari: return "Traditional"
+        case .english: return "English"
+        }
+    }
+
+    /// VoiceOver accessibility description for the active language mode.
+    public var accessibilityName: String {
+        switch self {
+        case .romanizedNepali: return "Romanized Nepali"
+        case .traditionalDevanagari: return "Traditional Devanagari"
+        case .english: return "English"
+        }
+    }
+
+    /// True for either Nepali input mode (Romanized or Traditional Devanagari).
+    public var isNepali: Bool {
+        self != .english
+    }
+
+    /// Primary letter page associated with this input language mode.
+    public var lettersPage: KeyboardPage {
+        switch self {
+        case .traditionalDevanagari: return .devanagari
+        case .romanizedNepali, .english: return .qwerty
+        }
+    }
 }
 
 /// Pure-Swift mirror of `UIKeyboardType` so field-trait logic stays unit-testable off-device without UIKit.
