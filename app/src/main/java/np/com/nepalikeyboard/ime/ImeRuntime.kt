@@ -196,10 +196,8 @@ class ImeRuntime private constructor(
                         java.io.File(java.io.File(dir, "tlm"), np.com.nepalikeyboard.tlm.TlmLexiconCache.CACHE_FILE_NAME)
                     }
                 }.getOrNull()
-                // Phase 1: main model only, so the keyboard answers as soon as possible.
                 val engine = TlmLoader.load(
                     read = reader,
-                    full = false,
                     readLexiconCache = lexiconCacheFile?.let { file ->
                         { np.com.nepalikeyboard.tlm.TlmLexiconCache.read(file) }
                     },
@@ -210,14 +208,7 @@ class ImeRuntime private constructor(
                 engine.chatKeepEnabled = settings.current.nepanglishChatKeep
                 tlm = engine
                 _tlmReady.value = true
-                KeyboardLog.d("TinyLM (main model) ready in ${android.os.SystemClock.elapsedRealtime() - started} ms")
-                // Phase 2: ensemble members (m2, a4kd) + stem-bigram LM, attached in place while the user already types.
-                try {
-                    TlmLoader.attachExtras(engine, reader)
-                } catch (t: Throwable) {
-                    KeyboardLog.e("TinyLM extras failed", t)
-                }
-                KeyboardLog.d("TinyLM ensemble ready in ${android.os.SystemClock.elapsedRealtime() - started} ms")
+                KeyboardLog.d("TinyLM ready in ${android.os.SystemClock.elapsedRealtime() - started} ms")
                 // Normal-priority warm-up that yields while the user types (a background-priority thread holding the engine lock would invert priorities): JIT-compiles the kernels and seeds the cache with common words.
                 Thread({
                     try {
@@ -290,9 +281,16 @@ class ImeRuntime private constructor(
     fun observeVoiceDownload(): kotlinx.coroutines.flow.Flow<np.com.nepalikeyboard.asr.ModelDownloadProgress> =
         np.com.nepalikeyboard.asr.AsrModelDownloadWorker.observeProgress(context)
 
-    /** Enqueues (or keeps) the unique WorkManager job to download the Shrota Swara model. */
-    fun startVoiceModelDownload(wifiOnly: Boolean = settings.current.voiceDownloadWifiOnly) {
-        np.com.nepalikeyboard.asr.AsrModelDownloadWorker.enqueue(context, wifiOnly = wifiOnly)
+    /** Enqueues (or keeps/replaces) the unique WorkManager job to download the Shrota Swara model. */
+    fun startVoiceModelDownload(
+        wifiOnly: Boolean = settings.current.voiceDownloadWifiOnly,
+        replaceExisting: Boolean = false,
+    ) {
+        np.com.nepalikeyboard.asr.AsrModelDownloadWorker.enqueue(
+            context,
+            wifiOnly = wifiOnly,
+            replaceExisting = replaceExisting,
+        )
     }
 
     /** Explicitly cancels the unique WorkManager download job. */
