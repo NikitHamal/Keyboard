@@ -408,6 +408,9 @@ interface KeyboardActionSink : ImeKeySink {
     /** Downloads the Shrota Swara Nepali voice model (~30 MB) on demand. */
     fun onVoiceDownloadRequested() = Unit
 
+    /** Replaces a queued Wi-Fi-only model download with a one-time mobile-data download. */
+    fun onVoiceUseMobileDataRequested() = Unit
+
     /** Toggles post-ASR English-keep restoration on/off from inside the voice panel. */
     fun onVoiceKeepEnglishToggled() = Unit
 

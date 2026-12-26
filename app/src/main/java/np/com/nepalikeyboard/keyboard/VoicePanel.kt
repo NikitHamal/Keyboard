@@ -85,6 +85,7 @@ internal data class VoiceDownloadDisplay(
     @StringRes val bodyRes: Int,
     @StringRes val hintRes: Int,
     val mutedProgress: Boolean,
+    val showWifiWaitActions: Boolean,
 )
 
 internal fun resolveVoiceDownloadDisplay(voice: VoiceTypingState): VoiceDownloadDisplay =
@@ -95,6 +96,7 @@ internal fun resolveVoiceDownloadDisplay(voice: VoiceTypingState): VoiceDownload
             bodyRes = R.string.voice_model_status_waiting_wifi,
             hintRes = R.string.voice_waiting_wifi_hint,
             mutedProgress = true,
+            showWifiWaitActions = true,
         )
     } else {
         VoiceDownloadDisplay(
@@ -103,6 +105,7 @@ internal fun resolveVoiceDownloadDisplay(voice: VoiceTypingState): VoiceDownload
             bodyRes = R.string.voice_downloading_progress,
             hintRes = R.string.voice_downloading_hint,
             mutedProgress = false,
+            showWifiWaitActions = false,
         )
     }
 
@@ -267,7 +270,7 @@ fun VoicePanel(
                             .align(Alignment.Center)
                             .fillMaxWidth(0.85f),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
                             text = stringResource(
@@ -298,6 +301,31 @@ fun VoicePanel(
                             color = tokens.iconTint,
                             textAlign = TextAlign.Center,
                         )
+                        if (downloadDisplay.showWifiWaitActions) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                PanelActionChip(
+                                    label = stringResource(R.string.voice_use_mobile_data),
+                                    tokens = tokens,
+                                    onClick = { sink.onVoiceUseMobileDataRequested() },
+                                    primary = true,
+                                    height = tokens.toolbarHeight - 6.dp,
+                                    horizontalPadding = 14.dp,
+                                    textStyle = latinStyle(12.sp, FontWeight.SemiBold),
+                                )
+                                PanelActionChip(
+                                    label = stringResource(R.string.voice_open_settings),
+                                    tokens = tokens,
+                                    onClick = { sink.onOpenSettings() },
+                                    primary = false,
+                                    height = tokens.toolbarHeight - 6.dp,
+                                    horizontalPadding = 14.dp,
+                                    textStyle = latinStyle(12.sp, FontWeight.SemiBold),
+                                )
+                            }
+                        }
                     }
                 }
 

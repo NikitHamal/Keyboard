@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
+import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequest
@@ -79,19 +80,11 @@ class AedModelDownloadWorker(
             if (!isStopped && runAttemptCount < MAX_RETRY_ATTEMPTS) {
                 Result.retry()
             } else {
-                Result.failure(
-                    workDataOf(
-                        KEY_ERROR to (error.message ?: DEFAULT_ERROR_MESSAGE),
-                    ),
-                )
+                Result.failure(failureOutputData(error))
             }
         } catch (error: Throwable) {
             KeyboardLog.e("Accuracy boost download failed", error)
-            Result.failure(
-                workDataOf(
-                    KEY_ERROR to (error.message ?: DEFAULT_ERROR_MESSAGE),
-                ),
-            )
+            Result.failure(failureOutputData(error))
         }
     }
 
@@ -100,9 +93,15 @@ class AedModelDownloadWorker(
         const val KEY_DOWNLOADED_BYTES = "downloaded_bytes"
         const val KEY_TOTAL_BYTES = "total_bytes"
         const val KEY_ERROR = "error_message"
+        const val KEY_ERROR_CODE = AsrModelDownloadWorker.KEY_ERROR_CODE
         private const val MAX_RETRY_ATTEMPTS = 3
         private const val DEFAULT_ERROR_MESSAGE =
             "Could not download accuracy boost. Check your connection."
+
+        internal fun failureOutputData(error: Throwable): Data = workDataOf(
+            KEY_ERROR to (error.message ?: DEFAULT_ERROR_MESSAGE),
+            KEY_ERROR_CODE to AsrModelDownloadWorker.resolveFailureErrorCode(error).name,
+        )
 
         internal fun buildWorkRequest(wifiOnly: Boolean): OneTimeWorkRequest {
             val networkType = if (wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED
@@ -157,11 +156,23 @@ class AedModelDownloadWorker(
             }
         }
 
-        internal fun mapWorkInfo(context: Context, info: WorkInfo?): ModelDownloadProgress {
-            val ready = AsrModelStore.isAedReady(context)
+        internal fun mapWorkInfo(context: Context, info: WorkInfo?): ModelDownloadProgress =
+            mapWorkInfo(
+                info = info,
+                ready = AsrModelStore.isAedReady(context),
+                downloadedAedSizeBytes = AsrModelStore.downloadedAedSizeBytes(context),
+                partialOnDisk = AsrModelStore.partialAedDownloadBytes(context),
+            )
+
+        internal fun mapWorkInfo(
+            info: WorkInfo?,
+            ready: Boolean,
+            downloadedAedSizeBytes: Long,
+            partialOnDisk: Long,
+        ): ModelDownloadProgress {
             if (info == null) {
                 return if (ready) {
-                    val size = AsrModelStore.downloadedAedSizeBytes(context)
+                    val size = downloadedAedSizeBytes
                         .takeIf { it > 0L } ?: AsrModelStore.AED_SIZE_BYTES
                     ModelDownloadProgress(
                         phase = ModelDownloadPhase.SUCCEEDED,
@@ -171,13 +182,12 @@ class AedModelDownloadWorker(
                 } else {
                     ModelDownloadProgress(
                         phase = ModelDownloadPhase.IDLE,
-                        downloadedBytes = AsrModelStore.partialAedDownloadBytes(context),
+                        downloadedBytes = partialOnDisk,
                         totalBytes = AsrModelStore.AED_SIZE_BYTES,
                     )
                 }
             }
 
-            val partialOnDisk = AsrModelStore.partialAedDownloadBytes(context)
             val reportedBytes = info.progress.getLong(KEY_DOWNLOADED_BYTES, 0L)
             val totalBytes = info.progress.getLong(KEY_TOTAL_BYTES, AsrModelStore.AED_SIZE_BYTES)
                 .takeIf { it > 0L } ?: AsrModelStore.AED_SIZE_BYTES
@@ -197,7 +207,7 @@ class AedModelDownloadWorker(
 
                 WorkInfo.State.SUCCEEDED -> {
                     if (ready) {
-                        val size = AsrModelStore.downloadedAedSizeBytes(context)
+                        val size = downloadedAedSizeBytes
                             .takeIf { it > 0L } ?: totalBytes
                         ModelDownloadProgress(
                             phase = ModelDownloadPhase.SUCCEEDED,
@@ -219,12 +229,15 @@ class AedModelDownloadWorker(
                     downloadedBytes = partialOnDisk,
                     totalBytes = totalBytes,
                     errorMessage = info.outputData.getString(KEY_ERROR) ?: DEFAULT_ERROR_MESSAGE,
+                    errorCode = AsrModelDownloadWorker.parseErrorCode(
+                        info.outputData.getString(KEY_ERROR_CODE),
+                    ),
                 )
 
                 WorkInfo.State.CANCELLED -> ModelDownloadProgress(
                     phase = if (ready) ModelDownloadPhase.SUCCEEDED else ModelDownloadPhase.CANCELLED,
                     downloadedBytes = if (ready) {
-                        AsrModelStore.downloadedAedSizeBytes(context)
+                        downloadedAedSizeBytes
                     } else {
                         partialOnDisk
                     },
