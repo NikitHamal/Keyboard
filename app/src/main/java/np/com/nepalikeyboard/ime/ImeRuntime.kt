@@ -290,9 +290,16 @@ class ImeRuntime private constructor(
     fun observeVoiceDownload(): kotlinx.coroutines.flow.Flow<np.com.nepalikeyboard.asr.ModelDownloadProgress> =
         np.com.nepalikeyboard.asr.AsrModelDownloadWorker.observeProgress(context)
 
-    /** Enqueues (or keeps) the unique WorkManager job to download the Shrota Swara model. */
-    fun startVoiceModelDownload(wifiOnly: Boolean = settings.current.voiceDownloadWifiOnly) {
-        np.com.nepalikeyboard.asr.AsrModelDownloadWorker.enqueue(context, wifiOnly = wifiOnly)
+    /** Enqueues (or keeps/replaces) the unique WorkManager job to download the Shrota Swara model. */
+    fun startVoiceModelDownload(
+        wifiOnly: Boolean = settings.current.voiceDownloadWifiOnly,
+        replaceExisting: Boolean = false,
+    ) {
+        np.com.nepalikeyboard.asr.AsrModelDownloadWorker.enqueue(
+            context,
+            wifiOnly = wifiOnly,
+            replaceExisting = replaceExisting,
+        )
     }
 
     /** Explicitly cancels the unique WorkManager download job. */
