@@ -415,6 +415,7 @@ class SandboxController(
         lexiconProvider = { runtime.lexicon },
         tlmProvider = { runtime.tlm },
         englishLexiconProvider = { runtime.englishLexicon },
+        emojiRecentsProvider = { runtime.emoji.recents.value },
         callback = this,
     )
 
@@ -513,6 +514,7 @@ class SandboxController(
                 val transliterationChanged = settings.autoTransliterate != snapshot.autoTransliterate ||
                     settings.nepanglishChatKeep != snapshot.nepanglishChatKeep
                 val utilitiesChanged = settings.smartUtilitiesEnabled != snapshot.smartUtilitiesEnabled ||
+                    settings.emojiSuggestionsEnabled != snapshot.emojiSuggestionsEnabled ||
                     settings.devanagariNumerals != snapshot.devanagariNumerals
                 snapshot = settings
                 runtime.tlm?.chatKeepEnabled = settings.nepanglishChatKeep
@@ -1240,6 +1242,15 @@ class SandboxController(
             refreshCandidates()
             return
         }
+        if (candidate.kind == CandidateKind.EMOJI) {
+            roman.setLength(0)
+            preview = ""
+            insert(candidate.text + " ")
+            lastCommit = ""
+            candidates = emptyList()
+            refreshCandidates()
+            return
+        }
         if (roman.isNotEmpty()) {
             joinNext = candidate.joinPrev
             commitRoman(corrected = candidate.text)
@@ -1354,6 +1365,7 @@ class SandboxController(
         generation++
         val request = generation
         val utilitiesEnabled = snapshot.smartUtilitiesEnabled && snapshot.showSuggestions
+        val emojiEnabled = snapshot.emojiSuggestionsEnabled && snapshot.showSuggestions
         if (roman.isNotEmpty()) {
             candidatesLoading = true
             if (mode == KeyboardMode.ENGLISH) {
@@ -1363,6 +1375,7 @@ class SandboxController(
                     previousWord = lastCommit.ifEmpty { null },
                     leftContext = leftText(),
                     smartUtilitiesEnabled = utilitiesEnabled,
+                    emojiSuggestionsEnabled = emojiEnabled,
                 )
             } else {
                 engine.submitRoman(
@@ -1372,6 +1385,7 @@ class SandboxController(
                     devanagariDigits = snapshot.devanagariNumerals,
                     leftContext = leftText(),
                     smartUtilitiesEnabled = utilitiesEnabled,
+                    emojiSuggestionsEnabled = emojiEnabled,
                 )
             }
             publish()
@@ -1392,6 +1406,7 @@ class SandboxController(
             devanagariDigits = snapshot.devanagariNumerals,
             leftContext = leftText(),
             smartUtilitiesEnabled = utilitiesEnabled,
+            emojiSuggestionsEnabled = emojiEnabled,
             englishMode = mode == KeyboardMode.ENGLISH,
         )
         publish()
