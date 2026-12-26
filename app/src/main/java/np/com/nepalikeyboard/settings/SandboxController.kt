@@ -446,6 +446,8 @@ class SandboxController(
     private var candidates: List<Candidate> = emptyList()
     private var candidatesLoading = false
     private var generation = 0L
+    private var submittedRoman = ""
+    private var submittedGeneration = 0L
     private var clipboardEntries: List<ClipboardEntry> = emptyList()
     private var emojiRecents: List<String> = emptyList()
     private var emojiQuery = ""
@@ -860,16 +862,24 @@ class SandboxController(
         if (roman.isEmpty()) return ""
         val raw = roman.toString()
         if (mode == KeyboardMode.ENGLISH) {
+            val precomputedCorrection = if (submittedRoman == raw && submittedGeneration == generation) {
+                engine.publishedEnglishAutoCorrection(submittedGeneration)
+            } else {
+                null
+            }
             val payload = KeyboardController.resolveEnglishCommitPayload(
                 buffer = raw,
                 correctedWord = corrected,
                 allowAutoCorrect = transliterate && snapshot.autoCorrect,
                 lexicon = runtime.englishLexicon,
+                precomputedAutoCorrection = precomputedCorrection,
                 isPersonalWord = ::isPersonalEnglishWord,
             )
             joinNext = false
             insert(payload)
             roman.setLength(0)
+            submittedRoman = ""
+            submittedGeneration = 0L
             preview = ""
             candidates = emptyList()
             lastCommit = payload
@@ -1382,8 +1392,19 @@ class SandboxController(
     }
 
     private fun refreshCandidates() {
-        if (!snapshot.showSuggestions) {
+        val romanComposing = roman.isNotEmpty()
+        if (!KeyboardController.shouldSubmitCandidates(
+                editorSensitive = false,
+                showSuggestions = snapshot.showSuggestions,
+                romanComposing = romanComposing,
+                mode = mode,
+                autoCorrect = snapshot.autoCorrect,
+                editorAutoCorrectAllowed = true,
+            )
+        ) {
             generation++
+            submittedRoman = ""
+            submittedGeneration = 0L
             candidates = emptyList()
             publish()
             return
@@ -1392,12 +1413,15 @@ class SandboxController(
         val request = generation
         val utilitiesEnabled = snapshot.smartUtilitiesEnabled && snapshot.showSuggestions
         val emojiEnabled = snapshot.emojiSuggestionsEnabled && snapshot.showSuggestions
-        if (roman.isNotEmpty()) {
+        if (romanComposing) {
             candidatesLoading = true
+            val currentRoman = roman.toString()
+            submittedRoman = currentRoman
+            submittedGeneration = request
             if (mode == KeyboardMode.ENGLISH) {
                 engine.submitEnglish(
                     generation = request,
-                    buffer = roman.toString(),
+                    buffer = currentRoman,
                     previousWord = lastCommit.ifEmpty { null },
                     leftContext = leftText(),
                     smartUtilitiesEnabled = utilitiesEnabled,
@@ -1406,7 +1430,7 @@ class SandboxController(
             } else {
                 engine.submitRoman(
                     generation = request,
-                    buffer = roman.toString(),
+                    buffer = currentRoman,
                     previousWord = lastCommit.ifEmpty { null },
                     devanagariDigits = snapshot.devanagariNumerals,
                     leftContext = leftText(),
@@ -1417,6 +1441,8 @@ class SandboxController(
             publish()
             return
         }
+        submittedRoman = ""
+        submittedGeneration = 0L
         val previous = trailingWordBefore()
         if (previous == null) {
             candidates = emptyList()
@@ -1540,6 +1566,8 @@ class SandboxController(
         buffer.setLength(0)
         setCaret(0)
         roman.setLength(0)
+        submittedRoman = ""
+        submittedGeneration = 0L
         preview = ""
         candidates = emptyList()
         lastCommit = ""

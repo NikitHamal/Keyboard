@@ -46,7 +46,7 @@ class EnglishAutocorrectPillAndUndoTest {
         val lexicon = loadBundledEnglishLexicon()
         val learning = LearningRepository(context = null)
 
-        val candidates = CandidateEngine.buildEnglishCandidates(
+        val result = CandidateEngine.buildEnglishCandidateResult(
             buffer = "teh",
             previousWord = null,
             lexicon = lexicon,
@@ -54,6 +54,7 @@ class EnglishAutocorrectPillAndUndoTest {
             personalWords = emptyList(),
             autoCorrectEnabled = true,
         )
+        val candidates = result.candidates
 
         assertTrue(candidates.size >= 2)
         assertEquals("teh", candidates[0].text)
@@ -65,6 +66,7 @@ class EnglishAutocorrectPillAndUndoTest {
             correctedWord = null,
             allowAutoCorrect = true,
             lexicon = lexicon,
+            precomputedAutoCorrection = result.autoCorrection,
         )
         assertEquals(expectedCommit, candidates[1].text)
         assertEquals("the", candidates[1].text)
