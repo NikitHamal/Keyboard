@@ -1419,4 +1419,48 @@ final class TlmParityTests: XCTestCase {
         }
         XCTAssertEqual(try engine.transliterate("taw"), "त")
     }
+
+    func testExpandedDigit6AndNumeralCounterFiltersAndGuardrails() async throws {
+        XCTAssertEqual(altRoman("hun6"), "hunchha")
+        XCTAssertEqual(altRoman("gar6"), "garchha")
+        XCTAssertEqual(altRoman("par6"), "parchha")
+        XCTAssertEqual(altRoman("lag6"), "lagchha")
+        XCTAssertEqual(altRoman("6n"), "chhan")
+        XCTAssertEqual(altRoman("hun6n"), "hunchhan")
+        XCTAssertEqual(altRoman("v6"), "v6")
+        XCTAssertEqual(altRoman("ipv6"), "ipv6")
+        XCTAssertEqual(altRoman("2wata"), "duiwata")
+        XCTAssertEqual(altRoman("2wota"), "duiwata")
+        XCTAssertEqual(altRoman("2wotai"), "duiwatai")
+        XCTAssertEqual(altRoman("10ta"), "10ta")
+        XCTAssertEqual(altRoman("2din"), "2din")
+        XCTAssertEqual(altRoman("5baje"), "5baje")
+
+        let engine = try await TlmLoader.load(from: Self.assetsDirURL(), usePrefixes: false).engine
+        let positive: [(String, String)] = [
+            ("hun6", "हुन्छ"),
+            ("gar6", "गर्छ"),
+            ("par6", "पर्छ"),
+            ("lag6", "लाग्छ"),
+            ("6n", "छन्"),
+            ("hun6n", "हुन्छन्"),
+            ("2wata", "दुईवटा"),
+            ("2wota", "दुईवटा"),
+            ("10ta", "१०टा"),
+            ("12jana", "१२जना"),
+            ("20wata", "२०वटा"),
+            ("20wota", "२०वटा"),
+            ("2din", "२दिन"),
+            ("5baje", "५बजे"),
+        ]
+        for (roman, expected) in positive {
+            XCTAssertEqual(try engine.transliterate(roman), expected, "Expected \(roman) -> \(expected)")
+        }
+
+        let negative = ["6am", "6AM", "6pm", "v6", "i6", "a6", "ipv6", "mp3", "4k", "50k", "15k", "12months"]
+        for tok in negative {
+            XCTAssertEqual(try engine.transliterate(tok), tok, "Expected \(tok) to remain Latin")
+        }
+        XCTAssertEqual(try engine.transliterate("2026"), "२०२६")
+    }
 }

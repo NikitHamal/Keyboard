@@ -304,4 +304,84 @@ class KeyboardSurfaceLogicTest {
             ultraNarrow.overflowActions,
         )
     }
+
+    @Test
+    fun symbolsSlideKey_matchesOnlyPrimarySymbolsToggleWithEmptyOutput() {
+        for (letterLayoutId in listOf(LayoutId.ROMAN, LayoutId.ENGLISH, LayoutId.DEVANAGARI)) {
+            val layout = LayoutCatalog.resolve(letterLayoutId)
+            val symbolsToggle = layout.keys.first { it.kind == KeyKind.SYMBOLS }
+            assertTrue(
+                "Expected ?123 on $letterLayoutId to activate symbols slide",
+                isSymbolsSlideKey(symbolsToggle),
+            )
+            val spaceKey = layout.keys.first { it.kind == KeyKind.SPACE }
+            assertFalse(isSymbolsSlideKey(spaceKey))
+        }
+
+        val symbolsLayout = LayoutCatalog.resolve(LayoutId.SYMBOLS)
+        val pageToggle = symbolsLayout.keys.first { it.kind == KeyKind.SYMBOLS && it.output == "page" }
+        val lettersToggle = symbolsLayout.keys.first { it.kind == KeyKind.SYMBOLS && it.output == "letters" }
+        assertFalse("Expected =\\< page key not to activate symbols slide", isSymbolsSlideKey(pageToggle))
+        assertFalse("Expected ABC letters key not to activate symbols slide", isSymbolsSlideKey(lettersToggle))
+    }
+
+    @Test
+    fun exceedsTouchSlop_handlesHorizontalVerticalAndDiagonalMovement() {
+        val slop = 24f
+        assertFalse(exceedsTouchSlop(0f, 0f, slop))
+        assertFalse(exceedsTouchSlop(slop, 0f, slop))
+        assertFalse(exceedsTouchSlop(0f, -slop, slop))
+        assertFalse(exceedsTouchSlop(16f, -16f, slop)) // 512 <= 576
+
+        assertTrue(exceedsTouchSlop(25f, 0f, slop))
+        assertTrue(exceedsTouchSlop(0f, -25f, slop))
+        assertTrue(exceedsTouchSlop(18f, -18f, slop)) // 648 > 576
+    }
+
+    @Test
+    fun shouldCommitSymbolsSlideRelease_commitsSymbolsAndSkipsSymbolsToggleKeys() {
+        val symbolsLayout = LayoutCatalog.resolve(LayoutId.SYMBOLS)
+        val atKey = symbolsLayout.keys.first { it.output == "@" }
+        val digitOne = symbolsLayout.keys.first { it.output == "1" }
+        val commaKey = symbolsLayout.keys.first { it.kind == KeyKind.COMMA }
+        val lettersKey = symbolsLayout.keys.first { it.kind == KeyKind.SYMBOLS && it.output == "letters" }
+        val pageKey = symbolsLayout.keys.first { it.kind == KeyKind.SYMBOLS && it.output == "page" }
+        val romanSymbolsKey = LayoutCatalog.resolve(LayoutId.ROMAN).keys.first { it.kind == KeyKind.SYMBOLS }
+
+        assertTrue(shouldCommitSymbolsSlideRelease(atKey))
+        assertTrue(shouldCommitSymbolsSlideRelease(digitOne))
+        assertTrue(shouldCommitSymbolsSlideRelease(commaKey))
+
+        // Releasing back on ABC, =/<, ?123, or null must not commit/toggle symbols back on.
+        assertFalse(shouldCommitSymbolsSlideRelease(lettersKey))
+        assertFalse(shouldCommitSymbolsSlideRelease(pageKey))
+        assertFalse(shouldCommitSymbolsSlideRelease(romanSymbolsKey))
+        assertFalse(shouldCommitSymbolsSlideRelease(null))
+    }
+
+    @Test
+    fun keyboardGeometry_resolvesSymbolsLayerKeyAfterLayoutSwitchDuringSlide() {
+        val geometry = KeyboardGeometry()
+        val roman = LayoutCatalog.resolve(LayoutId.ROMAN)
+        val symbols = LayoutCatalog.resolve(LayoutId.SYMBOLS)
+
+        geometry.update(roman, width = 1000, height = 400)
+        val romanSymbolsIdx = roman.keys.indexOfFirst { isSymbolsSlideKey(it) }
+        assertTrue(romanSymbolsIdx >= 0)
+
+        // Simulate switching to the symbols layer while sliding.
+        geometry.update(symbols, width = 1000, height = 400)
+
+        // Row 2, key 0 in LayoutId.SYMBOLS is '@' (row height = 100, row 2 is y in [100, 200)).
+        val targetIndex = geometry.nearestKeyIndex(x = 50f, y = 150f, fallback = romanSymbolsIdx)
+        val targetKey = symbols.keyAt(targetIndex)
+        assertEquals("@", targetKey?.output)
+        assertTrue(shouldCommitSymbolsSlideRelease(targetKey))
+
+        // Bottom-left key on symbols layer is ABC (y in [300, 400), x = 50).
+        val bottomLeftIndex = geometry.nearestKeyIndex(x = 50f, y = 350f, fallback = romanSymbolsIdx)
+        val bottomLeftKey = symbols.keyAt(bottomLeftIndex)
+        assertEquals("letters", bottomLeftKey?.output)
+        assertFalse(shouldCommitSymbolsSlideRelease(bottomLeftKey))
+    }
 }

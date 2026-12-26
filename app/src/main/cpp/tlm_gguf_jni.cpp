@@ -33,10 +33,6 @@ inline T* jlongToPtr(jlong handle) {
     return reinterpret_cast<T*>(static_cast<uintptr_t>(handle));
 }
 
-inline bool isCancelled(const std::atomic<int64_t>* flag, int64_t expectedGen) {
-    return flag != nullptr && flag->load(std::memory_order_acquire) != expectedGen;
-}
-
 struct GgufSeq2SeqHandle {
     tlm_gguf::Seq2SeqModel model;
     std::mutex mu;
@@ -111,7 +107,8 @@ Java_np_com_nepalikeyboard_tlm_TlmNative_nativeGgufEncode(
     auto* handle = jlongToPtr<GgufSeq2SeqHandle>(modelPtr);
     if (!handle || !srcIdsArr) return 0;
     const auto* cancelFlag = jlongToPtr<std::atomic<int64_t>>(cancelFlagPtr);
-    if (isCancelled(cancelFlag, static_cast<int64_t>(expectedGen))) return kEncCancelled;
+    const tlm_gguf::CancelToken cancel{cancelFlag, static_cast<int64_t>(expectedGen)};
+    if (cancel.cancelled()) return kEncCancelled;
 
     const jsize sLen = env->GetArrayLength(srcIdsArr);
     if (sLen <= 0) return 0;
@@ -125,13 +122,18 @@ Java_np_com_nepalikeyboard_tlm_TlmNative_nativeGgufEncode(
     auto* encHandle = new (std::nothrow) GgufEncHandle();
     if (!encHandle) return 0;
 
+    bool cancelled = false;
     {
         std::lock_guard<std::mutex> lock(handle->mu);
-        if (isCancelled(cancelFlag, static_cast<int64_t>(expectedGen))) {
+        if (cancel.cancelled()) {
             delete encHandle;
             return kEncCancelled;
         }
-        encHandle->state = handle->model.encode(ids, static_cast<int>(sLen));
+        encHandle->state = handle->model.encode(ids, static_cast<int>(sLen), cancel, &cancelled);
+    }
+    if (cancelled || cancel.cancelled()) {
+        delete encHandle;
+        return kEncCancelled;
     }
     return ptrToJlong(encHandle);
 }
@@ -157,7 +159,8 @@ Java_np_com_nepalikeyboard_tlm_TlmNative_nativeGgufScore(
     }
 
     const auto* cancelFlag = jlongToPtr<std::atomic<int64_t>>(cancelFlagPtr);
-    if (isCancelled(cancelFlag, static_cast<int64_t>(expectedGen))) {
+    const tlm_gguf::CancelToken cancel{cancelFlag, static_cast<int64_t>(expectedGen)};
+    if (cancel.cancelled()) {
         return kStatusCancelled;
     }
 
@@ -176,21 +179,23 @@ Java_np_com_nepalikeyboard_tlm_TlmNative_nativeGgufScore(
     }
     env->GetIntArrayRegion(offsetsArr, 0, nCands + 1, reinterpret_cast<jint*>(offsets.data()));
 
+    bool completed = false;
     {
         std::lock_guard<std::mutex> lock(handle->mu);
-        if (isCancelled(cancelFlag, static_cast<int64_t>(expectedGen))) {
+        if (cancel.cancelled()) {
             return kStatusCancelled;
         }
-        handle->model.score_flat(
+        completed = handle->model.score_flat(
             enc->state,
             flat.data(),
             offsets.data(),
             static_cast<int>(nCands),
-            out.data()
+            out.data(),
+            cancel
         );
     }
 
-    if (isCancelled(cancelFlag, static_cast<int64_t>(expectedGen))) {
+    if (!completed || cancel.cancelled()) {
         return kStatusCancelled;
     }
     env->SetFloatArrayRegion(outScoresArr, 0, nCands, out.data());
@@ -211,7 +216,8 @@ Java_np_com_nepalikeyboard_tlm_TlmNative_nativeGgufBeam(
     }
 
     const auto* cancelFlag = jlongToPtr<std::atomic<int64_t>>(cancelFlagPtr);
-    if (isCancelled(cancelFlag, static_cast<int64_t>(expectedGen))) {
+    const tlm_gguf::CancelToken cancel{cancelFlag, static_cast<int64_t>(expectedGen)};
+    if (cancel.cancelled()) {
         return kStatusCancelled;
     }
 
@@ -222,15 +228,16 @@ Java_np_com_nepalikeyboard_tlm_TlmNative_nativeGgufBeam(
     }
 
     std::vector<tlm_gguf::BeamResult> results;
+    bool cancelled = false;
     {
         std::lock_guard<std::mutex> lock(handle->mu);
-        if (isCancelled(cancelFlag, static_cast<int64_t>(expectedGen))) {
+        if (cancel.cancelled()) {
             return kStatusCancelled;
         }
-        results = handle->model.beam(enc->state, static_cast<int>(k));
+        results = handle->model.beam(enc->state, static_cast<int>(k), 34, cancel, &cancelled);
     }
 
-    if (isCancelled(cancelFlag, static_cast<int64_t>(expectedGen))) {
+    if (cancelled || cancel.cancelled()) {
         return kStatusCancelled;
     }
 
@@ -314,7 +321,8 @@ Java_np_com_nepalikeyboard_tlm_TlmNative_nativeGgufCtxScore(
     if (!handle || !winArr || !candArr || !outLogitsArr) return kStatusError;
 
     const auto* cancelFlag = jlongToPtr<std::atomic<int64_t>>(cancelFlagPtr);
-    if (isCancelled(cancelFlag, static_cast<int64_t>(expectedGen))) {
+    const tlm_gguf::CancelToken cancel{cancelFlag, static_cast<int64_t>(expectedGen)};
+    if (cancel.cancelled()) {
         return kStatusCancelled;
     }
 
@@ -339,15 +347,16 @@ Java_np_com_nepalikeyboard_tlm_TlmNative_nativeGgufCtxScore(
     env->GetIntArrayRegion(winArr, 0, winLen, reinterpret_cast<jint*>(win));
     env->GetIntArrayRegion(candArr, 0, nCand, reinterpret_cast<jint*>(cand));
 
+    bool completed = false;
     {
         std::lock_guard<std::mutex> lock(handle->mu);
-        if (isCancelled(cancelFlag, static_cast<int64_t>(expectedGen))) {
+        if (cancel.cancelled()) {
             return kStatusCancelled;
         }
-        handle->model.score(win, cand, static_cast<int>(nCand), out);
+        completed = handle->model.score(win, cand, static_cast<int>(nCand), out, cancel);
     }
 
-    if (isCancelled(cancelFlag, static_cast<int64_t>(expectedGen))) {
+    if (!completed || cancel.cancelled()) {
         return kStatusCancelled;
     }
     env->SetFloatArrayRegion(outLogitsArr, 0, nCand, out);

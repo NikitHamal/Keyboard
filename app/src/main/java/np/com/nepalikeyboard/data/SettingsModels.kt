@@ -22,6 +22,7 @@ data class SettingsSnapshot(
     val oneHanded: OneHandedSide = OneHandedSide.OFF,
     val oneHandedWidthFraction: Float = 0.78f,
     val showSuggestions: Boolean = true,
+    val emojiSuggestionsEnabled: Boolean = true,
     val smartUtilitiesEnabled: Boolean = true,
     val showToolbar: Boolean = true,
     val autoCapitalize: Boolean = true,
