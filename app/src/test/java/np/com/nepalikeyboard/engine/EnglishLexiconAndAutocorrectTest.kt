@@ -19,6 +19,8 @@ import np.com.nepalikeyboard.ime.EditorKind
 import np.com.nepalikeyboard.ime.ImeHost
 import np.com.nepalikeyboard.ime.KeyboardController
 import np.com.nepalikeyboard.ime.KeyboardMode
+import np.com.nepalikeyboard.ime.UndoKind
+import np.com.nepalikeyboard.ime.UndoSnapshot
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -194,8 +196,24 @@ class EnglishLexiconAndAutocorrectTest {
     @Test
     fun resolveEnglishCommitPayloadHonorsAutoCorrectKnownWordsAndPersonalWords() {
         val lexicon = loadBundledEnglishLexicon()
+        val learning = LearningRepository(context = null)
 
-        // Autocorrect ON fixes unknown typos with preserved case
+        val tehCorrection = CandidateEngine.buildEnglishCandidateResult(
+            buffer = "Teh",
+            previousWord = null,
+            lexicon = lexicon,
+            learning = learning,
+            personalWords = emptyList(),
+        ).autoCorrection
+        val recieveCorrection = CandidateEngine.buildEnglishCandidateResult(
+            buffer = "RECIEVE",
+            previousWord = null,
+            lexicon = lexicon,
+            learning = learning,
+            personalWords = emptyList(),
+        ).autoCorrection
+
+        // Autocorrect ON fixes unknown typos with preserved case using precomputed worker target
         assertEquals(
             "The",
             KeyboardController.resolveEnglishCommitPayload(
@@ -203,6 +221,7 @@ class EnglishLexiconAndAutocorrectTest {
                 correctedWord = null,
                 allowAutoCorrect = true,
                 lexicon = lexicon,
+                precomputedAutoCorrection = tehCorrection,
             ),
         )
         assertEquals(
@@ -212,10 +231,23 @@ class EnglishLexiconAndAutocorrectTest {
                 correctedWord = null,
                 allowAutoCorrect = true,
                 lexicon = lexicon,
+                precomputedAutoCorrection = recieveCorrection,
             ),
         )
 
-        // Autocorrect OFF commits literal
+        // When worker has not published a correction yet, commits literal without invoking bestAutoCorrection
+        assertEquals(
+            "Teh",
+            KeyboardController.resolveEnglishCommitPayload(
+                buffer = "Teh",
+                correctedWord = null,
+                allowAutoCorrect = true,
+                lexicon = lexicon,
+                precomputedAutoCorrection = null,
+            ),
+        )
+
+        // Autocorrect OFF commits literal even if a precomputed target exists
         assertEquals(
             "Teh",
             KeyboardController.resolveEnglishCommitPayload(
@@ -223,6 +255,7 @@ class EnglishLexiconAndAutocorrectTest {
                 correctedWord = null,
                 allowAutoCorrect = false,
                 lexicon = lexicon,
+                precomputedAutoCorrection = tehCorrection,
             ),
         )
 
@@ -234,6 +267,7 @@ class EnglishLexiconAndAutocorrectTest {
                 correctedWord = null,
                 allowAutoCorrect = true,
                 lexicon = lexicon,
+                precomputedAutoCorrection = "hallo",
             ),
         )
         assertEquals(
@@ -243,6 +277,7 @@ class EnglishLexiconAndAutocorrectTest {
                 correctedWord = null,
                 allowAutoCorrect = true,
                 lexicon = lexicon,
+                precomputedAutoCorrection = "Night",
                 isPersonalWord = { it.equals("Nikit", ignoreCase = true) },
             ),
         )
@@ -255,6 +290,7 @@ class EnglishLexiconAndAutocorrectTest {
                 correctedWord = "teh",
                 allowAutoCorrect = true,
                 lexicon = lexicon,
+                precomputedAutoCorrection = "the",
             ),
         )
     }
@@ -362,5 +398,161 @@ class EnglishLexiconAndAutocorrectTest {
         val composer = CompositionController(host, uptimeMillis = { 1_000L })
         assertTrue(composer.isAtSentenceStart(ic))
         assertNotNull(composer.readTextBefore(ic, 2))
+    }
+
+    @Test
+    fun autoCorrectUndoSnapshotCapturesSpaceAndPunctuationAndSkipsSensitiveOrUnchanged() {
+        val lexicon = loadBundledEnglishLexicon()
+
+        val learning = LearningRepository(context = null)
+        val tehCorrection = CandidateEngine.buildEnglishCandidateResult(
+            buffer = "teh",
+            previousWord = null,
+            lexicon = lexicon,
+            learning = learning,
+            personalWords = emptyList(),
+        ).autoCorrection
+
+        // Space autocorrect captures original typed text and committed word + trailing space.
+        val corrected = KeyboardController.resolveEnglishCommitPayload(
+            buffer = "teh",
+            correctedWord = null,
+            allowAutoCorrect = true,
+            lexicon = lexicon,
+            precomputedAutoCorrection = tehCorrection,
+        )
+        assertEquals("the", corrected)
+        val spaceSnapshot = KeyboardController.buildAutoCorrectUndoSnapshot(
+            originalText = "teh",
+            committedText = corrected,
+            addSpaceAfter = true,
+            sensitive = false,
+        )
+        assertEquals(
+            UndoSnapshot(
+                kind = UndoKind.AUTOCORRECT,
+                originalText = "teh",
+                replacementText = "the ",
+                replacementLength = 4,
+            ),
+            spaceSnapshot,
+        )
+
+        // Punctuation autocorrect appends trailing separator to replacementText and replacementLength.
+        val wordOnlySnapshot = KeyboardController.buildAutoCorrectUndoSnapshot(
+            originalText = "recieve",
+            committedText = "receive",
+            addSpaceAfter = false,
+            sensitive = false,
+        )
+        val punctSnapshot = KeyboardController.appendAutoCorrectUndoSeparator(wordOnlySnapshot, ".")
+        assertEquals(
+            UndoSnapshot(
+                kind = UndoKind.AUTOCORRECT,
+                originalText = "recieve",
+                replacementText = "receive.",
+                replacementLength = 8,
+            ),
+            punctSnapshot,
+        )
+
+        // Nepali Roman bestCommitForm autocorrect tier captures phonetic transliteration and replacement.
+        val nepaliSnapshot = KeyboardController.buildAutoCorrectUndoSnapshot(
+            originalText = "नेपल",
+            committedText = "नेपाल",
+            addSpaceAfter = true,
+            sensitive = false,
+        )
+        assertEquals(
+            UndoSnapshot(
+                kind = UndoKind.AUTOCORRECT,
+                originalText = "नेपल",
+                replacementText = "नेपाल ",
+                replacementLength = "नेपाल ".length,
+            ),
+            nepaliSnapshot,
+        )
+
+        // Sensitive editors never capture an autocorrect undo snapshot.
+        assertNull(
+            KeyboardController.buildAutoCorrectUndoSnapshot(
+                originalText = "teh",
+                committedText = "the",
+                addSpaceAfter = true,
+                sensitive = true,
+            ),
+        )
+
+        // Unchanged commits (known word or no correction) never capture an undo snapshot.
+        assertNull(
+            KeyboardController.buildAutoCorrectUndoSnapshot(
+                originalText = "hello",
+                committedText = "hello",
+                addSpaceAfter = true,
+                sensitive = false,
+            ),
+        )
+    }
+
+    @Test
+    fun shouldRevertAutoCorrectOnBackspaceGuardsRomanSelectionSensitiveAndKind() {
+        val autoCorrectUndo = UndoSnapshot(
+            kind = UndoKind.AUTOCORRECT,
+            originalText = "teh",
+            replacementText = "the ",
+        )
+        val swipeDeleteUndo = UndoSnapshot(
+            kind = UndoKind.SWIPE_DELETE,
+            originalText = "deleted",
+        )
+
+        assertTrue(
+            KeyboardController.shouldRevertAutoCorrectOnBackspace(
+                activeUndo = autoCorrectUndo,
+                hasRomanInput = false,
+                hasSelection = false,
+                sensitive = false,
+            ),
+        )
+        assertFalse(
+            KeyboardController.shouldRevertAutoCorrectOnBackspace(
+                activeUndo = autoCorrectUndo,
+                hasRomanInput = true,
+                hasSelection = false,
+                sensitive = false,
+            ),
+        )
+        assertFalse(
+            KeyboardController.shouldRevertAutoCorrectOnBackspace(
+                activeUndo = autoCorrectUndo,
+                hasRomanInput = false,
+                hasSelection = true,
+                sensitive = false,
+            ),
+        )
+        assertFalse(
+            KeyboardController.shouldRevertAutoCorrectOnBackspace(
+                activeUndo = autoCorrectUndo,
+                hasRomanInput = false,
+                hasSelection = false,
+                sensitive = true,
+            ),
+        )
+        assertFalse(
+            KeyboardController.shouldRevertAutoCorrectOnBackspace(
+                activeUndo = swipeDeleteUndo,
+                hasRomanInput = false,
+                hasSelection = false,
+                sensitive = false,
+            ),
+        )
+        assertFalse(
+            KeyboardController.shouldRevertAutoCorrectOnBackspace(
+                activeUndo = null,
+                hasRomanInput = false,
+                hasSelection = false,
+                sensitive = false,
+            ),
+        )
     }
 }
