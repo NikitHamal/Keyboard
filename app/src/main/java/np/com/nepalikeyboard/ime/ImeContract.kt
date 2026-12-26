@@ -315,6 +315,12 @@ interface ImeKeySink {
     /** Swipe-to-delete: [words] word clusters consumed. */
     fun onSwipeDelete(words: Int)
 
+    /** User pressed `?123` and slid past touch slop to temporarily open the symbols layer. */
+    fun onSymbolsSlideStarted() = Unit
+
+    /** User finished a temporary `?123` press-and-slide gesture; return to the letter layer. */
+    fun onSymbolsSlideEnded() = Unit
+
     /** Gesture finished (used to settle preview state). */
     fun onGestureFinished()
 }
