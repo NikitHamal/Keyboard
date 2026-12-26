@@ -665,6 +665,7 @@ public struct TlmParams: Sendable {
     public var lam: Double = 0.5
     public var mu: Double = 2.0
     public var direct: Double = 8.0
+    public var directSent: Double = 8.0
     public var directStep: Double = 3.0
     public var snapRatio: Double = 0.1
     public var comp2Pen: Double = 2.5
@@ -701,6 +702,14 @@ public struct TlmParams: Sendable {
     public var shLock: Double = 15.0
     public var altPen: Double = 1.5
     public var dfloor: Double = -4.0
+    public var ftLam: Double = 0.6
+    public var ftUnk: Double = -1.5
+    public var ftCmp: Double = -1.5
+    public var ftCmin: Int = 500
+    public var ftLex: Double = 0.0
+    public var ftOff: Double = 0.0
+    public var ftGate: Double = 0.0
+    public var ftGap: Double = 1.5
 
     public init() {}
 
@@ -725,6 +734,7 @@ public struct TlmParams: Sendable {
         p.lam = dbl("lam", p.lam)
         p.mu = dbl("mu", p.mu)
         p.direct = dbl("direct", p.direct)
+        p.directSent = dbl("direct_sent", p.direct)
         p.directStep = dbl("direct_step", p.directStep)
         p.snapRatio = dbl("snap_ratio", p.snapRatio)
         p.comp2Pen = dbl("comp2_pen", p.comp2Pen)
@@ -763,6 +773,14 @@ public struct TlmParams: Sendable {
         p.shLock = dbl("sh_lock", p.shLock)
         p.altPen = dbl("alt_pen", p.altPen)
         p.dfloor = dbl("dfloor", p.dfloor)
+        p.ftLam = dbl("ft_lam", p.ftLam)
+        p.ftUnk = dbl("ft_unk", p.ftUnk)
+        p.ftCmp = dbl("ft_cmp", p.ftCmp)
+        p.ftCmin = int("ft_cmin", p.ftCmin)
+        p.ftLex = dbl("ft_lex", p.ftLex)
+        p.ftOff = dbl("ft_off", p.ftOff)
+        p.ftGate = dbl("ft_gate", p.ftGate)
+        p.ftGap = dbl("ft_gap", p.ftGap)
         return p
     }
 }
@@ -843,8 +861,13 @@ private let ALT_EY_RE = compileRegex("([bcdfghjklmnpqrstvwxz])ey(?=$|[bcdfghjklm
 private let ALT_CONS_W_RE = compileRegex("([bcdfghjklmnpqrstvxz])w$")
 private let ALT_VH_RE = compileRegex("vh?")
 private let ALT_SIX_RE = compileRegex("6(?=[aeiou])")
-private let NEPALI_6_RE = compileRegex("^[A-Za-z]*6[aeiouAEIOU][A-Za-z'\u{2019}]*$")
-private let NEPALI_NUM_SUF_RE = compileRegex("(?i)^[1-9](?:tai|ta|ota|otai|jana|janai)$")
+private let ALT_SIX_N_RE = compileRegex("6(?=[nN])")
+private let ALT_SIX_TRAIL_RE = compileRegex("([A-Za-z]{2,})6$")
+private let NEPALI_6_RE = compileRegex("^(?:[A-Za-z]*6[aeiouAEIOUnN][A-Za-z'\u{2019}]*|[A-Za-z]{2,}6)$")
+private let NEPALI_6_EXCL: Set<String> = ["6am", "ipv6"]
+private let NEPALI_NUM_SUF_RE = compileRegex("(?i)^[1-9][0-9]?(?:tai|ta|ota|otai|wata|watai|wota|wotai|jana|janai|din|baje)$")
+private let NEPALI_NUM_WORD_RE = compileRegex("(?i)^([1-9])(tai|ta|ota|otai|wata|watai|wota|wotai|jana|janai)$")
+private let NEPALI_NUM_SPLIT_RE = compileRegex("(?i)^([1-9][0-9]?)(din|baje)$|^([1-9][0-9])(tai|ta|ota|otai|wata|watai|wota|wotai|jana|janai)$")
 private let NEPALI_NUM_WORDS: [UInt8: String] = [
     UInt8(ascii: "1"): "ek",
     UInt8(ascii: "2"): "dui",
@@ -856,12 +879,36 @@ private let NEPALI_NUM_WORDS: [UInt8: String] = [
     UInt8(ascii: "8"): "aath",
     UInt8(ascii: "9"): "nau",
 ]
+private let NEPALI_NUM_SPLIT_MAP: [String: String] = [
+    "ta": "टा", "tai": "टै",
+    "ota": "ओटा", "otai": "ओटै",
+    "wata": "वटा", "watai": "वटै",
+    "wota": "वटा", "wotai": "वटै",
+    "jana": "जना", "janai": "जनै",
+    "din": "दिन", "baje": "बजे",
+]
+
+private func splitNepaliNumSuf(_ w: String) -> (String, String)? {
+    guard regexMatchesWhole(NEPALI_NUM_SPLIT_RE, w) else { return nil }
+    var dlen = 0
+    for b in w.utf8 {
+        if b >= UInt8(ascii: "0") && b <= UInt8(ascii: "9") {
+            dlen += 1
+        } else {
+            break
+        }
+    }
+    guard dlen > 0 else { return nil }
+    let idx = w.index(w.startIndex, offsetBy: dlen)
+    return (String(w[..<idx]), String(w[idx...]).lowercased())
+}
 private let WORD_RE = compileRegex("^(?:[0-9]+(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_'\u{2019}]*$")
 private let EN_CONTRACTION_RE = compileRegex("^(?:[a-z]+n't+|[a-z]+'(?:s+|m+|re+|ve+|ll+|d+)|y'a+ll+)$")
 private let NUM_RE = compileRegex("^\\d+(?:[.,]\\d+)*$")
 private let TOKEN_RE = compileRegex(
-    #"[Hh][Tt][Tt][Pp][Ss]?://\S+|[Ww][Ww][Ww]\.\S+|[\p{L}\p{M}\p{N}_.+-]+@[\p{L}\p{M}\p{N}_-]+\.[\p{L}\p{M}\p{N}_.-]+|[#@][\p{L}\p{M}\p{N}_]+|(?:[0-9]+(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_]*(?:['\u2019]+[A-Za-z0-9_]+)*|\d+(?:[.,]\d+)*|\s+|[\s\S]"#
+    #"[Hh][Tt][Tt][Pp][Ss]?://\S+|[Ww][Ww][Ww]\.\S+|[\p{L}\p{M}\p{N}_.+-]+@[\p{L}\p{M}\p{N}_-]+\.[\p{L}\p{M}\p{N}_.-]+|[#@][\p{L}\p{M}\p{N}_]+|(?:[0-9]+(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_]*(?:(?:['\u2019]+|-)[A-Za-z0-9_]+)*|\d+(?:[.,]\d+)*|\s+|[\s\S]"#
 )
+private let HYPHEN_WORD_RE = compileRegex(#"^(?:[0-9]+(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_]*(?:(?:['\u2019]+|-)[A-Za-z0-9_]+)*$"#)
 private let LEFT_TOKEN_RE = compileRegex(#"\s+|[।?!,;:]|[^\s।?!,;:]+"#)
 
 private func isWhitespaceScalar(_ sc: UnicodeScalar) -> Bool {
@@ -889,12 +936,23 @@ public func normRoman(_ w: String) -> String {
 }
 
 public func altRoman(_ w: String) -> String {
-    if regexMatchesWhole(NEPALI_NUM_SUF_RE, w), let first = w.utf8.first, let stem = NEPALI_NUM_WORDS[first] {
-        return stem + String(w.dropFirst())
+    if regexMatchesWhole(NEPALI_NUM_WORD_RE, w), let first = w.utf8.first, let stem = NEPALI_NUM_WORDS[first] {
+        let rawSuf = String(w.dropFirst()).lowercased()
+        let suf: String
+        switch rawSuf {
+        case "wota": suf = "wata"
+        case "wotai": suf = "watai"
+        default: suf = rawSuf
+        }
+        return stem + suf
     }
     var a = w
-    if a.scalarContains("6") && a.utf8.contains(where: { $0 >= UInt8(ascii: "a") && $0 <= UInt8(ascii: "z") }) {
+    if NEPALI_6_EXCL.contains(a.lowercased()) { return a }
+    if a.scalarContains("6")
+        && a.utf8.contains(where: { ($0 >= UInt8(ascii: "a") && $0 <= UInt8(ascii: "z")) || ($0 >= UInt8(ascii: "A") && $0 <= UInt8(ascii: "Z")) }) {
         a = regexReplace(ALT_SIX_RE, a, "chh")
+        a = regexReplace(ALT_SIX_N_RE, a, "chha")
+        a = regexReplace(ALT_SIX_TRAIL_RE, a, "$1chha")
     }
     if a.scalarCount >= 4 {
         let s1 = regexReplace(ALT_YE_RE, a, "ya")
@@ -970,6 +1028,7 @@ public final class HybridEngine {
 
     public var definitive: Set<String> = []
     public var modelFingerprint: UInt64 = 0
+    public var freqTab: TlmFreqTab?
     public var prefixes: TlmPrefixTable?
 
     private let cache = LRUCache<String, TlmRanked>(capacity: 4000)
@@ -1253,6 +1312,31 @@ public final class HybridEngine {
 
     public func rankWord(_ roman: String, topn: Int = 5, lang: String = "ne", sent: Bool = false, deep: Bool = true) throws -> TlmRanked {
         let w = normRoman(roman.lowercased())
+        if lang == "ne", let (digits, suf) = splitNepaliNumSuf(w) {
+            let devaDigits: [Character] = ["०", "१", "२", "३", "४", "५", "६", "७", "८", "९"]
+            var prefix = ""
+            for sc in digits.unicodeScalars {
+                if sc.value >= 0x30 && sc.value <= 0x39 {
+                    prefix.append(devaDigits[Int(sc.value - 0x30)])
+                } else {
+                    prefix.append(Character(sc))
+                }
+            }
+            if let mapped = NEPALI_NUM_SPLIT_MAP[suf] {
+                return [TlmRankedEntry(word: prefix + mapped, score: 0.0, kind: "direct")]
+            }
+            let sub = try rankWord(suf, topn: topn, lang: lang, sent: sent, deep: deep)
+            return sub.map { TlmRankedEntry(word: prefix + $0.word, score: $0.score, kind: $0.kind) }
+        }
+        if lang == "ne" && regexMatchesWhole(NEPALI_NUM_WORD_RE, w) && direct[w] == nil {
+            return try rankWord(altRoman(w), topn: topn, lang: lang, sent: sent, deep: deep)
+        }
+        if lang == "ne" && regexMatchesWhole(NEPALI_6_RE, w) && !NEPALI_6_EXCL.contains(w) && direct[w] == nil {
+            let a = altRoman(w)
+            if a != w {
+                return try rankWord(a, topn: topn, lang: lang, sent: sent, deep: deep)
+            }
+        }
         let ck = cacheKey(lang: lang, sent: sent, w: w) + "|s"
         if let hit = cache.get(ck) {
             return Array(hit.prefix(topn))
@@ -1412,6 +1496,7 @@ public final class HybridEngine {
             }
             if lang == "ne" && (n.scalarEnds(with: "छु") || n.scalarEnds(with: "उन्छु")) { isChhu = true }
         }
+        let ft: TlmFreqTab? = (lang == "ne") ? freqTab : nil
         hasShortNasal = hasShortNasal && !w.scalarContains("aa") && regexContains(NASAL_RE, w)
         isChhu = isChhu && (w.scalarEnds(with: "chhu") || w.scalarEnds(with: "xu"))
         let gbk = gbn.map { TlmKeys.hdkey($0) }
@@ -1422,8 +1507,24 @@ public final class HybridEngine {
             let l = x.lp ?? -1e9
             let m = lang == "ne" ? canon(n, x.kind, w, l) : n
             let fEff = (lang == "ne" && w == "pani" && n == "पानी" && x.kind == "direct" && x.f == 0) ? 1 : x.f
-            let pr = prior(n, x.kind, fEff, l, rkW, hasStrongLex)
-            var sc = l + (lang == "ne" ? shield(n, x.kind, fEff, pr, l, gmx, sent) : pr) - (lang == "ne" ? gate(n, x.kind, l, gmx, gbk, rkW, hasStrongLex) : 0.0)
+            var sc: Double
+            if let ft = ft, x.kind != "direct" {
+                let lf = ft.logf(n)
+                let ftTerm: Double
+                if !lf.isNaN {
+                    ftTerm = p.ftLam * lf
+                } else if x.kind == "comp" && x.f >= p.ftCmin {
+                    ftTerm = p.ftCmp
+                } else {
+                    ftTerm = p.ftUnk
+                }
+                let lexBonus = (lexicon.frequency(of: n) != nil) ? p.ftLex : 0.0
+                sc = l + p.ftOff + ftTerm + lexBonus - p.ftGate * max(0.0, gmx - l - p.ftGap)
+            } else {
+                // inside a sentence a curated entry leaves room for the context scorer
+                let pr = prior(n, x.kind, fEff, l, rkW, hasStrongLex) + ((sent && x.kind == "direct") ? (p.directSent - p.direct) : 0.0)
+                sc = l + (lang == "ne" ? shield(n, x.kind, fEff, pr, l, gmx, sent) : pr) - (lang == "ne" ? gate(n, x.kind, l, gmx, gbk, rkW, hasStrongLex) : 0.0)
+            }
             if lang == "ne" {
                 if hasShortNasal && n.scalarContains("ाँ") { sc -= 1.2 }
                 if isChhu {
@@ -1493,17 +1594,41 @@ public final class HybridEngine {
         if !regexMatchesWhole(WORD_RE, t) { return false }
         if keepsLatin(t) { return false }
         let hasDigit = t.unicodeScalars.contains { $0.value >= 0x30 && $0.value <= 0x39 }
-        if hasDigit && !((regexMatchesWhole(NEPALI_6_RE, t) && t.lowercased() != "6am") || regexMatchesWhole(NEPALI_NUM_SUF_RE, t) || keepStemSplit(t) != nil) { return false }
+        if hasDigit && !((regexMatchesWhole(NEPALI_6_RE, t) && !NEPALI_6_EXCL.contains(t.lowercased())) || regexMatchesWhole(NEPALI_NUM_SUF_RE, t) || keepStemSplit(t) != nil) { return false }
         return true
+    }
+
+    private func expandTokens(_ toks: [String]) -> [String] {
+        var out: [String] = []
+        out.reserveCapacity(toks.count)
+        for t in toks {
+            if t.contains("-") && regexMatchesWhole(HYPHEN_WORD_RE, t) && !keepsLatin(t) {
+                let parts = t.split(separator: "-", omittingEmptySubsequences: false)
+                for (j, part) in parts.enumerated() {
+                    if j > 0 { out.append("-") }
+                    out.append(String(part))
+                }
+            } else {
+                out.append(t)
+            }
+        }
+        return out
     }
 
     // MARK: - Layer 3
 
     public func analyze(_ text: String, byakaran: Bool = true, lang: String = "ne") throws -> [TlmSeg] {
-        let toks = regexFindAll(TOKEN_RE, text)
+        let toks = expandTokens(regexFindAll(TOKEN_RE, text))
         var segs: [TlmSeg] = []
         var ranked: [Int: TlmRanked] = [:]
-        let sent = toks.filter { isWord($0) }.count >= 2
+        // v11: numbers and Latin words around a word are context too, and a word on its own has no context to rescore it with
+        let sent = toks.filter { t in
+            isWord(t) || (freqTab != nil && (t.firstScalar.map { sc in
+                (sc.value >= 0x30 && sc.value <= 0x39)
+                    || (sc.value >= 0x41 && sc.value <= 0x5A)
+                    || (sc.value >= 0x61 && sc.value <= 0x7A)
+            } ?? false))
+        }.count >= 2
         let devaDigits: [Character] = ["०", "१", "२", "३", "४", "५", "६", "७", "८", "९"]
 
         for (i, t) in toks.enumerated() {
@@ -1533,7 +1658,7 @@ public final class HybridEngine {
             }
         }
         if !byakaran || lang != "ne" { return segs }
-        if ctx != nil && !ranked.isEmpty {
+        if ctx != nil && !ranked.isEmpty && (sent || freqTab == nil) {
             ctxPass(&segs, ranked: ranked)
         }
         agree(&segs)
@@ -1877,7 +2002,7 @@ public final class HybridEngine {
             if t == "की" || t == "कि" {
                 let prev = prevOf(segs, i)
                 let nx = nextOut(segs, i)
-                segs[i].out = (kiVerb.contains(where: { prev.scalarEnds(with: $0) }) || ((prev.isEmpty || punct.contains(prev)) && kiSubj.contains(nx))) ? "कि" : "की"
+                segs[i].out = (kiVerb.contains(where: { prev.scalarEnds(with: $0) }) || ((prev.isEmpty || punct.contains(prev)) && (nx.isEmpty || kiSubj.contains(nx)))) ? "कि" : "की"
             }
             if segs[i].out != t {
                 let newOut = segs[i].out
@@ -1927,13 +2052,19 @@ public final class HybridEngine {
     private func suggestInner(left: String, roman: String, n: Int, byakaran: Bool, deep: Bool) throws -> TlmSuggestion {
         var segs = leftSegs(left)
         let i = segs.count
-        let sent = segs.contains { $0.word }
+        let sent = segs.contains { seg in
+            seg.word || (freqTab != nil && seg.out.unicodeScalars.contains { sc in
+                (sc.value >= 0x30 && sc.value <= 0x39)
+                    || (sc.value >= 0x41 && sc.value <= 0x5A)
+                    || (sc.value >= 0x61 && sc.value <= 0x7A)
+            })
+        }
         let first = try rankWord(roman, topn: 12, lang: "ne", sent: sent, deep: deep)
         if first.isEmpty { return TlmSuggestion(words: [], joins: []) }
         segs.append(TlmSeg(src: roman, out: first[0].word, word: true, alts: first.map { $0.word }, low: lexicon.frequency(of: first[0].word) == nil))
         let rk: [Int: TlmRanked] = [i: first]
         if byakaran {
-            if ctx != nil && first.count >= 2 {
+            if (sent || freqTab == nil) && ctx != nil && first.count >= 2 {
                 ctxPass(&segs, ranked: rk)
             }
             agree(&segs)
@@ -1965,8 +2096,12 @@ public final class HybridEngine {
 
     public func keepsLatin(_ t: String) -> Bool {
         let k = normalizeKeepKey(t)
-        return activeKeep.contains(k)
-            || (k.contains("'") && regexMatchesWhole(EN_CONTRACTION_RE, k))
+        if activeKeep.contains(k) { return true }
+        if k.contains("-") {
+            let stripped = k.replacingOccurrences(of: "-", with: "")
+            if !stripped.isEmpty && activeKeep.contains(stripped) { return true }
+        }
+        return (k.contains("'") && regexMatchesWhole(EN_CONTRACTION_RE, k))
             || (t.scalarCount >= 2 && t == t.uppercased())
     }
 
