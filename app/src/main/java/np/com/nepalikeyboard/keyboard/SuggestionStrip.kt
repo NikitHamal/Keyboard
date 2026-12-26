@@ -127,13 +127,7 @@ fun SuggestionStrip(
         }
         return
     }
-    val primaryIndex = when {
-        candidates.size > 1 &&
-            candidates[0].kind == CandidateKind.LITERAL &&
-            candidates[1].kind == CandidateKind.TRANSLITERATION -> 1
-        candidates.isNotEmpty() && candidates[0].kind != CandidateKind.UTILITY -> 0
-        else -> -1
-    }
+    val primaryIndex = primaryCandidateIndex(candidates)
     Row(
         modifier = modifier
             .horizontalScroll(scrollState)
@@ -152,11 +146,13 @@ fun SuggestionStrip(
             val candidate = candidates[index]
             val prevIsUtility = index > 0 && candidates[index - 1].kind == CandidateKind.UTILITY
             val isUtility = candidate.kind == CandidateKind.UTILITY
+            val isEmoji = candidate.kind == CandidateKind.EMOJI
             if (index > 0 &&
                 index != primaryIndex &&
                 index - 1 != primaryIndex &&
                 !isUtility &&
-                !prevIsUtility
+                !prevIsUtility &&
+                !isEmoji
             ) {
                 Box(
                     modifier = Modifier
@@ -188,32 +184,52 @@ private fun CandidateChip(
 ) {
     val literal = candidate.kind == CandidateKind.LITERAL
     val utility = candidate.kind == CandidateKind.UTILITY
+    val emoji = candidate.kind == CandidateKind.EMOJI
     val labelColor = when {
         primary -> tokens.suggestionChipSelectedText
         utility -> tokens.accentKeyLabel
+        emoji -> tokens.functionKeyLabel
         literal -> tokens.iconTint
         else -> tokens.suggestionText
     }
     val chipBackground = when {
         primary -> tokens.suggestionChipSelected
         utility -> tokens.accentKeyBackground
+        emoji -> tokens.functionKeyBackground
         else -> androidx.compose.ui.graphics.Color.Transparent
     }
-    val labelStyle = if (candidate.usesDevanagari) {
-        devanagariStyle(if (primary) 18.sp else 17.sp, if (primary || utility) FontWeight.Medium else FontWeight.Normal)
+    val labelStyle = when {
+        emoji -> latinStyle(18.sp, FontWeight.Normal)
+        candidate.usesDevanagari -> devanagariStyle(
+            if (primary) 18.sp else 17.sp,
+            if (primary || utility) FontWeight.Medium else FontWeight.Normal,
+        )
+        else -> latinStyle(15.sp, if (primary || utility) FontWeight.Medium else FontWeight.Normal)
+    }
+    val emojiDescription = if (emoji) {
+        val label = candidate.hint?.takeIf { it.isNotBlank() && it != candidate.display }
+            ?.let { "${candidate.display}, $it" }
+            ?: candidate.display
+        stringResource(R.string.emoji_suggestion_chip_desc, label)
     } else {
-        latinStyle(15.sp, if (primary || utility) FontWeight.Medium else FontWeight.Normal)
+        null
+    }
+    val semanticsModifier = if (emojiDescription != null) {
+        Modifier.semantics { contentDescription = emojiDescription }
+    } else {
+        Modifier
     }
     Box(
         modifier = Modifier
             .fillMaxHeight()
             .widthIn(min = 48.dp)
             .clip(PillShape)
-            .clickable(onClick = onClick)
-            .padding(vertical = 4.dp)
+            .then(semanticsModifier)
+            .clickable(role = if (emoji) Role.Button else null, onClick = onClick)
+            .padding(horizontal = if (emoji) 3.dp else 0.dp, vertical = 4.dp)
             .clip(PillShape)
             .background(chipBackground)
-            .padding(horizontal = if (primary) 14.dp else if (utility) 12.dp else 10.dp),
+            .padding(horizontal = if (primary) 14.dp else if (utility || emoji) 12.dp else 10.dp),
         contentAlignment = Alignment.Center,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -315,6 +331,16 @@ private fun ClipboardPasteChip(
             )
         }
     }
+}
+
+internal fun primaryCandidateIndex(candidates: List<Candidate>): Int = when {
+    candidates.size > 1 &&
+        candidates[0].kind == CandidateKind.LITERAL &&
+        (candidates[1].kind == CandidateKind.TRANSLITERATION || candidates[1].autoCorrect) -> 1
+    candidates.isNotEmpty() &&
+        candidates[0].kind != CandidateKind.UTILITY &&
+        candidates[0].kind != CandidateKind.EMOJI -> 0
+    else -> -1
 }
 
 internal fun formatClipboardChipPreview(text: String): String =

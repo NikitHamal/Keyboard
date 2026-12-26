@@ -990,8 +990,10 @@ private fun Modifier.keyboardGestures(
         var longPressOriginX = down.position.x
         var lastPointerX = down.position.x
         var gestureConsumed = false
+        var symbolsSlideActive = false
         var cancelled = false
         var totalDx = 0f
+        var totalDy = 0f
         var cursorAccumulator = 0f
         var deleteAccumulator = 0f
         var deadline: Long = when {
@@ -1008,210 +1010,247 @@ private fun Modifier.keyboardGestures(
         val cursorStepPx = (CURSOR_STEP_DP * densityScale) / glideSpeed
         val deleteStepPx = DELETE_STEP_DP * densityScale
 
-        while (true) {
-            val event = if (deadline == NO_DEADLINE) {
-                awaitPointerEvent()
-            } else {
-                withTimeoutOrNull(deadline) { awaitPointerEvent() }
-            }
-
-            if (event == null) {
-                if (repeating && !gestureConsumed && !cancelled) {
-                    feedback.onKeyPress(config.feedback)
-                    sink.onKeyPressed(startKey)
-                    deadline = REPEAT_NEXT_MS
-                    continue
-                }
-                if (!cancelled) {
-                    longPressFired = true
-                    longPressDragStarted = false
-                    longPressOriginX = lastPointerX
-                    interaction.longPressKey = startKey
-                    interaction.longPressKeyIndex = startIndex
-                    interaction.longPressOptions = options
-                    interaction.longPressSelected = 0
-                    feedback.onLongPress(config.feedback)
-                }
-                deadline = NO_DEADLINE
-                continue
-            }
-
-            // Multi-touch rollover: if a second finger presses another key before the first lifts,
-            // commit the first finger's key immediately and transfer tracking to the new finger.
-            var newDown: PointerInputChange? = null
-            for (index in 0 until event.changes.size) {
-                val candidate = event.changes[index]
-                if (candidate.id != activeId && candidate.changedToDownIgnoreConsumed()) {
-                    newDown = candidate
-                    break
-                }
-            }
-            if (newDown != null && !longPressFired && !gestureConsumed) {
-                val nextIndex = geometry.hitTest(newDown.position.x, newDown.position.y)
-                layout = layoutState.value
-                sink = sinkState.value
-                config = configState.value
-                feedback = feedbackState.value
-                val nextKey = layout.keyAt(nextIndex)
-                if (nextKey != null) {
-                    if (!cancelled) sink.onKeyReleased(slideKey)
-                    interaction.clearAll()
-
-                    activeId = newDown.id
-                    startIndex = nextIndex
-                    startKey = nextKey
-                    slideIndex = nextIndex
-                    slideKey = nextKey
-                    options = if (config.longPressEnabled) nextKey.longPress else emptyList()
-                    coreLongPress = hasCoreLongPressAction(nextKey.kind, config.longPressEnabled)
-                    repeating = nextKey.kind == KeyKind.BACKSPACE
-                    longPressFired = false
-                    longPressDragStarted = false
-                    longPressOriginX = newDown.position.x
-                    lastPointerX = newDown.position.x
-                    gestureConsumed = false
-                    cancelled = false
-                    totalDx = 0f
-                    cursorAccumulator = 0f
-                    deleteAccumulator = 0f
-                    deadline = when {
-                        repeating -> REPEAT_FIRST_MS
-                        options.isNotEmpty() || coreLongPress -> longPressTimeout
-                        else -> NO_DEADLINE
-                    }
-                    interaction.pressedIndex = nextIndex
-                    feedback.onKeyPress(config.feedback)
-                    sink.onKeyPressed(nextKey)
-                    newDown.consume()
-                    continue
-                }
-            }
-
-            var active: PointerInputChange? = null
-            for (index in 0 until event.changes.size) {
-                val candidate = event.changes[index]
-                if (candidate.id == activeId) {
-                    active = candidate
-                    break
-                }
-            }
-            val change = active ?: continue
-            lastPointerX = change.position.x
-
-            if (change.changedToUpIgnoreConsumed()) {
-                interaction.pressedIndex = -1
-                when {
-                    longPressFired -> {
-                        val chosen = interaction.longPressOptions.getOrNull(interaction.longPressSelected)
-                        interaction.clearLongPress()
-                        onKeyLongPressAction(startKey, chosen, sink)
-                    }
-
-                    !gestureConsumed && !cancelled -> sink.onKeyReleased(slideKey)
-
-                    else -> sink.onGestureFinished()
-                }
-                interaction.clearAll()
-                return@awaitEachGesture
-            }
-
-            val dx = change.position.x - change.previousPosition.x
-            totalDx += dx
-
-            if (longPressFired) {
-                val longPressOptions = interaction.longPressOptions
-                val optionCount = longPressOptions.size
-                if (optionCount > 1 && geometry.widthPx > 0) {
-                    if (!longPressDragStarted && abs(change.position.x - longPressOriginX) >= slop * 0.5f) {
-                        longPressDragStarted = true
-                    }
-                    if (longPressDragStarted) {
-                        val popup = computeLongPressPopupLayoutForKey(
-                            keyIndex = interaction.longPressKeyIndex,
-                            geometry = geometry,
-                            options = longPressOptions,
-                            densityScale = densityScale,
-                            popupHeightPx = 1,
-                        )
-                        interaction.longPressSelected = resolveLongPressOptionIndex(
-                            pointerX = change.position.x,
-                            popup = popup,
-                            optionCount = optionCount,
-                        )
-                    }
-                }
-                change.consume()
-                continue
-            }
-
-            if (!gestureConsumed && abs(totalDx) > slop) {
-                when (slideKey.kind) {
-                    KeyKind.SPACE -> if (config.cursorDragEnabled) {
-                        gestureConsumed = true
-                        interaction.glidingCursor = true
-                    }
-
-                    KeyKind.BACKSPACE -> if (config.swipeDeleteEnabled && totalDx < 0f) {
-                        gestureConsumed = true
-                        interaction.glidingDelete = true
-                    }
-
-                    else -> Unit
-                }
-            }
-
-            if (gestureConsumed) {
-                when (slideKey.kind) {
-                    KeyKind.SPACE -> {
-                        cursorAccumulator += dx
-                        while (cursorAccumulator >= cursorStepPx) {
-                            cursorAccumulator -= cursorStepPx
-                            sink.onCursorDrag(1)
-                            feedback.onCursorStep(config.feedback)
-                        }
-                        while (cursorAccumulator <= -cursorStepPx) {
-                            cursorAccumulator += cursorStepPx
-                            sink.onCursorDrag(-1)
-                            feedback.onCursorStep(config.feedback)
-                        }
-                    }
-
-                    KeyKind.BACKSPACE -> {
-                        deleteAccumulator += dx
-                        while (deleteAccumulator <= -deleteStepPx) {
-                            deleteAccumulator += deleteStepPx
-                            sink.onSwipeDelete(1)
-                            feedback.onDeleteStep(config.feedback)
-                        }
-                    }
-
-                    else -> Unit
-                }
-            } else {
-                val outOfBounds = change.position.y < -slop * 2f || change.position.y > geometry.heightPx + slop * 2f
-                if (outOfBounds) {
-                    cancelled = true
-                    interaction.pressedIndex = -1
+        try {
+            while (true) {
+                val event = if (deadline == NO_DEADLINE) {
+                    awaitPointerEvent()
                 } else {
-                    cancelled = false
-                    val movedIndex = geometry.nearestKeyIndex(change.position.x, change.position.y, slideIndex)
-                    if (movedIndex != slideIndex) {
+                    withTimeoutOrNull(deadline) { awaitPointerEvent() }
+                }
+
+                if (event == null) {
+                    if (repeating && !gestureConsumed && !cancelled) {
+                        feedback.onKeyPress(config.feedback)
+                        sink.onKeyPressed(startKey)
+                        deadline = REPEAT_NEXT_MS
+                        continue
+                    }
+                    if (!cancelled) {
+                        longPressFired = true
+                        longPressDragStarted = false
+                        longPressOriginX = lastPointerX
+                        interaction.longPressKey = startKey
+                        interaction.longPressKeyIndex = startIndex
+                        interaction.longPressOptions = options
+                        interaction.longPressSelected = 0
+                        feedback.onLongPress(config.feedback)
+                    }
+                    deadline = NO_DEADLINE
+                    continue
+                }
+
+                // Multi-touch rollover: if a second finger presses another key before the first lifts,
+                // commit the first finger's key immediately and transfer tracking to the new finger.
+                var newDown: PointerInputChange? = null
+                for (index in 0 until event.changes.size) {
+                    val candidate = event.changes[index]
+                    if (candidate.id != activeId && candidate.changedToDownIgnoreConsumed()) {
+                        newDown = candidate
+                        break
+                    }
+                }
+                if (newDown != null && !longPressFired && !gestureConsumed && !symbolsSlideActive) {
+                    val nextIndex = geometry.hitTest(newDown.position.x, newDown.position.y)
+                    layout = layoutState.value
+                    sink = sinkState.value
+                    config = configState.value
+                    feedback = feedbackState.value
+                    val nextKey = layout.keyAt(nextIndex)
+                    if (nextKey != null) {
+                        if (!cancelled) sink.onKeyReleased(slideKey)
+                        interaction.clearAll()
+
+                        activeId = newDown.id
+                        startIndex = nextIndex
+                        startKey = nextKey
+                        slideIndex = nextIndex
+                        slideKey = nextKey
+                        options = if (config.longPressEnabled) nextKey.longPress else emptyList()
+                        coreLongPress = hasCoreLongPressAction(nextKey.kind, config.longPressEnabled)
+                        repeating = nextKey.kind == KeyKind.BACKSPACE
+                        longPressFired = false
+                        longPressDragStarted = false
+                        longPressOriginX = newDown.position.x
+                        lastPointerX = newDown.position.x
+                        gestureConsumed = false
+                        symbolsSlideActive = false
+                        cancelled = false
+                        totalDx = 0f
+                        totalDy = 0f
+                        cursorAccumulator = 0f
+                        deleteAccumulator = 0f
+                        deadline = when {
+                            repeating -> REPEAT_FIRST_MS
+                            options.isNotEmpty() || coreLongPress -> longPressTimeout
+                            else -> NO_DEADLINE
+                        }
+                        interaction.pressedIndex = nextIndex
+                        feedback.onKeyPress(config.feedback)
+                        sink.onKeyPressed(nextKey)
+                        newDown.consume()
+                        continue
+                    }
+                }
+
+                var active: PointerInputChange? = null
+                for (index in 0 until event.changes.size) {
+                    val candidate = event.changes[index]
+                    if (candidate.id == activeId) {
+                        active = candidate
+                        break
+                    }
+                }
+                val change = active ?: continue
+                lastPointerX = change.position.x
+
+                if (change.changedToUpIgnoreConsumed()) {
+                    interaction.pressedIndex = -1
+                    when {
+                        longPressFired -> {
+                            val chosen = interaction.longPressOptions.getOrNull(interaction.longPressSelected)
+                            interaction.clearLongPress()
+                            onKeyLongPressAction(startKey, chosen, sink)
+                        }
+
+                        symbolsSlideActive -> {
+                            layout = layoutState.value
+                            sink = sinkState.value
+                            var committed = false
+                            if (!cancelled) {
+                                val upIndex = geometry.nearestKeyIndex(change.position.x, change.position.y, slideIndex)
+                                val releaseKey = layout.keyAt(upIndex) ?: slideKey
+                                if (shouldCommitSymbolsSlideRelease(releaseKey)) {
+                                    sink.onKeyReleased(releaseKey)
+                                    committed = true
+                                }
+                            }
+                            symbolsSlideActive = false
+                            sink.onSymbolsSlideEnded()
+                            if (!committed) sink.onGestureFinished()
+                        }
+
+                        !gestureConsumed && !cancelled -> sink.onKeyReleased(slideKey)
+
+                        else -> sink.onGestureFinished()
+                    }
+                    interaction.clearAll()
+                    return@awaitEachGesture
+                }
+
+                val dx = change.position.x - change.previousPosition.x
+                val dy = change.position.y - change.previousPosition.y
+                totalDx += dx
+                totalDy += dy
+
+                if (longPressFired) {
+                    val longPressOptions = interaction.longPressOptions
+                    val optionCount = longPressOptions.size
+                    if (optionCount > 1 && geometry.widthPx > 0) {
+                        if (!longPressDragStarted && abs(change.position.x - longPressOriginX) >= slop * 0.5f) {
+                            longPressDragStarted = true
+                        }
+                        if (longPressDragStarted) {
+                            val popup = computeLongPressPopupLayoutForKey(
+                                keyIndex = interaction.longPressKeyIndex,
+                                geometry = geometry,
+                                options = longPressOptions,
+                                densityScale = densityScale,
+                                popupHeightPx = 1,
+                            )
+                            interaction.longPressSelected = resolveLongPressOptionIndex(
+                                pointerX = change.position.x,
+                                popup = popup,
+                                optionCount = optionCount,
+                            )
+                        }
+                    }
+                    change.consume()
+                    continue
+                }
+
+                if (!gestureConsumed && !symbolsSlideActive && isSymbolsSlideKey(startKey) && exceedsTouchSlop(totalDx, totalDy, slop)) {
+                    symbolsSlideActive = true
+                    sink = sinkState.value
+                    sink.onSymbolsSlideStarted()
+                    layout = layoutState.value
+                }
+
+                if (!gestureConsumed && !symbolsSlideActive && abs(totalDx) > slop) {
+                    when (slideKey.kind) {
+                        KeyKind.SPACE -> if (config.cursorDragEnabled) {
+                            gestureConsumed = true
+                            interaction.glidingCursor = true
+                        }
+
+                        KeyKind.BACKSPACE -> if (config.swipeDeleteEnabled && totalDx < 0f) {
+                            gestureConsumed = true
+                            interaction.glidingDelete = true
+                        }
+
+                        else -> Unit
+                    }
+                }
+
+                if (gestureConsumed) {
+                    when (slideKey.kind) {
+                        KeyKind.SPACE -> {
+                            cursorAccumulator += dx
+                            while (cursorAccumulator >= cursorStepPx) {
+                                cursorAccumulator -= cursorStepPx
+                                sink.onCursorDrag(1)
+                                feedback.onCursorStep(config.feedback)
+                            }
+                            while (cursorAccumulator <= -cursorStepPx) {
+                                cursorAccumulator += cursorStepPx
+                                sink.onCursorDrag(-1)
+                                feedback.onCursorStep(config.feedback)
+                            }
+                        }
+
+                        KeyKind.BACKSPACE -> {
+                            deleteAccumulator += dx
+                            while (deleteAccumulator <= -deleteStepPx) {
+                                deleteAccumulator += deleteStepPx
+                                sink.onSwipeDelete(1)
+                                feedback.onDeleteStep(config.feedback)
+                            }
+                        }
+
+                        else -> Unit
+                    }
+                } else {
+                    if (symbolsSlideActive) {
+                        layout = layoutState.value
+                    }
+                    val outOfBounds = change.position.y < -slop * 2f || change.position.y > geometry.heightPx + slop * 2f
+                    if (outOfBounds) {
+                        cancelled = true
+                        interaction.pressedIndex = -1
+                    } else {
+                        cancelled = false
+                        val movedIndex = geometry.nearestKeyIndex(change.position.x, change.position.y, slideIndex)
                         val movedKey = layout.keyAt(movedIndex)
-                        if (movedKey != null) {
+                        if (movedKey != null && (movedIndex != slideIndex || movedKey != slideKey)) {
                             slideIndex = movedIndex
                             slideKey = movedKey
                             interaction.pressedIndex = movedIndex
                             sink.onKeySlid(movedKey)
+                        } else if (interaction.pressedIndex < 0) {
+                            interaction.pressedIndex = slideIndex
                         }
-                    } else if (interaction.pressedIndex < 0) {
-                        interaction.pressedIndex = slideIndex
                     }
                 }
+                change.consume()
             }
-            change.consume()
+        } finally {
+            if (symbolsSlideActive) {
+                symbolsSlideActive = false
+                sinkState.value.onSymbolsSlideEnded()
+                interaction.clearAll()
             }
         }
     }
+}
 
 private fun containsDevanagari(text: String): Boolean {
     for (index in text.indices) {
@@ -1219,6 +1258,15 @@ private fun containsDevanagari(text: String): Boolean {
     }
     return false
 }
+
+internal fun isSymbolsSlideKey(key: KeyDef): Boolean =
+    key.kind == KeyKind.SYMBOLS && key.output.isEmpty()
+
+internal fun exceedsTouchSlop(dx: Float, dy: Float, slop: Float): Boolean =
+    dx * dx + dy * dy > slop * slop
+
+internal fun shouldCommitSymbolsSlideRelease(key: KeyDef?): Boolean =
+    key != null && key.kind != KeyKind.SYMBOLS
 
 internal fun hasCoreLongPressAction(kind: KeyKind, longPressEnabled: Boolean): Boolean = when (kind) {
     KeyKind.LAYOUT_SWITCH -> true

@@ -27,7 +27,7 @@ fun main(args: Array<String>) {
         val alts = word.optJSONArray("alts") ?: continue
         for (j in 0 until alts.length()) add(alts.getString(j))
     }
-    val engine = TlmLoader.load({ name -> File(dir, name).readBytes() }, full = false, usePrefixes = false)
+    val engine = TlmLoader.load({ name -> File(dir, name).readBytes() }, usePrefixes = false)
     val bytes = ByteArrayOutputStream()
     val out = DataOutputStream(bytes)
     out.writeLong(engine.modelFingerprint)
