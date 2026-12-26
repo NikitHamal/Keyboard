@@ -964,6 +964,7 @@ public final class HybridEngine {
         didSet {
             if oldValue == chatKeepEnabled { return }
             activeKeep = chatKeepEnabled ? combinedKeep : baseKeep
+            cache.removeAll()
         }
     }
 
@@ -1041,6 +1042,38 @@ public final class HybridEngine {
         return out
     }
 
+    private func asciiLowerAlnum(_ s: String) -> String {
+        var out = ""
+        out.reserveCapacity(s.utf8.count)
+        for b in s.lowercased().utf8 where (b >= UInt8(ascii: "a") && b <= UInt8(ascii: "z")) || (b >= UInt8(ascii: "0") && b <= UInt8(ascii: "9")) {
+            out.append(Character(UnicodeScalar(b)))
+        }
+        return out
+    }
+
+    internal func keepStemSplit(_ roman: String) -> (String, String)? {
+        let rl = asciiLowerAlnum(roman)
+        if rl.scalarCount < 5 || direct[rl] != nil { return nil }
+        if let topLex = lexicon.fullWords(for: TlmKeys.rkey(rl), limit: 1).first,
+           (lexicon.frequency(of: topLex) ?? 0) >= 500 {
+            return nil
+        }
+        var bestSr = ""
+        var bestStem = ""
+        var bestSd = ""
+        for (sr, sd) in suffixes {
+            if rl.scalarEnds(with: sr) && rl.scalarCount - sr.scalarCount >= 3 {
+                let stemR = rl.dropLastScalars(sr.scalarCount)
+                if activeKeep.contains(stemR) && direct[stemR] == nil && sr.scalarCount > bestSr.scalarCount {
+                    bestSr = sr
+                    bestStem = stemR
+                    bestSd = sd
+                }
+            }
+        }
+        return bestSr.isEmpty ? nil : (bestStem, bestSd)
+    }
+
     private func lexCands(_ roman: String) -> OrderedMap<String, (String, Int)> {
         var out = OrderedMap<String, (String, Int)>()
         let k = TlmKeys.rkey(roman)
@@ -1074,6 +1107,9 @@ public final class HybridEngine {
                 }
             }
         }
+        if let ks = keepStemSplit(roman) {
+            out[ks.0 + ks.1] = ("keep_comp", 0)
+        }
         return out
     }
 
@@ -1100,7 +1136,7 @@ public final class HybridEngine {
     }
 
     private func canon(_ n0: String, _ kind: String, _ w: String = "", _ lp: Double = -99.0) -> String {
-        if kind == "direct" { return n0 }
+        if kind == "keep_comp" || kind == "direct" { return n0 }
         if n0 == "गरो" { return "गाह्रो" }
         let ns0 = n0 as NSString
         if let mr = IRAHE_RE.firstMatch(in: n0, options: [], range: NSRange(location: 0, length: ns0.length)),
@@ -1193,6 +1229,8 @@ public final class HybridEngine {
             return b(f) - p.nnPen
         case "comp":
             return lexicon.frequency(of: w).map { b($0) } ?? (b(f) - p.compPen)
+        case "keep_comp":
+            return p.direct
         default:
             return 0.0
         }
@@ -1219,7 +1257,7 @@ public final class HybridEngine {
         if let hit = cache.get(ck) {
             return Array(hit.prefix(topn))
         }
-        let precomputed: TlmRanked? = (lang == "ne") ? prefixes?.lookup(key: w, sent: sent) : nil
+        let precomputed: TlmRanked? = (lang == "ne" && keepStemSplit(w) == nil) ? prefixes?.lookup(key: w, sent: sent) : nil
         let res: TlmRanked
         if let pre = precomputed {
             res = pre
@@ -1235,7 +1273,7 @@ public final class HybridEngine {
         var pool = OrderedMap<String, PoolEntry>()
         if lang == "ne" {
             for (n, kf) in lexCands(w) {
-                pool[n] = PoolEntry(kind: kf.0, f: kf.1, lp: nil)
+                pool[n] = PoolEntry(kind: kf.0, f: kf.1, lp: kf.0 == "keep_comp" ? 0.0 : nil)
             }
             if let dirs = direct[w] {
                 for (pos, n) in dirs.enumerated() {
@@ -1247,7 +1285,7 @@ public final class HybridEngine {
                     }
                 }
             }
-            let names = pool.keys
+            let names = pool.keys.filter { pool[$0]!.lp == nil }
             if !names.isEmpty {
                 let scores = try nn.score(enc: e, cands: names)
                 for (i, s) in scores.enumerated() {
@@ -1267,7 +1305,7 @@ public final class HybridEngine {
         }
         if let alt = alt, let ea = ea {
             for (n, kf) in lexCands(alt) where !pool.contains(n) {
-                pool[n] = PoolEntry(kind: kf.0, f: kf.1, lp: nil)
+                pool[n] = PoolEntry(kind: kf.0, f: kf.1, lp: kf.0 == "keep_comp" ? 0.0 : nil)
             }
             let nul = pool.keys.filter { pool[$0]!.lp == nil }
             if !nul.isEmpty {
@@ -1276,11 +1314,13 @@ public final class HybridEngine {
                     pool[nul[i]]!.lp = Double(s)
                 }
             }
-            let all = pool.keys
-            let scores = try nn.score(enc: ea, cands: all)
-            for (i, s) in scores.enumerated() {
-                let v = pool[all[i]]!
-                v.lp = max(v.lp ?? -1e9, Double(s) - p.altPen)
+            let all = pool.keys.filter { pool[$0]!.kind != "keep_comp" }
+            if !all.isEmpty {
+                let scores = try nn.score(enc: ea, cands: all)
+                for (i, s) in scores.enumerated() {
+                    let v = pool[all[i]]!
+                    v.lp = max(v.lp ?? -1e9, Double(s) - p.altPen)
+                }
             }
         }
 
@@ -1451,9 +1491,9 @@ public final class HybridEngine {
 
     private func isWord(_ t: String) -> Bool {
         if !regexMatchesWhole(WORD_RE, t) { return false }
-        let hasDigit = t.unicodeScalars.contains { $0.value >= 0x30 && $0.value <= 0x39 }
-        if hasDigit && !((regexMatchesWhole(NEPALI_6_RE, t) && t.lowercased() != "6am") || regexMatchesWhole(NEPALI_NUM_SUF_RE, t)) { return false }
         if keepsLatin(t) { return false }
+        let hasDigit = t.unicodeScalars.contains { $0.value >= 0x30 && $0.value <= 0x39 }
+        if hasDigit && !((regexMatchesWhole(NEPALI_6_RE, t) && t.lowercased() != "6am") || regexMatchesWhole(NEPALI_NUM_SUF_RE, t) || keepStemSplit(t) != nil) { return false }
         return true
     }
 

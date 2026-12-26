@@ -701,6 +701,7 @@ class HybridEngine(
             if (field == value) return
             field = value
             activeKeep = if (value) combinedKeep else baseKeep
+            synchronized(this) { cache.clear() }
         }
 
     /** Full 3-model ensemble; until it is attached (background load) the engine runs on [neural] alone. */
@@ -744,6 +745,28 @@ class HybridEngine(
     private val ctxPunct = setOf(",", ";", ":", "।", "?", "!")
 
     // ---- layer 1
+    internal fun keepStemSplit(roman: String): Pair<String, String>? {
+        val rl = roman.lowercase().filter { it in 'a'..'z' || it in '0'..'9' }
+        if (rl.length < 5 || rl in direct) return null
+        val topLex = lex.full[Keys.rkey(rl)]?.firstOrNull()
+        if (topLex != null && (lex.freq[topLex] ?: 0) >= 500) return null
+        val keepSet = activeKeep
+        var bestSr = ""
+        var bestStem = ""
+        var bestSd = ""
+        for ((sr, sd) in suffixes) {
+            if (rl.endsWith(sr) && rl.length - sr.length >= 3) {
+                val stemR = rl.dropLast(sr.length)
+                if (stemR in keepSet && stemR !in direct && sr.length > bestSr.length) {
+                    bestSr = sr
+                    bestStem = stemR
+                    bestSd = sd
+                }
+            }
+        }
+        return if (bestSr.isNotEmpty()) bestStem to bestSd else null
+    }
+
     private fun lexCands(roman: String): LinkedHashMap<String, Pair<String, Int>> {
         val out = LinkedHashMap<String, Pair<String, Int>>(); val k = Keys.rkey(roman)
         for (w in (lex.full[k] ?: emptyList<String>()).take(p.nFull)) out[w] = "lex" to lex.freq[w]!!
@@ -764,6 +787,8 @@ class HybridEngine(
                 }
             }
         }
+        val ks = keepStemSplit(roman)
+        if (ks != null) out[ks.first + ks.second] = "keep_comp" to 0
         return out
     }
 
@@ -776,7 +801,7 @@ class HybridEngine(
     }
 
     private fun canon(n0: String, kind: String, w: String = "", lp: Double = -99.0): String {
-        if (kind == "direct") return n0 // s21: Pragya chandrabindu forms are canonical
+        if (kind == "keep_comp" || kind == "direct") return n0 // s21: Pragya chandrabindu forms are canonical
         if (n0 == "गरो") return "गाह्रो"
         val mr = IRAHE_RE.find(n0)
         if (mr != null && IRAHE_ROMAN.containsMatchIn(w)) return mr.groupValues[1] + "को " + mr.groupValues[2] // s14: lagirahechha -> लागिरहेको छ
@@ -828,6 +853,7 @@ class HybridEngine(
         "lex" -> b(f)
         "lex_nn" -> b(f) - p.nnPen
         "comp" -> if (lex.freq.containsKey(w)) b(lex.freq[w]!!) else b(f) - p.compPen
+        "keep_comp" -> p.direct
         else -> 0.0
     }
 
@@ -856,7 +882,7 @@ class HybridEngine(
         val ck = if (useEns) deepKey else "$deepKey|s"
         val hit = cache[ck]
         if (hit != null) return hit.take(topn)
-        val precomputed = if (!useEns && lang == "ne") prefixes?.lookup(w, sent) else null
+        val precomputed = if (!useEns && lang == "ne" && keepStemSplit(w) == null) prefixes?.lookup(w, sent) else null
         val res = precomputed ?: rank(w, lang, sent, if (useEns) ens!! else neural)
         cache[ck] = res
         return res.take(topn)
@@ -875,9 +901,9 @@ class HybridEngine(
         var needsBeam = false
         try {
             if (lang == "ne") {
-                for ((n, kf) in lexCands(w)) pool[n] = E(kf.first, kf.second, null)
+                for ((n, kf) in lexCands(w)) pool[n] = E(kf.first, kf.second, if (kf.first == "keep_comp") 0.0 else null)
                 (direct[w] ?: emptyList()).forEachIndexed { pos, n -> val x = pool[n]; if (x != null) { x.kind = "direct"; x.f = pos } else pool[n] = E("direct", pos, null) }
-                val names = pool.keys.toList()
+                val names = pool.keys.filter { pool[it]!!.lp == null }
                 if (names.isNotEmpty()) nn.score(e, names).forEachIndexed { i, s -> pool[names[i]]!!.lp = s.toDouble() }
             }
             // s14 informal-typing view (v->bh, ye->ya, te->tya): candidates from both views, lp = max(lp(w), lp(alt) - alt_pen)
@@ -887,11 +913,11 @@ class HybridEngine(
                 if (a != w) { alt = a; ea = nn.encodeCap(a, lang, cap, swc) }
             }
             if (alt != null && ea != null) {
-                for ((n, kf) in lexCands(alt)) if (n !in pool) pool[n] = E(kf.first, kf.second, null)
+                for ((n, kf) in lexCands(alt)) if (n !in pool) pool[n] = E(kf.first, kf.second, if (kf.first == "keep_comp") 0.0 else null)
                 val nul = pool.keys.filter { pool[it]!!.lp == null }
                 if (nul.isNotEmpty()) nn.score(e, nul).forEachIndexed { i, s -> pool[nul[i]]!!.lp = s.toDouble() }
-                val all = pool.keys.toList()
-                nn.score(ea!!, all).forEachIndexed { i, s -> val v = pool[all[i]]!!; v.lp = max(v.lp ?: -1e9, s.toDouble() - p.altPen) }
+                val all = pool.keys.filter { pool[it]!!.kind != "keep_comp" }
+                if (all.isNotEmpty()) nn.score(ea!!, all).forEachIndexed { i, s -> val v = pool[all[i]]!!; v.lp = max(v.lp ?: -1e9, s.toDouble() - p.altPen) }
             }
             for (v in pool.values) mx = max(mx, v.lp ?: -1e9)
             val thr = if (sent && !p.shBeam.isNaN()) max(p.beamThr, p.shBeam) else p.beamThr
@@ -990,8 +1016,8 @@ class HybridEngine(
     private fun isWord(t: String): Boolean {
         if (!WORD_RE.matches(t)) return false
         val norm = t.replace('\u2019', '\'')
-        if (norm.any { it.isDigit() } && !((NEPALI_6_RE.matches(norm) && !norm.equals("6am", ignoreCase = true)) || NEPALI_NUM_SUF_RE.matches(norm))) return false
         if (keepsLatin(t)) return false
+        if (norm.any { it.isDigit() } && !((NEPALI_6_RE.matches(norm) && !norm.equals("6am", ignoreCase = true)) || NEPALI_NUM_SUF_RE.matches(norm) || keepStemSplit(norm) != null)) return false
         return true
     }
 

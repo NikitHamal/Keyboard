@@ -357,5 +357,112 @@ class SlangAndTieredKeepTest {
         assertEquals("vet", np.com.nepalikeyboard.tlm.altRoman("vet"))
         assertEquals("vip", np.com.nepalikeyboard.tlm.altRoman("vip"))
     }
+
+    @Test
+    fun keepStemSuffixSplittingAndInformalSuffixes() {
+        val scoredTargets = ArrayList<String>()
+        val spyNeural = object : Neural {
+            override fun encode(word: String, lang: String): Any = word
+            override fun score(enc: Any, cands: List<String>): FloatArray {
+                scoredTargets.addAll(cands)
+                return FloatArray(cands.size) { -0.5f }
+            }
+            override fun beam(enc: Any, k: Int): List<Pair<String, Float>> = emptyList()
+        }
+        val cfg = Json.parseToJsonElement(assetFile("config.json").readText(Charsets.UTF_8)).jsonObject
+        val lex = TlmLexicon(assetFile("lex_ne.tsv").readText(Charsets.UTF_8))
+        val direct = HashMap<String, List<String>>()
+        for (line in assetFile("direct_ne.tsv").readText(Charsets.UTF_8).lineSequence()) {
+            val p = line.split('\t')
+            if (p.size >= 2) {
+                val v = p.drop(1).toMutableList()
+                if (v[0].startsWith("!")) v[0] = v[0].substring(1)
+                direct[p[0]] = v
+            }
+        }
+        val keep = cfg["keep"]!!.jsonArray.map { it.jsonPrimitive.content }.toSet()
+        val keepTiers = cfg["keep_tiers"]?.jsonObject?.mapValues { (_, v) ->
+            v.jsonArray.map { it.jsonPrimitive.content }.toSet()
+        }.orEmpty()
+        val suffixes = cfg["suffixes"]?.jsonObject?.map { (k, v) -> k to v.jsonPrimitive.content }.orEmpty()
+        val join = cfg["join"]?.jsonArray?.map { it.jsonPrimitive.content }?.toSet().orEmpty()
+        val engine = HybridEngine(
+            neural = spyNeural,
+            lex = lex,
+            direct = direct,
+            keep = keep,
+            suffixes = suffixes,
+            join = join,
+            p = Params(),
+            ctx = null,
+            keepTiers = keepTiers,
+        )
+
+        val latinProbes = mapOf(
+            "examko" to "examको",
+            "internma" to "internमा",
+            "salaryko" to "salaryको",
+            "serverma" to "serverमा",
+            "accountma" to "accountमा",
+            "brokerle" to "brokerले",
+            "facebookma" to "facebookमा",
+            "youtubema" to "youtubeमा",
+            "esewama" to "esewaमा",
+            "darazma" to "darazमा",
+        )
+        for ((rom, want) in latinProbes) {
+            assertEquals("Expected $want for $rom", want, engine.transliterate(rom))
+        }
+        assertFalse(
+            "Neural target scorer must be bypassed for hybrid Latin+Devanagari candidates",
+            scoredTargets.any { tgt -> tgt.any { it in 'a'..'z' } },
+        )
+
+        val devProbes = mapOf(
+            "classma" to "क्लासमा",
+            "bankma" to "बैंकमा",
+            "roomma" to "रुममा",
+            "appma" to "एपमा",
+            "bikeko" to "बाइकको",
+            "shareko" to "सेयरको",
+        )
+        for ((rom, want) in devProbes) {
+            val cands = engine.candidates(rom, n = 12)
+            assertTrue("Expected $want in candidates for $rom, got $cands", want in cands)
+        }
+
+        // chatKeepEnabled gates chat-tier keep-stem splitting and invalidates cache
+        engine.chatKeepEnabled = false
+        assertTrue(engine.keepStemSplit("esewama") == null)
+        assertTrue(engine.keepStemSplit("darazma") == null)
+        assertEquals("facebookमा", engine.transliterate("facebookma"))
+        engine.chatKeepEnabled = true
+        assertEquals("esewaमा", engine.transliterate("esewama"))
+        assertEquals("darazमा", engine.transliterate("darazma"))
+
+        // Informal suffixes
+        for ((rom, want) in mapOf(
+            "jhyammai" to "झ्याम्मै",
+            "bhayepachi" to "भएपछि",
+            "ayepachi" to "आएपछि",
+            "sathihru" to "साथीहरू",
+            "sathihrule" to "साथीहरूले",
+            "sathihrulai" to "साथीहरूलाई",
+            "sathihruko" to "साथीहरूको",
+            "sathihruma" to "साथीहरूमा",
+            "sathihrubata" to "साथीहरूबाट",
+            "gharvanda" to "घरभन्दा",
+            "sathisnga" to "साथीसँग",
+            "gharbta" to "घरबाट",
+        )) {
+            val cands = engine.candidates(rom, n = 12)
+            assertTrue("Expected $want in candidates for $rom, got $cands", want in cands)
+        }
+
+        // Negative probes must not falsely trigger keep-stem splitting
+        for (neg in listOf("drama", "comma", "cinema", "karma", "gharma", "nepalma", "kamai", "aile", "hrma", "dmma")) {
+            assertTrue("Negative probe $neg must not keepStemSplit", engine.keepStemSplit(neg) == null)
+        }
+    }
 }
 
