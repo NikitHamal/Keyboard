@@ -74,6 +74,7 @@ fun main() {
             add(File(dir, "s2s.q8_0.gguf").readBytes())
             add(tsvBytes)
             add(File(dir, "direct_ne.tsv").readBytes())
+            add(File(dir, "freq_ne.bin").readBytes())
         }.value
         val bundledPrefixes = File(dir, "prefixes.bin").readBytes()
         val prefixesBytes = if (runCatching { TlmPrefixTable(bundledPrefixes, expectedFingerprint) }.isSuccess) {

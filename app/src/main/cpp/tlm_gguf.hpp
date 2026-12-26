@@ -1,6 +1,6 @@
 #pragma once
 // Zero-dependency C++17 inference engine for TransliterationLM GGUF v3 models:
-//   - Seq2Seq character-level encoder-decoder transformer (v8_compact, v7_ultra_tiny,
+//   - Seq2Seq character-level encoder-decoder transformer (v11, v11_tiny, v8_compact, v7_ultra_tiny,
 //     v6_pro, v5_pro, v5_tiny, a4kd, m2, v4_base) with:
 //       * Layer-by-layer causal batched prefix-sorted teacher-forced scoring
 //       * Batched active-beam KV-cached beam search (per-beam dynamic quantization)

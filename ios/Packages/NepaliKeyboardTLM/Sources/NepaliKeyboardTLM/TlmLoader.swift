@@ -322,6 +322,19 @@ public enum TlmLoader {
 
         var notes = lexOutcome.notes
 
+        let hybridCfg = (cfg["hybrid"] as? [String: Any]) ?? [:]
+        var freqTab: TlmFreqTab? = nil
+        if let freqName = hybridCfg["freq_tab"] as? String, !freqName.isEmpty {
+            do {
+                let freqData = try readData(freqName)
+                let parsed = try TlmFreqTab(data: freqData)
+                fingerprint.add(freqData)
+                freqTab = parsed
+            } catch {
+                notes.append("Frequency table unavailable, scoring with the lexicon: \(error)")
+            }
+        }
+
         // Preserve deterministic key ordering for suffixes (matching config.json).
         var suffixes: [(String, String)] = []
         if let sufDict = cfg["suffixes"] as? [String: String] {
@@ -332,7 +345,7 @@ public enum TlmLoader {
         let join = Set((cfg["join"] as? [String]) ?? [])
         let keep = Set((cfg["keep"] as? [String]) ?? [])
         let keepTiers = parseKeepTiers(cfg)
-        let params = TlmParams.fromConfig((cfg["hybrid"] as? [String: Any]) ?? [:])
+        let params = TlmParams.fromConfig(hybridCfg)
 
         let engine = HybridEngine(
             neural: neuralOutcome.neural,
@@ -347,6 +360,7 @@ public enum TlmLoader {
             chatKeepEnabled: chatKeepEnabled
         )
         engine.modelFingerprint = fingerprint.value
+        engine.freqTab = freqTab
         engine.definitive = directOutcome.definitive
 
         switch prefixesOutcome {
