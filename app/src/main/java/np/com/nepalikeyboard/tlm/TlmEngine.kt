@@ -609,9 +609,28 @@ private val ALT_IRAKHE_RE = Regex("irakhe")
 private val ALT_EY_RE = Regex("([bcdfghjklmnpqrstvwxz])ey(?=$|[bcdfghjklmnpqrstvwxz])")
 private val ALT_CONS_W_RE = Regex("([bcdfghjklmnpqrstvxz])w$")
 private val ALT_SIX_RE = Regex("6(?=[aeiou])")
-private val NEPALI_6_RE = Regex("^[A-Za-z]*6[aeiouAEIOU][A-Za-z'\u2019]*$")
-private val NEPALI_NUM_SUF_RE = Regex("^[1-9](?:tai|ta|ota|otai|jana|janai)$", RegexOption.IGNORE_CASE)
+private val ALT_SIX_N_RE = Regex("6(?=[nN])")
+private val ALT_SIX_TRAIL_RE = Regex("([A-Za-z]{2,})6$")
+private val NEPALI_6_RE = Regex("^(?:[A-Za-z]*6[aeiouAEIOUnN][A-Za-z'\u2019]*|[A-Za-z]{2,}6)$")
+private val NEPALI_6_EXCL = setOf("6am", "ipv6")
+private val NEPALI_NUM_SUF_RE = Regex("^[1-9][0-9]?(?:tai|ta|ota|otai|wata|watai|wota|wotai|jana|janai|din|baje)$", RegexOption.IGNORE_CASE)
+private val NEPALI_NUM_WORD_RE = Regex("^([1-9])(tai|ta|ota|otai|wata|watai|wota|wotai|jana|janai)$", RegexOption.IGNORE_CASE)
+private val NEPALI_NUM_SPLIT_RE = Regex("^([1-9][0-9]?)(din|baje)$|^([1-9][0-9])(tai|ta|ota|otai|wata|watai|wota|wotai|jana|janai)$", RegexOption.IGNORE_CASE)
 private val NEPALI_NUM_WORDS = mapOf('1' to "ek", '2' to "dui", '3' to "tin", '4' to "char", '5' to "panch", '6' to "chha", '7' to "sat", '8' to "aath", '9' to "nau")
+private val NEPALI_NUM_SPLIT_MAP = mapOf(
+    "ta" to "टा", "tai" to "टै",
+    "ota" to "ओटा", "otai" to "ओटै",
+    "wata" to "वटा", "watai" to "वटै",
+    "wota" to "वटा", "wotai" to "वटै",
+    "jana" to "जना", "janai" to "जनै",
+    "din" to "दिन", "baje" to "बजे",
+)
+
+private fun splitNepaliNumSuf(w: String): Pair<String, String>? {
+    val m = NEPALI_NUM_SPLIT_RE.matchEntire(w) ?: return null
+    val d1 = m.groupValues[1]
+    return if (d1.isNotEmpty()) d1 to m.groupValues[2].lowercase() else m.groupValues[3] to m.groupValues[4].lowercase()
+}
 private val WORD_RE = Regex("^(?:[0-9]+(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_'\u2019]*$")
 private val EN_CONTRACTION_RE = Regex("^(?:[a-z]+n't+|[a-z]+'(?:s+|m+|re+|ve+|ll+|d+)|y'a+ll+)$")
 private val NUM_RE = Regex("^\\d+(?:[.,]\\d+)*$")
@@ -632,11 +651,25 @@ private fun isDevl(c: Char) = c in '\u0900'..'\u0963' || c in '\u0971'..'\u097F'
 /** s14 informal typing: collapse 3+ repeated ASCII letter runs to one character (paraaaa -> para, merooo -> mero). */
 fun normRoman(w: String): String = NORM_RUN_RE.replace(w, "$1")
 
-/** s14 chat conventions (ye->ya, te->tya, v->bh, -ey->-e, eo->yo, 6->chh, -Cw->-Ca, digit-suffix) so the model can score words typed the way people text. */
+/** s14 chat conventions (ye->ya, te->tya, v->bh, -ey->-e, eo->yo, 6->chh/chha, -Cw->-Ca, digit-suffix) so the model can score words typed the way people text. */
 fun altRoman(w: String): String {
-    if (NEPALI_NUM_SUF_RE.matches(w)) return NEPALI_NUM_WORDS[w[0]]!! + w.substring(1)
+    val numMatch = NEPALI_NUM_WORD_RE.matchEntire(w)
+    if (numMatch != null) {
+        val rawSuf = numMatch.groupValues[2].lowercase()
+        val suf = when (rawSuf) {
+            "wota" -> "wata"
+            "wotai" -> "watai"
+            else -> rawSuf
+        }
+        return NEPALI_NUM_WORDS[numMatch.groupValues[1][0]]!! + suf
+    }
     var a = w
-    if ('6' in a && a.any { it in 'a'..'z' }) a = ALT_SIX_RE.replace(a, "chh")
+    if (a.lowercase() in NEPALI_6_EXCL) return a
+    if ('6' in a && a.any { it in 'a'..'z' || it in 'A'..'Z' }) {
+        a = ALT_SIX_RE.replace(a, "chh")
+        a = ALT_SIX_N_RE.replace(a, "chha")
+        a = ALT_SIX_TRAIL_RE.replace(a, "$1chha")
+    }
     if (a.length >= 4) {
         a = ALT_IRAKHE_RE.replace(ALT_VH_RE.replace(ALT_TE_RE.replace(ALT_YE_RE.replace(a, "ya"), "tya"), "bh"), "irahe").replace("eo", "yo")
     }
@@ -830,6 +863,23 @@ class HybridEngine(
     @Synchronized
     fun rankWord(roman: String, topn: Int = 5, lang: String = "ne", sent: Boolean = false): TlmRanked {
         val w = normRoman(roman.lowercase())
+        if (lang == "ne") {
+            val sp = splitNepaliNumSuf(w)
+            if (sp != null) {
+                val (digits, suf) = sp
+                val prefix = digits.map { "०१२३४५६७८९"[it - '0'] }.joinToString("")
+                val mapped = NEPALI_NUM_SPLIT_MAP[suf]
+                if (mapped != null) return listOf(Triple(prefix + mapped, 0.0, "direct"))
+                return rankWord(suf, topn, lang, sent).map { Triple(prefix + it.first, it.second, it.third) }
+            }
+            if (NEPALI_NUM_WORD_RE.matches(w) && !direct.containsKey(w)) {
+                return rankWord(altRoman(w), topn, lang, sent)
+            }
+            if (NEPALI_6_RE.matches(w) && w !in NEPALI_6_EXCL && !direct.containsKey(w)) {
+                val a = altRoman(w)
+                if (a != w) return rankWord(a, topn, lang, sent)
+            }
+        }
         val ck = cacheKey(lang, sent, w)
         val hit = cache[ck]
         if (hit != null) return hit.take(topn)
@@ -963,7 +1013,7 @@ class HybridEngine(
     private fun isWord(t: String): Boolean {
         if (!WORD_RE.matches(t)) return false
         val norm = t.replace('\u2019', '\'')
-        if (norm.any { it.isDigit() } && !((NEPALI_6_RE.matches(norm) && !norm.equals("6am", ignoreCase = true)) || NEPALI_NUM_SUF_RE.matches(norm))) return false
+        if (norm.any { it.isDigit() } && !((NEPALI_6_RE.matches(norm) && norm.lowercase() !in NEPALI_6_EXCL) || NEPALI_NUM_SUF_RE.matches(norm))) return false
         if (keepsLatin(t)) return false
         return true
     }

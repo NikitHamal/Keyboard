@@ -843,8 +843,13 @@ private let ALT_EY_RE = compileRegex("([bcdfghjklmnpqrstvwxz])ey(?=$|[bcdfghjklm
 private let ALT_CONS_W_RE = compileRegex("([bcdfghjklmnpqrstvxz])w$")
 private let ALT_VH_RE = compileRegex("vh?")
 private let ALT_SIX_RE = compileRegex("6(?=[aeiou])")
-private let NEPALI_6_RE = compileRegex("^[A-Za-z]*6[aeiouAEIOU][A-Za-z'\u{2019}]*$")
-private let NEPALI_NUM_SUF_RE = compileRegex("(?i)^[1-9](?:tai|ta|ota|otai|jana|janai)$")
+private let ALT_SIX_N_RE = compileRegex("6(?=[nN])")
+private let ALT_SIX_TRAIL_RE = compileRegex("([A-Za-z]{2,})6$")
+private let NEPALI_6_RE = compileRegex("^(?:[A-Za-z]*6[aeiouAEIOUnN][A-Za-z'\u{2019}]*|[A-Za-z]{2,}6)$")
+private let NEPALI_6_EXCL: Set<String> = ["6am", "ipv6"]
+private let NEPALI_NUM_SUF_RE = compileRegex("(?i)^[1-9][0-9]?(?:tai|ta|ota|otai|wata|watai|wota|wotai|jana|janai|din|baje)$")
+private let NEPALI_NUM_WORD_RE = compileRegex("(?i)^([1-9])(tai|ta|ota|otai|wata|watai|wota|wotai|jana|janai)$")
+private let NEPALI_NUM_SPLIT_RE = compileRegex("(?i)^([1-9][0-9]?)(din|baje)$|^([1-9][0-9])(tai|ta|ota|otai|wata|watai|wota|wotai|jana|janai)$")
 private let NEPALI_NUM_WORDS: [UInt8: String] = [
     UInt8(ascii: "1"): "ek",
     UInt8(ascii: "2"): "dui",
@@ -856,6 +861,29 @@ private let NEPALI_NUM_WORDS: [UInt8: String] = [
     UInt8(ascii: "8"): "aath",
     UInt8(ascii: "9"): "nau",
 ]
+private let NEPALI_NUM_SPLIT_MAP: [String: String] = [
+    "ta": "टा", "tai": "टै",
+    "ota": "ओटा", "otai": "ओटै",
+    "wata": "वटा", "watai": "वटै",
+    "wota": "वटा", "wotai": "वटै",
+    "jana": "जना", "janai": "जनै",
+    "din": "दिन", "baje": "बजे",
+]
+
+private func splitNepaliNumSuf(_ w: String) -> (String, String)? {
+    guard regexMatchesWhole(NEPALI_NUM_SPLIT_RE, w) else { return nil }
+    var dlen = 0
+    for b in w.utf8 {
+        if b >= UInt8(ascii: "0") && b <= UInt8(ascii: "9") {
+            dlen += 1
+        } else {
+            break
+        }
+    }
+    guard dlen > 0 else { return nil }
+    let idx = w.index(w.startIndex, offsetBy: dlen)
+    return (String(w[..<idx]), String(w[idx...]).lowercased())
+}
 private let WORD_RE = compileRegex("^(?:[0-9]+(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_'\u{2019}]*$")
 private let EN_CONTRACTION_RE = compileRegex("^(?:[a-z]+n't+|[a-z]+'(?:s+|m+|re+|ve+|ll+|d+)|y'a+ll+)$")
 private let NUM_RE = compileRegex("^\\d+(?:[.,]\\d+)*$")
@@ -889,12 +917,23 @@ public func normRoman(_ w: String) -> String {
 }
 
 public func altRoman(_ w: String) -> String {
-    if regexMatchesWhole(NEPALI_NUM_SUF_RE, w), let first = w.utf8.first, let stem = NEPALI_NUM_WORDS[first] {
-        return stem + String(w.dropFirst())
+    if regexMatchesWhole(NEPALI_NUM_WORD_RE, w), let first = w.utf8.first, let stem = NEPALI_NUM_WORDS[first] {
+        let rawSuf = String(w.dropFirst()).lowercased()
+        let suf: String
+        switch rawSuf {
+        case "wota": suf = "wata"
+        case "wotai": suf = "watai"
+        default: suf = rawSuf
+        }
+        return stem + suf
     }
     var a = w
-    if a.scalarContains("6") && a.utf8.contains(where: { $0 >= UInt8(ascii: "a") && $0 <= UInt8(ascii: "z") }) {
+    if NEPALI_6_EXCL.contains(a.lowercased()) { return a }
+    if a.scalarContains("6")
+        && a.utf8.contains(where: { ($0 >= UInt8(ascii: "a") && $0 <= UInt8(ascii: "z")) || ($0 >= UInt8(ascii: "A") && $0 <= UInt8(ascii: "Z")) }) {
         a = regexReplace(ALT_SIX_RE, a, "chh")
+        a = regexReplace(ALT_SIX_N_RE, a, "chha")
+        a = regexReplace(ALT_SIX_TRAIL_RE, a, "$1chha")
     }
     if a.scalarCount >= 4 {
         let s1 = regexReplace(ALT_YE_RE, a, "ya")
@@ -1215,6 +1254,31 @@ public final class HybridEngine {
 
     public func rankWord(_ roman: String, topn: Int = 5, lang: String = "ne", sent: Bool = false, deep: Bool = true) throws -> TlmRanked {
         let w = normRoman(roman.lowercased())
+        if lang == "ne", let (digits, suf) = splitNepaliNumSuf(w) {
+            let devaDigits: [Character] = ["०", "१", "२", "३", "४", "५", "६", "७", "८", "९"]
+            var prefix = ""
+            for sc in digits.unicodeScalars {
+                if sc.value >= 0x30 && sc.value <= 0x39 {
+                    prefix.append(devaDigits[Int(sc.value - 0x30)])
+                } else {
+                    prefix.append(Character(sc))
+                }
+            }
+            if let mapped = NEPALI_NUM_SPLIT_MAP[suf] {
+                return [TlmRankedEntry(word: prefix + mapped, score: 0.0, kind: "direct")]
+            }
+            let sub = try rankWord(suf, topn: topn, lang: lang, sent: sent, deep: deep)
+            return sub.map { TlmRankedEntry(word: prefix + $0.word, score: $0.score, kind: $0.kind) }
+        }
+        if lang == "ne" && regexMatchesWhole(NEPALI_NUM_WORD_RE, w) && direct[w] == nil {
+            return try rankWord(altRoman(w), topn: topn, lang: lang, sent: sent, deep: deep)
+        }
+        if lang == "ne" && regexMatchesWhole(NEPALI_6_RE, w) && !NEPALI_6_EXCL.contains(w) && direct[w] == nil {
+            let a = altRoman(w)
+            if a != w {
+                return try rankWord(a, topn: topn, lang: lang, sent: sent, deep: deep)
+            }
+        }
         let ck = cacheKey(lang: lang, sent: sent, w: w) + "|s"
         if let hit = cache.get(ck) {
             return Array(hit.prefix(topn))
@@ -1452,7 +1516,7 @@ public final class HybridEngine {
     private func isWord(_ t: String) -> Bool {
         if !regexMatchesWhole(WORD_RE, t) { return false }
         let hasDigit = t.unicodeScalars.contains { $0.value >= 0x30 && $0.value <= 0x39 }
-        if hasDigit && !((regexMatchesWhole(NEPALI_6_RE, t) && t.lowercased() != "6am") || regexMatchesWhole(NEPALI_NUM_SUF_RE, t)) { return false }
+        if hasDigit && !((regexMatchesWhole(NEPALI_6_RE, t) && !NEPALI_6_EXCL.contains(t.lowercased())) || regexMatchesWhole(NEPALI_NUM_SUF_RE, t)) { return false }
         if keepsLatin(t) { return false }
         return true
     }
