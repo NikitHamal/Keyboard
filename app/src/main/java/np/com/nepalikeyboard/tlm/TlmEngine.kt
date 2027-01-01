@@ -772,6 +772,8 @@ class HybridEngine(
     private val verbish = listOf("छु", "छ", "छौं", "छौँ", "छौ", "छन्", "यो", "एँ", "ए", "ये", "यौ", "यौं", "यौँ", "एको", "थियो", "हुन्छ", "ेर", "दै", "ने", "ला", "ली", "इन्", "इयो", "ेँ", "होस्", "नुस्", "नुभयो", "नुहुन्छ", "काले", "एपछि", "सकेपछि")
     private val particles = setOf("र", "तर", "कि", "अनि", "भने", "जब", "अब", "त", "नि", "पनि", "के", "कसरी", "किन", "भोलि", "आज", "हिजो", "अहिले", "फेरि", "चाहिँ", "बिना", "लागि", "त्यसैले", "किनभने", "किनकि", "जसले", "तैपनि", "अर्थात्", "पछि", "अगाडि", "अघि", "गर्दा", "हुँदा", "भनेर")
     private val maNext = setOf("लाई", "ले", "को", "का", "बाट", "भन्दा", "सँग", "सित", "देखि", "सम्म", "प्रति")
+    private val maJoinExempt = setOf("हरू", "हरु", "सम्म")
+    private val maCaseSuffix = listOf("लाई", "बाट", "देखि")
     private val khanNext = setOf("man", "jana", "jane", "gaye", "gayo", "gayau", "gaya", "janxu", "jaanxu", "janchu", "janchhu", "jaanchhu", "jaanchu", "janxa", "janchha", "jaanchha", "gayeko")
     private val sangaiNot = listOf("मा", "देखि", "बाट", "सम्म", "लाई", "भन्दा", "एर")
     private val pratiNot = setOf("एक", "दुई", "तीन", "चार", "पाँच", "छ", "सात", "आठ", "नौ", "दस", "अन्तिम", "डिजिटल", "नयाँ", "अर्को", "पहिलो", "सक्कल", "छाया")
@@ -780,8 +782,20 @@ class HybridEngine(
     private val maPunct = setOf("।", "?", "!", ",", ";", "\"", "'", "“", "‘", "(", ":", "-", "—")
     private val poss = setOf("मेरो", "तिम्रो", "हाम्रो", "उसको", "यसको", "उनको", "तपाईंको", "तिनको", "उहाँको")
     private val notSubjNext = setOf("लाई", "को", "का", "की", "सँग", "बाट", "देखि", "भन्दा", "सित", "प्रति")
-    private val kiSubj = setOf("तिमी", "म", "हामी", "ऊ", "उनी", "तपाईं", "उहाँ", "तिमीले", "हामीले", "मैले", "उनीहरू", "तिनीहरू")
-    private val kiVerb = listOf("यो", "छ", "छन्", "हो", "भो", "थियो", "छु", "छौ", "छौं", "छौँ", "एँ", "ला", "हुन्छ", "यौ", "यौं", "यौँ", "छिन्", "ेँ", "ने")
+    private val clauseBreakPunct = setOf("।", "?", "!", ",", ";", "\"", "'", "“", "”", "‘", "’", "(", ")", ":", "-", "—")
+    private val kiFemNext = setOf(
+        "आमा", "दिदी", "बहिनी", "छोरी", "श्रीमती", "पत्नी", "बुहारी", "भाउजू", "भाउजु", "काकी", "माइजू", "माइजु",
+        "फुपू", "फुपु", "सानीमा", "ठूलीआमा", "ठुलीआमा", "हजुरआमा", "बजै", "नातिनी", "भतिजी", "भान्जी", "साली",
+        "सासू", "सासु", "नन्द", "आमाजू", "आमाजु", "प्रेमिका", "केटी", "महिला", "नारी", "स्त्री", "युवती", "बालिका",
+        "रानी", "राजकुमारी", "देवी", "अभिनेत्री", "गायिका", "लेखिका", "शिक्षिका", "नेत्री", "नायिका", "छात्रा",
+        "राम्री", "नराम्री", "सुन्दरी", "प्यारी", "सानी", "ठूली", "ठुली", "काली", "गोरी", "अग्ली", "होची", "मोटी",
+        "पातली", "बुढी", "बूढी", "दुलही", "बेहुली", "कुमारी", "गर्भवती", "जेठी", "माइली", "माहिली", "साइली", "साहिली",
+        "काइली", "काहिली", "कान्छी", "एक्ली", "बाठी", "लाटी",
+        "थिइन्", "थिई", "थिईन्", "छिन्", "हुन्", "रहिछन्", "रहिछिन्", "भइन्", "भई", "भईन्", "भएकी", "गएकी", "आएकी",
+        "बसेकी", "पढेकी", "लेखेकी", "देखेकी", "सुनेकी", "गरेकी", "लिएकी", "दिएकी", "बनेकी", "जन्मेकी", "जन्मिएकी",
+        "हुर्केकी", "हुर्किएकी", "परेकी", "सकेकी", "पाएकी", "रहेकी",
+    )
+    private val kiVerb = listOf("यो", "छ", "छन्", "हो", "भो", "थियो", "छु", "छौ", "छौं", "छौँ", "एँ", "ला", "हुन्छ", "यौ", "यौं", "यौँ", "छिन्", "ेँ", "ने", "छस्", "नस्", "एस्", "इस्", "नुस्", "ओस्", "ोस्")
     private val par = setOf("पर्छ", "पर्दैन", "पर्‍यो", "पर्यो", "पर्ने", "पर्नेछ")
     private val hon = setOf("हुन्छ", "भयो", "भएको", "हुनुभयो", "हुनुहोस्", "हुनुहुन्छ", "भएन", "हुनेछ", "हुँदैन", "हुनुहुन्न", "पर्छ", "पर्दैन", "पर्‍यो", "पर्ने", "पर्नेछ")
     private val punct = setOf("।", "?", "!", ",", ";")
@@ -1279,7 +1293,7 @@ class HybridEngine(
             if (g.word && srcL == "ma" && (t == "म" || t == "मा")) {
                 val prev = prevOf(segs, i); val nx = nextOut(segs, i)
                 put(if (!(prev.endsWith("एको") && (nx == "धन्यवाद" || nx == "आभारी")) &&
-                    (nx in maNext || nx == "र" || prev == "" || prev in maPunct || prev in particles || prev in join || verbish.any { prev.endsWith(it) })) "म" else "मा")
+                    (nx in maNext || nx == "र" || prev == "" || prev in maPunct || prev in particles || (prev in join && prev !in maJoinExempt) || maCaseSuffix.any { prev.endsWith(it) } || verbish.any { prev.endsWith(it) })) "म" else "मा")
             }
             if (g.word && PARA_RE.matches(normRoman(srcL)) && (t == "पर" || t == "परा" || t == "पार" || t == "पारा")) { // s14: "para ma" (manner, पारा) vs "alik para" (far, पर)
                 var ns: Seg? = null
@@ -1310,7 +1324,8 @@ class HybridEngine(
             else if (subj == "1s" && t.endsWith("ये") && (F[t.dropLast(2) + "एँ"] ?: 0) >= 20) g.out = t.dropLast(2) + "एँ"
             if (t == "की" || t == "कि") {
                 val prev = prevOf(segs, i); val nx = nextOut(segs, i)
-                g.out = if (kiVerb.any { prev.endsWith(it) } || ((prev == "" || prev in punct) && (nx.isEmpty() || nx in kiSubj))) "कि" else "की"
+                val validPrev = prev.isNotEmpty() && prev !in clauseBreakPunct && prev !in particles && prev !in join && kiVerb.none { prev.endsWith(it) }
+                g.out = if (validPrev && (nx in kiFemNext || srcL == "kii" || srcL == "kee")) "की" else "कि"
             }
             if (g.out != t) g.alts = listOf(g.out) + g.alts.filter { it != g.out }
         }
