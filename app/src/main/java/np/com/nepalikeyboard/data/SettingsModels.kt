@@ -37,6 +37,8 @@ data class SettingsSnapshot(
     val soundEnabled: Boolean = false,
     val cursorDragEnabled: Boolean = true,
     val swipeDeleteEnabled: Boolean = true,
+    val glideTypingEnabled: Boolean = true,
+    val glideTrailEnabled: Boolean = true,
     val cursorGlideSpeed: Float = 1.0f,
     val longPressSymbols: Boolean = true,
     val clipboardEnabled: Boolean = true,
