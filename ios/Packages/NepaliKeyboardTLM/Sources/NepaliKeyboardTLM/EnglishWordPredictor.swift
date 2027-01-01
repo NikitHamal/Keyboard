@@ -7,6 +7,133 @@ public enum EnglishWordCaseStyle: Equatable, Hashable, Sendable {
     case uppercase
 }
 
+/// Offline English prediction result separating prefix completions from spelling corrections.
+public struct EnglishPredictionResult: Equatable, Hashable, Sendable {
+    public let completions: [String]
+    public let guesses: [String]
+    public let isMisspelled: Bool
+
+    public static let empty = EnglishPredictionResult(completions: [], guesses: [], isMisspelled: false)
+
+    public init(completions: [String], guesses: [String], isMisspelled: Bool) {
+        self.completions = completions
+        self.guesses = guesses
+        self.isMisspelled = isMisspelled
+    }
+}
+
+/// Single-step record describing the most recent automatic English spelling correction.
+public struct EnglishAutoCorrectRevertRecord: Equatable, Hashable, Sendable {
+    public let originalWord: String
+    public let replacementWord: String
+    public let trailingDelimiter: String
+
+    public init(originalWord: String, replacementWord: String, trailingDelimiter: String) {
+        self.originalWord = originalWord
+        self.replacementWord = replacementWord
+        self.trailingDelimiter = trailingDelimiter
+    }
+
+    /// Full text inserted by the auto-correction (`replacementWord + trailingDelimiter`).
+    public var committedText: String {
+        replacementWord + trailingDelimiter
+    }
+}
+
+/// Pure-Swift state machine for single-step English auto-correction undo and immediate re-correction suppression.
+public struct EnglishAutoCorrectState: Equatable, Sendable {
+    private static let posixLocale = Locale(identifier: "en_US_POSIX")
+
+    /// Pending single-step revert record available for immediate Backspace or Undo chip tap.
+    public private(set) var pendingRevert: EnglishAutoCorrectRevertRecord? = nil
+
+    /// Lowercased original word that was just reverted and must not be auto-corrected again on the next boundary key.
+    public private(set) var suppressedWordKey: String? = nil
+
+    public init() {}
+
+    /// Records a newly applied auto-correction and clears any prior suppression.
+    public mutating func recordAutoCorrection(
+        originalWord: String,
+        replacementWord: String,
+        trailingDelimiter: String
+    ) {
+        pendingRevert = EnglishAutoCorrectRevertRecord(
+            originalWord: originalWord,
+            replacementWord: replacementWord,
+            trailingDelimiter: trailingDelimiter
+        )
+        suppressedWordKey = nil
+    }
+
+    /// Returns `true` when `word` matches the just-reverted original word and should not be re-corrected.
+    public func isSuppressed(word: String) -> Bool {
+        guard let suppressedWordKey, !word.isEmpty else { return false }
+        return word.lowercased(with: Self.posixLocale) == suppressedWordKey
+    }
+
+    /// Clears only the pending revert record (for example when the user starts typing the next word).
+    public mutating func clearRevert() {
+        pendingRevert = nil
+    }
+
+    /// Clears the reverted-word suppression (for example after the user commits the restored word).
+    public mutating func clearSuppression() {
+        suppressedWordKey = nil
+    }
+
+    /// Clears suppression if the active word before the cursor no longer matches the suppressed word.
+    public mutating func clearSuppressionIfWordChanged(activeWord: String?) {
+        guard let suppressedWordKey else { return }
+        guard let activeWord, activeWord.lowercased(with: Self.posixLocale) == suppressedWordKey else {
+            self.suppressedWordKey = nil
+            return
+        }
+    }
+
+    /// Clears both pending revert state and reverted-word suppression.
+    public mutating func clearAll() {
+        pendingRevert = nil
+        suppressedWordKey = nil
+    }
+
+    /// Reverts the pending auto-correction in `proxy`, restoring `originalWord` with the cursor at the word boundary,
+    /// and suppresses re-correction for `originalWord`.
+    ///
+    /// - Returns: The reverted record if the revert was applied, or `nil` if no revert was pending or the document
+    ///   context no longer ends with `replacementWord + trailingDelimiter`.
+    @discardableResult
+    public mutating func revert(in proxy: TextDocumentSink) -> EnglishAutoCorrectRevertRecord? {
+        guard let record = pendingRevert else { return nil }
+        pendingRevert = nil
+
+        let expectedSuffix = record.committedText
+        let suffixScalarCount = expectedSuffix.unicodeScalars.count
+
+        if let before = proxy.documentContextBeforeInput {
+            guard before.scalarEnds(with: expectedSuffix) else {
+                return nil
+            }
+            let expectedPrefix = before.dropLastScalars(suffixScalarCount)
+            EnglishWordPredictor.deleteWordSuffix(
+                scalarCount: suffixScalarCount,
+                before: before,
+                expectedPrefix: expectedPrefix,
+                in: proxy
+            )
+            proxy.insertText(record.originalWord)
+        } else {
+            for _ in 0..<suffixScalarCount {
+                proxy.deleteBackward()
+            }
+            proxy.insertText(record.originalWord)
+        }
+
+        suppressedWordKey = record.originalWord.lowercased(with: Self.posixLocale)
+        return record
+    }
+}
+
 /// Pure-Swift helpers for offline English word extraction, case preservation, candidate chip ranking,
 /// locale resolution, and proxy replacement.
 ///
@@ -19,6 +146,9 @@ public enum EnglishWordPredictor {
     public static let defaultMaxChips: Int = 5
 
     private static let posixLocale = Locale(identifier: "en_US_POSIX")
+    private static let autoCorrectBoundaryPunctuation: Set<Character> = [
+        ".", ",", "?", "!", ":", ";", ")", "]", "}", "\""
+    ]
 
     /// Returns `true` if `text` is a single character that can participate in an English word
     /// (an ASCII letter or an ASCII/curly apostrophe for contractions).
@@ -27,6 +157,15 @@ public enum EnglishWordPredictor {
             return false
         }
         return isASCIIAlpha(scalar) || isApostrophe(scalar)
+    }
+
+    /// Returns `true` if `text` is a single terminating punctuation character that commits
+    /// a pending English auto-correction before inserting itself.
+    public static func isAutoCorrectBoundaryPunctuation(_ text: String) -> Bool {
+        guard text.count == 1, let ch = text.first else {
+            return false
+        }
+        return autoCorrectBoundaryPunctuation.contains(ch)
     }
 
     /// Extracts the active English word prefix immediately before the cursor from `documentContextBeforeInput`.
@@ -160,13 +299,42 @@ public enum EnglishWordPredictor {
         return "en_US"
     }
 
+    /// Returns the primary case-matched spelling correction for `typedWord` when auto-correction is enabled
+    /// and `UITextChecker` flagged `typedWord` as misspelled with a distinct non-empty guess.
+    public static func primaryAutoCorrection(
+        for typedWord: String,
+        guesses: [String],
+        isMisspelled: Bool,
+        autoCorrectionEnabled: Bool = true
+    ) -> String? {
+        guard autoCorrectionEnabled, isMisspelled, !typedWord.isEmpty else {
+            return nil
+        }
+        let typedLower = typedWord.lowercased(with: posixLocale)
+        for raw in guesses {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if trimmed.lowercased(with: posixLocale) == typedLower {
+                continue
+            }
+            return applyCasePattern(from: typedWord, to: trimmed)
+        }
+        return nil
+    }
+
     /// Builds ranked `CandidateChip` items for the English candidate strip:
     /// the literal typed word first, followed by an optional exact Text Replacement expansion,
-    /// case-preserved Contact names / personal words, and case-matched, deduplicated completions and spelling guesses.
+    /// case-preserved Contact names / personal words, and case-matched, deduplicated spelling guesses and completions.
+    ///
+    /// Marks `isPrimaryPick: true` only for an exact Text Replacement shortcut expansion or for the top
+    /// spelling guess when `autoCorrectionEnabled` is `true`, `isMisspelled` is `true`, and guesses are not suppressed.
+    /// Prefix completions for valid words always render as non-primary chips so they require an explicit tap.
     public static func buildChips(
         for typedWord: String,
         completions: [String],
         guesses: [String],
+        isMisspelled: Bool = false,
+        autoCorrectionEnabled: Bool = true,
         maxChips: Int = defaultMaxChips,
         shortcutExpansion: String? = nil,
         preserveCaseCandidates: [String] = [],
@@ -180,11 +348,13 @@ public enum EnglishWordPredictor {
         var seenPreservedCandidates: Set<String> = []
         var rankedCandidates: [String] = []
         let maxCandidates = max(0, maxChips - 1)
+        var primaryCandidateIndex: Int? = nil
 
         if let rawShortcut = shortcutExpansion?.trimmingCharacters(in: .whitespacesAndNewlines),
            !rawShortcut.isEmpty,
            rawShortcut != typedWord,
            rankedCandidates.count < maxCandidates {
+            primaryCandidateIndex = rankedCandidates.count
             rankedCandidates.append(rawShortcut)
             let shortcutKey = rawShortcut.lowercased(with: posixLocale)
             seenLowercased.insert(shortcutKey)
@@ -216,20 +386,28 @@ public enum EnglishWordPredictor {
             orderedCompletions = completions
         }
 
-        func appendCandidates(_ source: [String]) {
+        func appendCandidates(_ source: [String], isGuessSource: Bool) {
             for raw in source {
                 guard rankedCandidates.count < maxCandidates else { return }
                 let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else { continue }
                 let key = trimmed.lowercased(with: posixLocale)
                 guard seenLowercased.insert(key).inserted else { continue }
+                if isGuessSource && autoCorrectionEnabled && isMisspelled && primaryCandidateIndex == nil {
+                    primaryCandidateIndex = rankedCandidates.count
+                }
                 rankedCandidates.append(applyCasePattern(from: typedWord, to: trimmed))
             }
         }
 
-        appendCandidates(orderedCompletions)
-        if !suppressGuesses {
-            appendCandidates(guesses)
+        if isMisspelled && !suppressGuesses {
+            appendCandidates(guesses, isGuessSource: true)
+            appendCandidates(orderedCompletions, isGuessSource: false)
+        } else {
+            appendCandidates(orderedCompletions, isGuessSource: false)
+            if !suppressGuesses {
+                appendCandidates(guesses, isGuessSource: true)
+            }
         }
 
         var chips: [CandidateChip] = []
@@ -237,14 +415,14 @@ public enum EnglishWordPredictor {
         chips.append(CandidateChip(
             text: typedWord,
             isLiteral: true,
-            isPrimaryPick: rankedCandidates.isEmpty,
+            isPrimaryPick: false,
             joinPrev: false
         ))
         for (idx, candidate) in rankedCandidates.enumerated() {
             chips.append(CandidateChip(
                 text: candidate,
                 isLiteral: false,
-                isPrimaryPick: idx == 0,
+                isPrimaryPick: primaryCandidateIndex == idx,
                 joinPrev: false
             ))
         }
@@ -314,15 +492,36 @@ public enum EnglishWordPredictor {
         appendSpace: Bool = true,
         in proxy: TextDocumentSink
     ) -> Bool {
-        let trailing = appendSpace ? " " : ""
+        replaceActiveWord(
+            with: replacement,
+            expectedWord: expectedWord,
+            trailingText: appendSpace ? " " : "",
+            in: proxy
+        )
+    }
 
+    /// Replaces the active English word immediately before the cursor with `replacement` followed by `trailingText`.
+    ///
+    /// - Parameters:
+    ///   - replacement: The replacement word to insert.
+    ///   - expectedWord: Optional fallback word used only when `proxy.documentContextBeforeInput` is `nil`.
+    ///   - trailingText: Delimiter text to append immediately after `replacement` (e.g., `" "`, `"."`, `"\n"`, or `""`).
+    ///   - proxy: The active text document sink.
+    /// - Returns: `true` if a replacement (or literal trailing append) was performed, `false` if no active word existed.
+    @discardableResult
+    public static func replaceActiveWord(
+        with replacement: String,
+        expectedWord: String? = nil,
+        trailingText: String,
+        in proxy: TextDocumentSink
+    ) -> Bool {
         if let before = proxy.documentContextBeforeInput {
             guard let wordToReplace = activeWord(beforeInput: before) else {
                 return false
             }
             if replacement == wordToReplace {
-                if !trailing.isEmpty {
-                    proxy.insertText(trailing)
+                if !trailingText.isEmpty {
+                    proxy.insertText(trailingText)
                 }
                 return true
             }
@@ -334,7 +533,7 @@ public enum EnglishWordPredictor {
                 expectedPrefix: expectedPrefix,
                 in: proxy
             )
-            proxy.insertText(replacement + trailing)
+            proxy.insertText(replacement + trailingText)
             return true
         }
 
@@ -343,19 +542,19 @@ public enum EnglishWordPredictor {
             return false
         }
         if replacement == fallbackWord {
-            if !trailing.isEmpty {
-                proxy.insertText(trailing)
+            if !trailingText.isEmpty {
+                proxy.insertText(trailingText)
             }
             return true
         }
         for _ in 0..<fallbackWord.unicodeScalars.count {
             proxy.deleteBackward()
         }
-        proxy.insertText(replacement + trailing)
+        proxy.insertText(replacement + trailingText)
         return true
     }
 
-    private static func deleteWordSuffix(
+    internal static func deleteWordSuffix(
         scalarCount: Int,
         before: String,
         expectedPrefix: String,

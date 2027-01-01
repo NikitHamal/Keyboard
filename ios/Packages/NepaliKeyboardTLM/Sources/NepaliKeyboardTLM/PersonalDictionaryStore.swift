@@ -740,6 +740,8 @@ public final class PersonalDictionaryStore: @unchecked Sendable {
         for typedWord: String,
         completions: [String],
         guesses: [String],
+        isMisspelled: Bool = false,
+        autoCorrectionEnabled: Bool = true,
         lexicon: SupplementaryLexiconIndex = .empty,
         maxChips: Int = EnglishWordPredictor.defaultMaxChips
     ) -> [CandidateChip] {
@@ -754,6 +756,8 @@ public final class PersonalDictionaryStore: @unchecked Sendable {
             for: typedWord,
             completions: completions,
             guesses: guesses,
+            isMisspelled: isMisspelled,
+            autoCorrectionEnabled: autoCorrectionEnabled,
             maxChips: maxChips,
             shortcutExpansion: shortcutExpansion,
             preserveCaseCandidates: preserveCaseCandidates,

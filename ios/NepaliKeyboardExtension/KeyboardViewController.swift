@@ -55,17 +55,14 @@ private actor EnglishTextCheckerEngine {
     private let checker = UITextChecker()
     private let language: String
 
-    init() {
-        self.language = EnglishWordPredictor.resolveEnglishLanguage(
-            preferredLanguages: Locale.preferredLanguages,
-            availableLanguages: UITextChecker.availableLanguages
-        )
+    init(language: String) {
+        self.language = language
     }
 
-    func predict(for word: String) -> (completions: [String], guesses: [String]) {
+    func predict(for word: String) -> EnglishPredictionResult {
         let lookupWord = word.lowercased(with: Locale(identifier: "en_US_POSIX"))
         let nsRange = NSRange(location: 0, length: (lookupWord as NSString).length)
-        guard nsRange.length > 0 else { return ([], []) }
+        guard nsRange.length > 0 else { return .empty }
 
         let completions = checker.completions(
             forPartialWordRange: nsRange,
@@ -80,8 +77,9 @@ private actor EnglishTextCheckerEngine {
             wrap: false,
             language: language
         )
+        let isMisspelled = misspelledRange.location != NSNotFound
         let guesses: [String]
-        if misspelledRange.location != NSNotFound {
+        if isMisspelled {
             guesses = checker.guesses(
                 forWordRange: misspelledRange,
                 in: lookupWord,
@@ -91,7 +89,11 @@ private actor EnglishTextCheckerEngine {
             guesses = []
         }
 
-        return (completions, guesses)
+        return EnglishPredictionResult(
+            completions: completions,
+            guesses: guesses,
+            isMisspelled: isMisspelled
+        )
     }
 }
 
@@ -277,6 +279,12 @@ final class KeyboardExtensionViewModel: ObservableObject {
     @Published var chatKeepEnabled: Bool = true
     @Published var hapticsEnabled: Bool = true
     @Published var devanagariNumerals: Bool = false
+    @Published var autoCorrectionEnabled: Bool = true
+    @Published var pendingAutoCorrectRevert: EnglishAutoCorrectRevertRecord? = nil {
+        didSet {
+            refreshClipboardState()
+        }
+    }
     @Published var isSettingsOpen: Bool = false
     @Published var isTrackpadMode: Bool = false
     @Published var transientCancelToken: UInt64 = 0
@@ -312,7 +320,9 @@ final class KeyboardExtensionViewModel: ObservableObject {
     private let composer = RomanComposer()
     private let ergonomics: InputErgonomicsController
     private let inference: TlmInferenceActor
-    private let englishChecker = EnglishTextCheckerEngine()
+    private let englishChecker: EnglishTextCheckerEngine
+    private let syncEnglishChecker = UITextChecker()
+    private let englishLanguage: String
     private let preferences: KeyboardPreferences
     private let personalDictionary: PersonalDictionaryStore
     private lazy var dictationStore = DictationHandoffStore()
@@ -331,6 +341,8 @@ final class KeyboardExtensionViewModel: ObservableObject {
     private var englishGeneration: UInt64 = 0
     private var clipboardRefreshGeneration: UInt64 = 0
     private var activeEnglishWord: String? = nil
+    private var lastEnglishPrediction: (word: String, result: EnglishPredictionResult)? = nil
+    private var autoCorrectState = EnglishAutoCorrectState()
     private var activeEnglishShortcutToken: String? = nil
     private var activeEnglishShortcutExpansion: String? = nil
     private let lifecycle = KeyboardLifecycleCoordinator()
@@ -363,10 +375,16 @@ final class KeyboardExtensionViewModel: ObservableObject {
     ) {
         let resolvedPreferences = preferences ?? KeyboardPreferences(hasFullAccess: controller.hasFullAccess)
         let resolvedErgonomics = InputErgonomicsController(preferredLanguageMode: resolvedPreferences.defaultLanguageMode)
+        let resolvedEnglishLanguage = EnglishWordPredictor.resolveEnglishLanguage(
+            preferredLanguages: Locale.preferredLanguages,
+            availableLanguages: UITextChecker.availableLanguages
+        )
         self.controller = controller
         self.preferences = resolvedPreferences
         self.personalDictionary = PersonalDictionaryStore(hasFullAccess: controller.hasFullAccess)
         self.ergonomics = resolvedErgonomics
+        self.englishLanguage = resolvedEnglishLanguage
+        self.englishChecker = EnglishTextCheckerEngine(language: resolvedEnglishLanguage)
         self.haptics = KeyboardHaptics(isEnabled: resolvedPreferences.hapticsEnabled)
         self.activeTask = activeTask
         self.loadTask = loadTask
@@ -376,6 +394,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         self.chatKeepEnabled = resolvedPreferences.chatKeepEnabled
         self.hapticsEnabled = resolvedPreferences.hapticsEnabled
         self.devanagariNumerals = resolvedPreferences.devanagariNumerals
+        self.autoCorrectionEnabled = resolvedPreferences.autoCorrectionEnabled
         self.defaultLanguageMode = resolvedPreferences.defaultLanguageMode
         self.languageMode = resolvedErgonomics.languageMode
         self.page = resolvedErgonomics.activePage
@@ -458,10 +477,44 @@ final class KeyboardExtensionViewModel: ObservableObject {
         preferences.devanagariNumerals = enabled
     }
 
+    func setAutoCorrectionEnabled(_ enabled: Bool) {
+        guard autoCorrectionEnabled != enabled else { return }
+        autoCorrectionEnabled = enabled
+        preferences.autoCorrectionEnabled = enabled
+        if !enabled {
+            clearAutoCorrectRevert(clearSuppression: true)
+        }
+        if languageMode == .english && ergonomics.fieldProfile.allowsEnglishPredictions {
+            scheduleEnglishPrediction()
+        }
+    }
+
+    func undoLastAutoCorrection() {
+        guard controller != nil, languageMode == .english, !isSecureTextEntry else {
+            clearAutoCorrectRevert(clearSuppression: true)
+            return
+        }
+        ergonomics.resetSpaceTracking()
+        ergonomics.resetShiftTracking()
+        haptics.keyPressed()
+        ignoreNextTextChange = true
+        let reverted = autoCorrectState.revert(in: proxySink)
+        pendingAutoCorrectRevert = autoCorrectState.pendingRevert
+        if reverted != nil {
+            refreshEnglishAutoCapShift(preserveCapsLock: true)
+            if ergonomics.fieldProfile.allowsEnglishPredictions {
+                scheduleEnglishPrediction()
+            } else {
+                clearEnglishPredictions()
+            }
+        }
+    }
+
     func setDefaultLanguageMode(_ mode: InputLanguageMode) {
         guard defaultLanguageMode != mode else { return }
         defaultLanguageMode = mode
         preferences.defaultLanguageMode = mode
+        clearAutoCorrectRevert(clearSuppression: true)
         if composer.isComposing && controller != nil {
             commitCurrent(trailing: "")
         } else {
@@ -552,6 +605,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         pendingDictationTranscript = nil
         showDictationSetupHint = false
         guard let payload = consumed else { return }
+        clearAutoCorrectRevert(clearSuppression: true)
         if composer.isComposing && controller != nil {
             commitCurrent(trailing: "")
         }
@@ -594,7 +648,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         let shouldShow = clipboardGate.shouldShowChipFromCache(
             hasFullAccess: hasFullAccess,
             isSecureTextEntry: isSecureTextEntry,
-            hasActiveChips: !chips.isEmpty
+            hasActiveChips: !chips.isEmpty || pendingAutoCorrectRevert != nil
         )
         if showPasteChip != shouldShow {
             showPasteChip = shouldShow
@@ -611,7 +665,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
                 return
             }
         } else {
-            guard hasFullAccess, !isSecureTextEntry, chips.isEmpty else {
+            guard hasFullAccess, !isSecureTextEntry, chips.isEmpty, pendingAutoCorrectRevert == nil else {
                 cancelClipboardRefresh()
                 if showPasteChip {
                     showPasteChip = false
@@ -817,6 +871,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
     private func flushCompositionForEditing() {
         textReplacementUndo.clear()
         ergonomics.resetSpaceTracking()
+        clearAutoCorrectRevert(clearSuppression: true)
         if composer.isComposing {
             commitCurrent(trailing: "")
         } else {
@@ -870,6 +925,12 @@ final class KeyboardExtensionViewModel: ObservableObject {
         }
         if devanagariNumerals != preferences.devanagariNumerals {
             devanagariNumerals = preferences.devanagariNumerals
+        }
+        if autoCorrectionEnabled != preferences.autoCorrectionEnabled {
+            autoCorrectionEnabled = preferences.autoCorrectionEnabled
+            if !autoCorrectionEnabled {
+                clearAutoCorrectRevert(clearSuppression: true)
+            }
         }
         if defaultLanguageMode != preferences.defaultLanguageMode {
             defaultLanguageMode = preferences.defaultLanguageMode
@@ -1018,6 +1079,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         textReplacementUndo.clear()
         ergonomics.resetSpaceTracking()
         ergonomics.resetShiftTracking()
+        clearAutoCorrectRevert(clearSuppression: true)
         if composer.isComposing {
             commitCurrent(trailing: "")
         } else {
@@ -1131,6 +1193,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         textReplacementUndo.clear()
         ergonomics.resetSpaceTracking()
         ergonomics.resetShiftTracking()
+        clearAutoCorrectRevert(clearSuppression: true)
         if composer.isComposing {
             let before = proxy.documentContextBeforeInput ?? ""
             if !before.hasSuffix(composer.displayedText) {
@@ -1169,6 +1232,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         case .switchPage(let target):
             stopEditingRepeat()
             showClipboardSetupHint = false
+            clearAutoCorrectRevert(clearSuppression: true)
             if composer.isComposing {
                 commitCurrent(trailing: "")
             }
@@ -1182,6 +1246,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
             insertEmoji(emoji)
         case .toggleLanguage:
             ergonomics.resetSpaceTracking()
+            clearAutoCorrectRevert(clearSuppression: true)
             if composer.isComposing {
                 commitCurrent(trailing: "")
             } else {
@@ -1193,6 +1258,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         case .nextKeyboard:
             ergonomics.resetSpaceTracking()
             ergonomics.resetShiftTracking()
+            clearAutoCorrectRevert(clearSuppression: true)
             commitCompositionIfNeeded()
             controller?.advanceToNextInputMode()
         case .space:
@@ -1200,9 +1266,28 @@ final class KeyboardExtensionViewModel: ObservableObject {
         case .returnKey:
             ergonomics.resetSpaceTracking()
             ergonomics.resetShiftTracking()
-            commitCurrent(trailing: "\n")
             if languageMode == .english {
+                clearAutoCorrectRevert(clearSuppression: false)
+                if let applied = applyEnglishAutoCorrectionIfNeeded(
+                    trailingDelimiter: "\n",
+                    insertDelimiterWithReplacement: true
+                ) {
+                    clearEnglishPredictions()
+                    autoCorrectState.recordAutoCorrection(
+                        originalWord: applied.originalWord,
+                        replacementWord: applied.replacementWord,
+                        trailingDelimiter: "\n"
+                    )
+                    pendingAutoCorrectRevert = autoCorrectState.pendingRevert
+                } else {
+                    autoCorrectState.clearSuppression()
+                    clearEnglishPredictions()
+                    ignoreNextTextChange = true
+                    proxySink.insertText("\n")
+                }
                 refreshEnglishAutoCapShift(preserveCapsLock: true)
+            } else {
+                commitCurrent(trailing: "\n")
             }
         }
     }
@@ -1234,6 +1319,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         case .traditionalDevanagari:
             return
         case .english:
+            clearAutoCorrectRevert(clearSuppression: true)
             guard ergonomics.fieldProfile.allowsEnglishPredictions else {
                 clearEnglishPredictions()
                 return
@@ -1302,6 +1388,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         stopEditingRepeat()
         showClipboardSetupHint = false
         ergonomics.resetSpaceTracking()
+        clearAutoCorrectRevert(clearSuppression: true)
         if composer.isComposing {
             commitCurrent(trailing: "")
         }
@@ -1340,6 +1427,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         guard !emoji.isEmpty else { return }
         ergonomics.resetSpaceTracking()
         ergonomics.resetShiftTracking()
+        clearAutoCorrectRevert(clearSuppression: true)
         if composer.isComposing {
             commitCurrent(trailing: "")
         }
@@ -1370,8 +1458,9 @@ final class KeyboardExtensionViewModel: ObservableObject {
             }
             commitCurrent(trailing: "")
         } else if languageMode == .english {
+            clearAutoCorrectRevert(clearSuppression: false)
+            let contextBefore = proxySink.documentContextBeforeInput
             if allowsPersonalizationAndLexicon {
-                let contextBefore = proxySink.documentContextBeforeInput
                 let shortcutMatch: (shortcut: String, expansion: String)? = {
                     if let matched = supplementaryLexicon.matchingShortcutBeforeCursor(in: contextBefore) {
                         return matched
@@ -1398,15 +1487,36 @@ final class KeyboardExtensionViewModel: ObservableObject {
                             expandedText: match.expansion,
                             trailing: " "
                         )
+                        autoCorrectState.clearSuppression()
                         refreshEnglishAutoCapShift(preserveCapsLock: true)
                         return
                     }
                 }
-                if let committedWord = activeEnglishWord ?? EnglishWordPredictor.activeWord(beforeInput: contextBefore) {
-                    personalDictionary.recordWord(committedWord)
-                }
+            }
+            let applied = applyEnglishAutoCorrectionIfNeeded(
+                trailingDelimiter: " ",
+                insertDelimiterWithReplacement: false
+            )
+            if allowsPersonalizationAndLexicon,
+               let committedWord = applied?.replacementWord ?? activeEnglishWord ?? EnglishWordPredictor.activeWord(beforeInput: contextBefore) {
+                personalDictionary.recordWord(committedWord)
             }
             clearEnglishPredictions()
+            ignoreNextTextChange = true
+            let didInsertPeriod = ergonomics.handleSpace(in: proxySink)
+            page = ergonomics.activePage
+            if let applied, !didInsertPeriod {
+                autoCorrectState.recordAutoCorrection(
+                    originalWord: applied.originalWord,
+                    replacementWord: applied.replacementWord,
+                    trailingDelimiter: " "
+                )
+                pendingAutoCorrectRevert = autoCorrectState.pendingRevert
+            } else {
+                autoCorrectState.clearSuppression()
+            }
+            refreshEnglishAutoCapShift(preserveCapsLock: true)
+            return
         }
         ignoreNextTextChange = true
         _ = ergonomics.handleSpace(in: proxySink)
@@ -1433,6 +1543,49 @@ final class KeyboardExtensionViewModel: ObservableObject {
             chips = UtilityEngine.mergeUtilityChips(base: composer.chips, utilities: currentUtilityChips())
             if shift == .shifted { shift = .lower }
             scheduleSuggestion()
+        } else if languageMode == .english && !composer.isComposing {
+            clearAutoCorrectRevert(clearSuppression: false)
+            if EnglishWordPredictor.isAutoCorrectBoundaryPunctuation(ch) {
+                if let applied = applyEnglishAutoCorrectionIfNeeded(
+                    trailingDelimiter: ch,
+                    insertDelimiterWithReplacement: true
+                ) {
+                    clearEnglishPredictions()
+                    autoCorrectState.recordAutoCorrection(
+                        originalWord: applied.originalWord,
+                        replacementWord: applied.replacementWord,
+                        trailingDelimiter: ch
+                    )
+                    pendingAutoCorrectRevert = autoCorrectState.pendingRevert
+                    refreshEnglishAutoCapShift(preserveCapsLock: true)
+                    return
+                }
+                autoCorrectState.clearSuppression()
+                ignoreNextTextChange = true
+                proxySink.insertText(ch)
+                refreshEnglishAutoCapShift(preserveCapsLock: true)
+                clearEnglishPredictions()
+                return
+            }
+
+            ignoreNextTextChange = true
+            proxySink.insertText(ch)
+            refreshEnglishAutoCapShift(preserveCapsLock: true)
+            let isNonWhitespace = !ch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if ergonomics.fieldProfile.allowsEnglishPredictions
+                && (EnglishWordPredictor.isWordCharacter(ch)
+                    || (allowsPersonalizationAndLexicon && supplementaryLexicon.shortcutCount > 0 && isNonWhitespace)) {
+                autoCorrectState.clearSuppressionIfWordChanged(
+                    activeWord: EnglishWordPredictor.activeWord(beforeInput: proxySink.documentContextBeforeInput)
+                )
+                scheduleEnglishPrediction()
+            } else {
+                autoCorrectState.clearSuppression()
+                clearEnglishPredictions()
+                if !isSecureTextEntry {
+                    chips = currentUtilityChips()
+                }
+            }
         } else {
             if composer.isComposing {
                 commitCurrent(trailing: ch)
@@ -1480,8 +1633,26 @@ final class KeyboardExtensionViewModel: ObservableObject {
             proxySink.deleteBackward()
             chips = isSecureTextEntry ? [] : currentUtilityChips()
         case .english:
+            if autoCorrectState.pendingRevert != nil {
+                ignoreNextTextChange = true
+                let reverted = autoCorrectState.revert(in: proxySink)
+                pendingAutoCorrectRevert = autoCorrectState.pendingRevert
+                if reverted != nil {
+                    refreshEnglishAutoCapShift(preserveCapsLock: true)
+                    if ergonomics.fieldProfile.allowsEnglishPredictions {
+                        scheduleEnglishPrediction()
+                    } else {
+                        clearEnglishPredictions()
+                    }
+                    return
+                }
+            }
             ignoreNextTextChange = true
             proxySink.deleteBackward()
+            autoCorrectState.clearSuppressionIfWordChanged(
+                activeWord: EnglishWordPredictor.activeWord(beforeInput: proxySink.documentContextBeforeInput)
+            )
+            refreshEnglishAutoCapShift(preserveCapsLock: true)
             if ergonomics.fieldProfile.allowsEnglishPredictions {
                 scheduleEnglishPrediction()
             } else {
@@ -1509,6 +1680,8 @@ final class KeyboardExtensionViewModel: ObservableObject {
         activeTask.cancel()
         englishGeneration &+= 1
         activeEnglishWord = nil
+        lastEnglishPrediction = nil
+        clearAutoCorrectRevert(clearSuppression: true)
         _ = inference.beginKeystrokeGeneration()
         ignoreNextTextChange = true
         _ = composer.handleBackspace(in: proxySink, allowReopen: false)
@@ -1559,6 +1732,8 @@ final class KeyboardExtensionViewModel: ObservableObject {
         activeTask.cancel()
         englishGeneration &+= 1
         activeEnglishWord = nil
+        lastEnglishPrediction = nil
+        clearAutoCorrectRevert(clearSuppression: true)
         activeEnglishShortcutToken = nil
         activeEnglishShortcutExpansion = nil
         textReplacementUndo.clear()
@@ -1603,10 +1778,98 @@ final class KeyboardExtensionViewModel: ObservableObject {
         shift = ShiftState(recommended)
     }
 
+    private func clearAutoCorrectRevert(clearSuppression: Bool) {
+        if clearSuppression {
+            autoCorrectState.clearAll()
+        } else {
+            autoCorrectState.clearRevert()
+        }
+        if pendingAutoCorrectRevert != nil {
+            pendingAutoCorrectRevert = nil
+        }
+    }
+
+    private func checkEnglishSpellingSync(for word: String) -> EnglishPredictionResult {
+        let lookupWord = word.lowercased(with: Locale(identifier: "en_US_POSIX"))
+        let nsRange = NSRange(location: 0, length: (lookupWord as NSString).length)
+        guard nsRange.length > 0 else { return .empty }
+
+        let misspelledRange = syncEnglishChecker.rangeOfMisspelledWord(
+            in: lookupWord,
+            range: nsRange,
+            startingAt: 0,
+            wrap: false,
+            language: englishLanguage
+        )
+        let isMisspelled = misspelledRange.location != NSNotFound
+        let guesses: [String]
+        if isMisspelled {
+            guesses = syncEnglishChecker.guesses(
+                forWordRange: misspelledRange,
+                in: lookupWord,
+                language: englishLanguage
+            ) ?? []
+        } else {
+            guesses = []
+        }
+        return EnglishPredictionResult(
+            completions: [],
+            guesses: guesses,
+            isMisspelled: isMisspelled
+        )
+    }
+
+    private func applyEnglishAutoCorrectionIfNeeded(
+        trailingDelimiter: String,
+        insertDelimiterWithReplacement: Bool
+    ) -> (originalWord: String, replacementWord: String)? {
+        guard languageMode == .english,
+              ergonomics.fieldProfile.allowsEnglishAutoCorrection(preferenceEnabled: autoCorrectionEnabled) else {
+            return nil
+        }
+        guard let currentWord = EnglishWordPredictor.activeWord(beforeInput: proxySink.documentContextBeforeInput) else {
+            return nil
+        }
+        guard !autoCorrectState.isSuppressed(word: currentWord) else {
+            return nil
+        }
+        if allowsPersonalizationAndLexicon,
+           supplementaryLexicon.isKnownVocabulary(currentWord) || personalDictionary.isKnownWord(currentWord) {
+            return nil
+        }
+
+        let prediction: EnglishPredictionResult
+        if let cached = lastEnglishPrediction, cached.word == currentWord {
+            prediction = cached.result
+        } else {
+            prediction = checkEnglishSpellingSync(for: currentWord)
+        }
+
+        guard let correction = EnglishWordPredictor.primaryAutoCorrection(
+            for: currentWord,
+            guesses: prediction.guesses,
+            isMisspelled: prediction.isMisspelled,
+            autoCorrectionEnabled: autoCorrectionEnabled
+        ) else {
+            return nil
+        }
+
+        ignoreNextTextChange = true
+        let replaced = EnglishWordPredictor.replaceActiveWord(
+            with: correction,
+            expectedWord: currentWord,
+            trailingText: insertDelimiterWithReplacement ? trailingDelimiter : "",
+            in: proxySink
+        )
+        guard replaced else { return nil }
+        return (originalWord: currentWord, replacementWord: correction)
+    }
+
     private func clearEnglishPredictions() {
         activeTask.cancel()
         englishGeneration &+= 1
         activeEnglishWord = nil
+        lastEnglishPrediction = nil
         activeEnglishShortcutToken = nil
         activeEnglishShortcutExpansion = nil
         if languageMode != .romanizedNepali {
@@ -1669,15 +1932,20 @@ final class KeyboardExtensionViewModel: ObservableObject {
         let generation = englishGeneration
         let allowPersonal = allowsPersonalizationAndLexicon
         let store = personalDictionary
+        let isSuppressed = autoCorrectState.isSuppressed(word: word)
+        let autoCorrEnabled = autoCorrectionEnabled
         let task = Task(priority: .userInitiated) { [weak self, englishChecker] in
             let result = await englishChecker.predict(for: word)
             guard !Task.isCancelled else { return }
+            let effectiveMisspelled = result.isMisspelled && !isSuppressed
             let newChips: [CandidateChip]
             if allowPersonal {
                 newChips = store.rankEnglishCandidates(
                     for: word,
                     completions: result.completions,
                     guesses: result.guesses,
+                    isMisspelled: effectiveMisspelled,
+                    autoCorrectionEnabled: autoCorrEnabled,
                     lexicon: lexicon,
                     maxChips: EnglishWordPredictor.defaultMaxChips
                 )
@@ -1686,6 +1954,8 @@ final class KeyboardExtensionViewModel: ObservableObject {
                     for: word,
                     completions: result.completions,
                     guesses: result.guesses,
+                    isMisspelled: effectiveMisspelled,
+                    autoCorrectionEnabled: autoCorrEnabled,
                     maxChips: EnglishWordPredictor.defaultMaxChips
                 )
             }
@@ -1700,6 +1970,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
                 let currentWord = EnglishWordPredictor.activeWord(beforeInput: self.proxySink.documentContextBeforeInput)
                 guard currentWord == word else { return }
                 self.activeEnglishWord = word
+                self.lastEnglishPrediction = (word: word, result: result)
                 self.activeEnglishShortcutToken = matchedShortcutExpansion != nil ? word : nil
                 self.activeEnglishShortcutExpansion = matchedShortcutExpansion
                 let utilities = self.isSecureTextEntry ? [] : self.currentUtilityChips()

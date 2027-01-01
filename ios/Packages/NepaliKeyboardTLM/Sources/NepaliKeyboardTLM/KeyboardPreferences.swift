@@ -26,6 +26,7 @@ public final class KeyboardPreferences: ObservableObject {
     public static let chatKeepKey = "nepali_keyboard_chat_keep"
     public static let hapticsKey = "nepali_keyboard_haptics"
     public static let devanagariNumeralsKey = "nepali_keyboard_devanagari_numerals"
+    public static let autoCorrectionKey = "nepali_keyboard_auto_correction"
     public static let defaultLanguageModeKey = "nepali_keyboard_default_language_mode"
     public static let recentEmojisKey = "nepali_keyboard_recent_emojis"
     public static let maxRecentEmojis = 32
@@ -99,6 +100,13 @@ public final class KeyboardPreferences: ObservableObject {
         }
     }
 
+    @Published public var autoCorrectionEnabled: Bool {
+        didSet {
+            guard !isReloading else { return }
+            defaults.set(autoCorrectionEnabled, forKey: Self.autoCorrectionKey)
+        }
+    }
+
     @Published public var defaultLanguageMode: InputLanguageMode {
         didSet {
             guard !isReloading else { return }
@@ -133,6 +141,7 @@ public final class KeyboardPreferences: ObservableObject {
         self.chatKeepEnabled = Self.readChatKeepEnabled(from: defaults)
         self.hapticsEnabled = Self.readHapticsEnabled(from: defaults)
         self.devanagariNumerals = Self.readDevanagariNumerals(from: defaults)
+        self.autoCorrectionEnabled = Self.readAutoCorrectionEnabled(from: defaults)
         self.defaultLanguageMode = Self.readDefaultLanguageMode(from: defaults)
         self.recentEmojis = Self.readRecentEmojis(from: defaults)
     }
@@ -199,6 +208,7 @@ public final class KeyboardPreferences: ObservableObject {
         let nextChatKeepEnabled = Self.readChatKeepEnabled(from: defaults)
         let nextHapticsEnabled = Self.readHapticsEnabled(from: defaults)
         let nextDevanagariNumerals = Self.readDevanagariNumerals(from: defaults)
+        let nextAutoCorrectionEnabled = Self.readAutoCorrectionEnabled(from: defaults)
         let nextDefaultLanguageMode = Self.readDefaultLanguageMode(from: defaults)
         let nextRecentEmojis = Self.readRecentEmojis(from: defaults)
         isReloading = true
@@ -217,6 +227,9 @@ public final class KeyboardPreferences: ObservableObject {
         }
         if devanagariNumerals != nextDevanagariNumerals {
             devanagariNumerals = nextDevanagariNumerals
+        }
+        if autoCorrectionEnabled != nextAutoCorrectionEnabled {
+            autoCorrectionEnabled = nextAutoCorrectionEnabled
         }
         if defaultLanguageMode != nextDefaultLanguageMode {
             defaultLanguageMode = nextDefaultLanguageMode
@@ -331,6 +344,13 @@ public final class KeyboardPreferences: ObservableObject {
             return defaults.bool(forKey: devanagariNumeralsKey)
         }
         return false
+    }
+
+    private static func readAutoCorrectionEnabled(from defaults: UserDefaults) -> Bool {
+        if defaults.object(forKey: autoCorrectionKey) != nil {
+            return defaults.bool(forKey: autoCorrectionKey)
+        }
+        return true
     }
 
     private static func readDefaultLanguageMode(from defaults: UserDefaults) -> InputLanguageMode {
