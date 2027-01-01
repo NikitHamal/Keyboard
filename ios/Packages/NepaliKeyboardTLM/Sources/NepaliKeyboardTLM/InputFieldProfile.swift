@@ -80,6 +80,14 @@ public enum InputLanguageMode: String, Equatable, Hashable, Sendable, CaseIterab
         case .romanizedNepali, .english: return .qwerty
         }
     }
+
+    /// Label rendered on the return-to-letters button across numbers, symbols, emoji, and text-editing panels.
+    public var lettersButtonLabel: String {
+        switch self {
+        case .traditionalDevanagari: return "कखग"
+        case .romanizedNepali, .english: return "ABC"
+        }
+    }
 }
 
 /// Pure-Swift mirror of `UIKeyboardType` so field-trait logic stays unit-testable off-device without UIKit.
@@ -202,12 +210,14 @@ public enum InputAutocorrectionType: String, Equatable, Hashable, Sendable, Case
 public struct ReturnKeyDescriptor: Equatable, Hashable, Sendable {
     public let label: String
     public let isAccent: Bool
+    public let accessibilityLabel: String
 
-    public static let `default` = ReturnKeyDescriptor(label: "↵", isAccent: false)
+    public static let `default` = ReturnKeyDescriptor(label: "↵", isAccent: false, accessibilityLabel: "Return")
 
-    public init(label: String, isAccent: Bool) {
+    public init(label: String, isAccent: Bool, accessibilityLabel: String? = nil) {
         self.label = label
         self.isAccent = isAccent
+        self.accessibilityLabel = accessibilityLabel ?? (label == "↵" ? "Return" : label)
     }
 }
 
