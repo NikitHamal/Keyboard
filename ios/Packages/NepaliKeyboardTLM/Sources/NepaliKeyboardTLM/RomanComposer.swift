@@ -71,6 +71,21 @@ public struct TrackpadCursorStepper: Equatable, Sendable {
     }
 }
 
+/// Outcome returned when `RomanComposer.commitPrimary` finishes committing an active composition.
+public struct RomanCommitResult: Equatable, Sendable {
+    public let romanBuffer: String
+    public let committedText: String
+    public let wasShortcutExpansion: Bool
+    public let wasLiteral: Bool
+
+    public init(romanBuffer: String, committedText: String, wasShortcutExpansion: Bool, wasLiteral: Bool) {
+        self.romanBuffer = romanBuffer
+        self.committedText = committedText
+        self.wasShortcutExpansion = wasShortcutExpansion
+        self.wasLiteral = wasLiteral
+    }
+}
+
 /// Pure-Swift Romanized Nepali composing controller for iOS `UIInputViewController`.
 ///
 /// Enforces the Android `CompositionController` invariants adapted for `UITextDocumentProxy`:
@@ -80,12 +95,13 @@ public struct TrackpadCursorStepper: Equatable, Sendable {
 /// 3. Backspace inside a composition deletes 1 Roman letter and re-renders the preview cleanly
 ///    (or clears the preview when the last Roman letter is deleted).
 /// 4. Candidate strip is literal-first (Gboard order): typed Roman letters first, highlighted
-///    TinyLM top pick second, alternatives following.
+///    TinyLM top pick (or exact Text Replacement expansion) second, alternatives following.
 public final class RomanComposer {
     public private(set) var romanBuffer: String = ""
     public private(set) var displayedText: String = ""
     public private(set) var currentSuggestion: TlmSuggestion = TlmSuggestion(words: [], joins: [])
     public private(set) var keepsLatinCurrent: Bool = false
+    public private(set) var activeShortcutExpansion: String? = nil
     public var joinPadayog: Bool = true
     public var isRomanizedNepali: Bool = true
 
@@ -98,23 +114,33 @@ public final class RomanComposer {
         !romanBuffer.isEmpty
     }
 
-    /// Literal-first candidate strip: typed Roman letters first, highlighted TLM pick second, alternatives after.
+    /// Literal-first candidate strip: typed Roman letters first, highlighted Text Replacement expansion
+    /// or TinyLM top pick second, alternatives after.
     public var chips: [CandidateChip] {
         guard !romanBuffer.isEmpty else { return [] }
+        let shortcut = activeShortcutExpansion.flatMap { $0.isEmpty || $0 == romanBuffer ? nil : $0 }
         var out: [CandidateChip] = []
         out.append(CandidateChip(
             text: romanBuffer,
             isLiteral: true,
-            isPrimaryPick: keepsLatinCurrent || currentSuggestion.words.isEmpty,
+            isPrimaryPick: shortcut == nil && (keepsLatinCurrent || currentSuggestion.words.isEmpty),
             joinPrev: false
         ))
+        if let shortcut {
+            out.append(CandidateChip(
+                text: shortcut,
+                isLiteral: false,
+                isPrimaryPick: true,
+                joinPrev: false
+            ))
+        }
         for (idx, word) in currentSuggestion.words.enumerated() {
-            if word == romanBuffer { continue }
+            if word == romanBuffer || word == shortcut { continue }
             let join = idx < currentSuggestion.joins.count ? currentSuggestion.joins[idx] : false
             out.append(CandidateChip(
                 text: word,
                 isLiteral: false,
-                isPrimaryPick: !keepsLatinCurrent && idx == 0,
+                isPrimaryPick: shortcut == nil && !keepsLatinCurrent && idx == 0,
                 joinPrev: join
             ))
         }
@@ -136,17 +162,28 @@ public final class RomanComposer {
             proxy.insertText(letter)
             return
         }
+        activeShortcutExpansion = nil
         romanBuffer.append(letter)
         replaceDisplayed(with: romanBuffer, in: proxy)
     }
 
-    /// Applies an asynchronous TLM suggestion for the current `romanBuffer` in place.
-    public func applySuggestion(_ suggestion: TlmSuggestion, keepsLatin: Bool, forBuffer expectedBuffer: String, in proxy: TextDocumentSink) {
+    /// Applies an asynchronous TLM suggestion (and optional exact Text Replacement expansion)
+    /// for the current `romanBuffer` in place.
+    public func applySuggestion(
+        _ suggestion: TlmSuggestion,
+        keepsLatin: Bool,
+        shortcutExpansion: String? = nil,
+        forBuffer expectedBuffer: String,
+        in proxy: TextDocumentSink
+    ) {
         guard expectedBuffer == romanBuffer, !romanBuffer.isEmpty else { return }
         self.currentSuggestion = suggestion
         self.keepsLatinCurrent = keepsLatin
-        let best = bestPreviewForm()
-        replaceDisplayed(with: best, in: proxy)
+        let cleanedShortcut = shortcutExpansion?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.activeShortcutExpansion = (cleanedShortcut?.isEmpty == false && cleanedShortcut != romanBuffer) ? cleanedShortcut : nil
+        // Keep the literal shortcut visible in-field until Space or chip tap expands it.
+        let preview = activeShortcutExpansion != nil ? romanBuffer : bestPreviewForm()
+        replaceDisplayed(with: preview, in: proxy)
     }
 
     /// Handles Backspace cleanly: edits 1 Roman letter when composing, or deletes 1 character outside composition.
@@ -190,6 +227,7 @@ public final class RomanComposer {
             return false
         }
         romanBuffer.removeLast()
+        activeShortcutExpansion = nil
         if romanBuffer.isEmpty {
             replaceDisplayed(with: "", in: proxy)
             currentSuggestion = TlmSuggestion(words: [], joins: [])
@@ -204,15 +242,34 @@ public final class RomanComposer {
         return true
     }
 
-    /// Commits the current primary pick (or literal if `keepsLatinCurrent`) followed by `trailing` (e.g., `" "` or `"\n"`).
-    public func commitPrimary(trailing: String = "", in proxy: TextDocumentSink) {
+    /// Commits the current primary pick (Text Replacement expansion if active, otherwise TLM primary pick
+    /// or literal if `keepsLatinCurrent`) followed by `trailing` (e.g., `" "` or `"\n"`).
+    @discardableResult
+    public func commitPrimary(trailing: String = "", in proxy: TextDocumentSink) -> RomanCommitResult {
         guard isComposing else {
             if !trailing.isEmpty { proxy.insertText(trailing) }
-            return
+            return RomanCommitResult(romanBuffer: "", committedText: "", wasShortcutExpansion: false, wasLiteral: false)
+        }
+        let roman = romanBuffer
+        if let expansion = activeShortcutExpansion {
+            commitWord(expansion, joinPrev: false, trailing: trailing, in: proxy)
+            return RomanCommitResult(
+                romanBuffer: roman,
+                committedText: expansion,
+                wasShortcutExpansion: true,
+                wasLiteral: false
+            )
         }
         let word = bestPreviewForm()
+        let wasLiteral = keepsLatinCurrent || currentSuggestion.words.isEmpty
         let shouldJoin = joinPadayog && !keepsLatinCurrent && (currentSuggestion.joins.first == true)
         commitWord(word, joinPrev: shouldJoin, trailing: trailing, in: proxy)
+        return RomanCommitResult(
+            romanBuffer: roman,
+            committedText: word,
+            wasShortcutExpansion: false,
+            wasLiteral: wasLiteral
+        )
     }
 
     /// Commits a specific chip tapped by the user.
@@ -260,6 +317,7 @@ public final class RomanComposer {
         displayedText = ""
         currentSuggestion = TlmSuggestion(words: [], joins: [])
         keepsLatinCurrent = false
+        activeShortcutExpansion = nil
     }
 
     private func recordCommit(word: String, roman: String) {
