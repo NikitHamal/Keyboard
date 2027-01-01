@@ -248,6 +248,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         didSet {
             guard isSecureTextEntry != oldValue else { return }
             if isSecureTextEntry {
+                clearUndoAndCommitRevert()
                 cancelClipboardRefresh()
                 if showPasteChip {
                     showPasteChip = false
@@ -285,6 +286,8 @@ final class KeyboardExtensionViewModel: ObservableObject {
             refreshClipboardState()
         }
     }
+    @Published var swipeDeleteEnabled: Bool = true
+    @Published var undoSnapshot: UndoSnapshot? = nil
     @Published var isSettingsOpen: Bool = false
     @Published var isTrackpadMode: Bool = false
     @Published var transientCancelToken: UInt64 = 0
@@ -330,6 +333,8 @@ final class KeyboardExtensionViewModel: ObservableObject {
     private var supplementaryLexicon: SupplementaryLexiconIndex = .empty
     private var textReplacementUndo = TextReplacementUndoTracker()
     private var trackpadStepper = TrackpadCursorStepper(pointsPerCharacter: 10.0)
+    private var swipeDeleteStepper = SwipeDeleteStepper(pointsPerWord: 28.0)
+    private var undoSession = SwipeDeleteUndoSession()
     private var clipboardGate = ClipboardChipGate()
     private let activeTask: TaskBox
     private let loadTask: TaskBox
@@ -396,6 +401,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         self.devanagariNumerals = resolvedPreferences.devanagariNumerals
         self.autoCorrectionEnabled = resolvedPreferences.autoCorrectionEnabled
         self.defaultLanguageMode = resolvedPreferences.defaultLanguageMode
+        self.swipeDeleteEnabled = resolvedPreferences.swipeDeleteEnabled
         self.languageMode = resolvedErgonomics.languageMode
         self.page = resolvedErgonomics.activePage
         self.recentEmojis = resolvedPreferences.recentEmojis
@@ -510,16 +516,24 @@ final class KeyboardExtensionViewModel: ObservableObject {
         }
     }
 
+    func setSwipeDeleteEnabled(_ enabled: Bool) {
+        guard swipeDeleteEnabled != enabled else { return }
+        swipeDeleteEnabled = enabled
+        preferences.swipeDeleteEnabled = enabled
+    }
+
     func setDefaultLanguageMode(_ mode: InputLanguageMode) {
         guard defaultLanguageMode != mode else { return }
         defaultLanguageMode = mode
         preferences.defaultLanguageMode = mode
         clearAutoCorrectRevert(clearSuppression: true)
+        clearUndoAndCommitRevert()
         if composer.isComposing && controller != nil {
             commitCurrent(trailing: "")
         } else {
             clearEnglishPredictions()
         }
+        composer.clearLastCommitSnapshot()
         ergonomics.setPreferredLanguageMode(mode)
         syncFromErgonomics(preserveCapsLock: false)
     }
@@ -609,6 +623,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         if composer.isComposing && controller != nil {
             commitCurrent(trailing: "")
         }
+        clearUndoAndCommitRevert()
         ignoreNextTextChange = true
         proxySink.insertText(payload.text)
     }
@@ -648,7 +663,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         let shouldShow = clipboardGate.shouldShowChipFromCache(
             hasFullAccess: hasFullAccess,
             isSecureTextEntry: isSecureTextEntry,
-            hasActiveChips: !chips.isEmpty || pendingAutoCorrectRevert != nil
+            hasActiveChips: !chips.isEmpty || pendingAutoCorrectRevert != nil || undoSnapshot != nil
         )
         if showPasteChip != shouldShow {
             showPasteChip = shouldShow
@@ -665,7 +680,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
                 return
             }
         } else {
-            guard hasFullAccess, !isSecureTextEntry, chips.isEmpty, pendingAutoCorrectRevert == nil else {
+            guard hasFullAccess, !isSecureTextEntry, chips.isEmpty, pendingAutoCorrectRevert == nil, undoSnapshot == nil else {
                 cancelClipboardRefresh()
                 if showPasteChip {
                     showPasteChip = false
@@ -872,6 +887,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         textReplacementUndo.clear()
         ergonomics.resetSpaceTracking()
         clearAutoCorrectRevert(clearSuppression: true)
+        clearUndo()
         if composer.isComposing {
             commitCurrent(trailing: "")
         } else {
@@ -936,6 +952,9 @@ final class KeyboardExtensionViewModel: ObservableObject {
             defaultLanguageMode = preferences.defaultLanguageMode
             ergonomics.setPreferredLanguageMode(preferences.defaultLanguageMode)
             syncFromErgonomics(preserveCapsLock: true)
+        }
+        if swipeDeleteEnabled != preferences.swipeDeleteEnabled {
+            swipeDeleteEnabled = preferences.swipeDeleteEnabled
         }
         if recentEmojis != preferences.recentEmojis {
             recentEmojis = preferences.recentEmojis
@@ -1042,6 +1061,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         if composer.isComposing {
             commitCurrent(trailing: "")
         }
+        clearUndoAndCommitRevert()
         controller.handleInputModeList(from: view, with: event)
     }
 
@@ -1049,6 +1069,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         guard controller != nil else { return }
         stopBackspaceRepeat(refreshSuggestion: false)
         didBackspaceRepeat = false
+        clearUndo()
         haptics.keyPressed()
         handleBackspace()
 
@@ -1074,18 +1095,124 @@ final class KeyboardExtensionViewModel: ObservableObject {
         didBackspaceRepeat = false
     }
 
+    func performBackspaceTap() {
+        guard controller != nil else { return }
+        stopBackspaceRepeat(refreshSuggestion: false)
+        didBackspaceRepeat = false
+        clearUndo()
+        handleBackspace()
+    }
+
+    func beginBackspaceRepeat() {
+        guard controller != nil else { return }
+        stopBackspaceRepeat(refreshSuggestion: false)
+        clearUndoAndCommitRevert()
+        didBackspaceRepeat = true
+        performBackspaceRepeatTick()
+
+        let repeatTask = Task { [weak self] in
+            var tick = 0
+            while !Task.isCancelled {
+                // Smoothly accelerate from 100ms down to 45ms per tick.
+                let intervalMs = max(45, 100 - tick * 5)
+                try? await Task.sleep(nanoseconds: UInt64(intervalMs) * 1_000_000)
+                guard !Task.isCancelled, let self = self, self.controller != nil else { return }
+                self.performBackspaceRepeatTick()
+                tick += 1
+            }
+        }
+        backspaceRepeatTask.replace(with: repeatTask)
+    }
+
+    func endBackspaceRepeat() {
+        stopBackspaceRepeat(refreshSuggestion: didBackspaceRepeat)
+        didBackspaceRepeat = false
+    }
+
+    func beginSwipeDelete() {
+        guard controller != nil, swipeDeleteEnabled else { return }
+        stopBackspaceRepeat(refreshSuggestion: false)
+        didBackspaceRepeat = false
+        swipeDeleteStepper.reset()
+        ergonomics.resetSpaceTracking()
+        ergonomics.resetShiftTracking()
+        haptics.trackpadActivated()
+        performSwipeDeleteWordStep()
+    }
+
+    func updateSwipeDeleteDrag(deltaX: CGFloat) {
+        guard controller != nil, swipeDeleteEnabled else { return }
+        let steps = swipeDeleteStepper.consume(deltaX: Double(deltaX))
+        guard steps > 0 else { return }
+        for _ in 0..<steps {
+            performSwipeDeleteWordStep()
+        }
+    }
+
+    func endSwipeDelete() {
+        swipeDeleteStepper.reset()
+        undoSession.finishGesture()
+        let nextSnapshot = isSecureTextEntry ? nil : undoSession.snapshot
+        if undoSnapshot != nextSnapshot {
+            undoSnapshot = nextSnapshot
+        }
+        refreshSelectionState()
+        refreshClipboardState()
+        if languageMode == .english {
+            refreshEnglishAutoCapShift(preserveCapsLock: true)
+        }
+    }
+
+    func performUndo() {
+        guard controller != nil, !isSecureTextEntry else {
+            clearUndoAndCommitRevert()
+            return
+        }
+        guard let active = undoSession.consumeSnapshot(isSecureTextEntry: isSecureTextEntry) else {
+            clearUndo()
+            return
+        }
+        undoSnapshot = nil
+        ergonomics.resetSpaceTracking()
+        ergonomics.resetShiftTracking()
+        activeTask.cancel()
+        englishGeneration &+= 1
+        activeEnglishWord = nil
+        ignoreNextTextChange = true
+        let restored = TextEditingEngine.applyUndo(
+            active,
+            composer: composer,
+            in: proxySink,
+            isSecureTextEntry: isSecureTextEntry
+        )
+        if restored {
+            haptics.keyPressed()
+            chips = isSecureTextEntry ? [] : composer.chips
+            if languageMode == .english {
+                refreshEnglishAutoCapShift(preserveCapsLock: true)
+                if ergonomics.fieldProfile.allowsEnglishPredictions {
+                    scheduleEnglishPrediction()
+                }
+            }
+        }
+        refreshSelectionState()
+        refreshClipboardState()
+    }
+
     func beginTrackpadMode() {
         guard controller != nil else { return }
         textReplacementUndo.clear()
         ergonomics.resetSpaceTracking()
         ergonomics.resetShiftTracking()
         clearAutoCorrectRevert(clearSuppression: true)
+        clearUndo()
         if composer.isComposing {
             commitCurrent(trailing: "")
         } else {
             clearEnglishPredictions()
             _ = inference.beginKeystrokeGeneration()
         }
+        composer.clearLastCommitSnapshot()
         trackpadStepper.reset()
         isTrackpadMode = true
         haptics.trackpadActivated()
@@ -1095,6 +1222,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         guard controller != nil, isTrackpadMode else { return }
         let offset = trackpadStepper.consume(deltaX: Double(deltaX))
         guard offset != 0 else { return }
+        clearUndoAndCommitRevert()
         ignoreNextTextChange = true
         composer.moveCursor(byCharacterOffset: offset, in: proxySink)
         chips = composer.chips
@@ -1111,6 +1239,8 @@ final class KeyboardExtensionViewModel: ObservableObject {
         stopBackspaceRepeat(refreshSuggestion: false)
         stopEditingRepeat()
         didBackspaceRepeat = false
+        swipeDeleteStepper.reset()
+        clearUndoAndCommitRevert()
         endTrackpadMode()
         isSettingsOpen = false
         transientCancelToken &+= 1
@@ -1194,6 +1324,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         ergonomics.resetSpaceTracking()
         ergonomics.resetShiftTracking()
         clearAutoCorrectRevert(clearSuppression: true)
+        clearUndoAndCommitRevert()
         if composer.isComposing {
             let before = proxy.documentContextBeforeInput ?? ""
             if !before.hasSuffix(composer.displayedText) {
@@ -1233,6 +1364,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
             stopEditingRepeat()
             showClipboardSetupHint = false
             clearAutoCorrectRevert(clearSuppression: true)
+            clearUndo()
             if composer.isComposing {
                 commitCurrent(trailing: "")
             }
@@ -1247,6 +1379,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         case .toggleLanguage:
             ergonomics.resetSpaceTracking()
             clearAutoCorrectRevert(clearSuppression: true)
+            clearUndo()
             if composer.isComposing {
                 commitCurrent(trailing: "")
             } else {
@@ -1260,12 +1393,17 @@ final class KeyboardExtensionViewModel: ObservableObject {
             ergonomics.resetShiftTracking()
             clearAutoCorrectRevert(clearSuppression: true)
             commitCompositionIfNeeded()
+            clearUndoAndCommitRevert()
             controller?.advanceToNextInputMode()
         case .space:
             handleSpace()
         case .returnKey:
             ergonomics.resetSpaceTracking()
             ergonomics.resetShiftTracking()
+            clearUndo()
+            if !composer.isComposing {
+                composer.clearLastCommitSnapshot()
+            }
             if languageMode == .english {
                 clearAutoCorrectRevert(clearSuppression: false)
                 if let applied = applyEnglishAutoCorrectionIfNeeded(
@@ -1295,6 +1433,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
     func selectChip(_ chip: CandidateChip) {
         guard !isSecureTextEntry else { return }
         textReplacementUndo.clear()
+        clearUndo()
         if chip.isUtility {
             ergonomics.resetSpaceTracking()
             ergonomics.resetShiftTracking()
@@ -1320,6 +1459,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
             return
         case .english:
             clearAutoCorrectRevert(clearSuppression: true)
+            composer.clearLastCommitSnapshot()
             guard ergonomics.fieldProfile.allowsEnglishPredictions else {
                 clearEnglishPredictions()
                 return
@@ -1387,6 +1527,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
     private func toggleEmojiPage() {
         stopEditingRepeat()
         showClipboardSetupHint = false
+        clearUndo()
         ergonomics.resetSpaceTracking()
         clearAutoCorrectRevert(clearSuppression: true)
         if composer.isComposing {
@@ -1431,6 +1572,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         if composer.isComposing {
             commitCurrent(trailing: "")
         }
+        clearUndoAndCommitRevert()
         ignoreNextTextChange = true
         proxySink.insertText(emoji)
         haptics.keyPressed()
@@ -1442,7 +1584,9 @@ final class KeyboardExtensionViewModel: ObservableObject {
 
     private func handleSpace() {
         textReplacementUndo.clear()
-        if composer.isComposing {
+        clearUndo()
+        let wasComposing = composer.isComposing
+        if wasComposing {
             if allowsPersonalizationAndLexicon, composer.activeShortcutExpansion != nil {
                 let result = commitCurrent(trailing: " ")
                 ergonomics.resetSpaceTracking()
@@ -1457,69 +1601,77 @@ final class KeyboardExtensionViewModel: ObservableObject {
                 return
             }
             commitCurrent(trailing: "")
-        } else if languageMode == .english {
-            clearAutoCorrectRevert(clearSuppression: false)
-            let contextBefore = proxySink.documentContextBeforeInput
-            if allowsPersonalizationAndLexicon {
-                let shortcutMatch: (shortcut: String, expansion: String)? = {
-                    if let matched = supplementaryLexicon.matchingShortcutBeforeCursor(in: contextBefore) {
-                        return matched
-                    }
-                    if contextBefore == nil,
-                       let token = activeEnglishShortcutToken,
-                       let expansion = activeEnglishShortcutExpansion {
-                        return (shortcut: token, expansion: expansion)
-                    }
-                    return nil
-                }()
-                if let match = shortcutMatch {
-                    clearEnglishPredictions()
-                    ergonomics.resetSpaceTracking()
-                    ignoreNextTextChange = true
-                    if EnglishWordPredictor.replaceTrailingToken(
-                        match.shortcut,
-                        with: match.expansion,
-                        appendSpace: true,
-                        in: proxySink
-                    ) {
-                        textReplacementUndo.recordExpansion(
-                            originalShortcut: match.shortcut,
-                            expandedText: match.expansion,
-                            trailing: " "
-                        )
-                        autoCorrectState.clearSuppression()
-                        refreshEnglishAutoCapShift(preserveCapsLock: true)
-                        return
+        } else {
+            composer.clearLastCommitSnapshot()
+            if languageMode == .english {
+                clearAutoCorrectRevert(clearSuppression: false)
+                let contextBefore = proxySink.documentContextBeforeInput
+                if allowsPersonalizationAndLexicon {
+                    let shortcutMatch: (shortcut: String, expansion: String)? = {
+                        if let matched = supplementaryLexicon.matchingShortcutBeforeCursor(in: contextBefore) {
+                            return matched
+                        }
+                        if contextBefore == nil,
+                           let token = activeEnglishShortcutToken,
+                           let expansion = activeEnglishShortcutExpansion {
+                            return (shortcut: token, expansion: expansion)
+                        }
+                        return nil
+                    }()
+                    if let match = shortcutMatch {
+                        clearEnglishPredictions()
+                        ergonomics.resetSpaceTracking()
+                        ignoreNextTextChange = true
+                        if EnglishWordPredictor.replaceTrailingToken(
+                            match.shortcut,
+                            with: match.expansion,
+                            appendSpace: true,
+                            in: proxySink
+                        ) {
+                            textReplacementUndo.recordExpansion(
+                                originalShortcut: match.shortcut,
+                                expandedText: match.expansion,
+                                trailing: " "
+                            )
+                            autoCorrectState.clearSuppression()
+                            refreshEnglishAutoCapShift(preserveCapsLock: true)
+                            return
+                        }
                     }
                 }
-            }
-            let applied = applyEnglishAutoCorrectionIfNeeded(
-                trailingDelimiter: " ",
-                insertDelimiterWithReplacement: false
-            )
-            if allowsPersonalizationAndLexicon,
-               let committedWord = applied?.replacementWord ?? activeEnglishWord ?? EnglishWordPredictor.activeWord(beforeInput: contextBefore) {
-                personalDictionary.recordWord(committedWord)
-            }
-            clearEnglishPredictions()
-            ignoreNextTextChange = true
-            let didInsertPeriod = ergonomics.handleSpace(in: proxySink)
-            page = ergonomics.activePage
-            if let applied, !didInsertPeriod {
-                autoCorrectState.recordAutoCorrection(
-                    originalWord: applied.originalWord,
-                    replacementWord: applied.replacementWord,
-                    trailingDelimiter: " "
+                let applied = applyEnglishAutoCorrectionIfNeeded(
+                    trailingDelimiter: " ",
+                    insertDelimiterWithReplacement: false
                 )
-                pendingAutoCorrectRevert = autoCorrectState.pendingRevert
-            } else {
-                autoCorrectState.clearSuppression()
+                if allowsPersonalizationAndLexicon,
+                   let committedWord = applied?.replacementWord ?? activeEnglishWord ?? EnglishWordPredictor.activeWord(beforeInput: contextBefore) {
+                    personalDictionary.recordWord(committedWord)
+                }
+                clearEnglishPredictions()
+                ignoreNextTextChange = true
+                let didInsertPeriod = ergonomics.handleSpace(in: proxySink)
+                page = ergonomics.activePage
+                if let applied, !didInsertPeriod {
+                    autoCorrectState.recordAutoCorrection(
+                        originalWord: applied.originalWord,
+                        replacementWord: applied.replacementWord,
+                        trailingDelimiter: " "
+                    )
+                    pendingAutoCorrectRevert = autoCorrectState.pendingRevert
+                } else {
+                    autoCorrectState.clearSuppression()
+                }
+                refreshEnglishAutoCapShift(preserveCapsLock: true)
+                return
             }
-            refreshEnglishAutoCapShift(preserveCapsLock: true)
-            return
         }
         ignoreNextTextChange = true
-        _ = ergonomics.handleSpace(in: proxySink)
+        let insertedPeriod = ergonomics.handleSpace(in: proxySink)
+        if wasComposing && !insertedPeriod {
+            composer.appendTrailingToLastCommit(" ")
+        } else if insertedPeriod {
+            composer.clearLastCommitSnapshot()
+        }
         chips = []
         page = ergonomics.activePage
         switch languageMode {
@@ -1532,6 +1684,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
 
     private func handleCharacter(_ ch: String) {
         textReplacementUndo.clear()
+        clearUndo()
         let isAsciiLetter = ch.unicodeScalars.count == 1 && {
             let v = ch.unicodeScalars.first!.value
             return (v >= 0x41 && v <= 0x5A) || (v >= 0x61 && v <= 0x7A)
@@ -1590,6 +1743,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
             if composer.isComposing {
                 commitCurrent(trailing: ch)
             } else {
+                composer.clearLastCommitSnapshot()
                 ignoreNextTextChange = true
                 proxySink.insertText(ch)
             }
@@ -1683,9 +1837,45 @@ final class KeyboardExtensionViewModel: ObservableObject {
         lastEnglishPrediction = nil
         clearAutoCorrectRevert(clearSuppression: true)
         _ = inference.beginKeystrokeGeneration()
+        composer.clearLastCommitSnapshot()
         ignoreNextTextChange = true
         _ = composer.handleBackspace(in: proxySink, allowReopen: false)
         chips = isSecureTextEntry ? [] : composer.chips
+    }
+
+    private func performSwipeDeleteWordStep() {
+        activeTask.cancel()
+        englishGeneration &+= 1
+        activeEnglishWord = nil
+        _ = inference.beginKeystrokeGeneration()
+        ignoreNextTextChange = true
+        let deleted = TextEditingEngine.deleteWordBackward(composer: composer, in: proxySink)
+        chips = []
+        if !deleted.isEmpty {
+            haptics.alternateSelectionChanged()
+            undoSession.recordSwipeDeleted(deleted, isSecureTextEntry: isSecureTextEntry)
+            let nextSnapshot = isSecureTextEntry ? nil : undoSession.snapshot
+            if undoSnapshot != nextSnapshot {
+                undoSnapshot = nextSnapshot
+            }
+        } else if isSecureTextEntry {
+            clearUndo()
+        }
+        refreshSelectionState()
+        refreshClipboardState()
+    }
+
+    private func clearUndo() {
+        undoSession.clear()
+        if undoSnapshot != nil {
+            undoSnapshot = nil
+            refreshClipboardState()
+        }
+    }
+
+    private func clearUndoAndCommitRevert() {
+        composer.clearLastCommitSnapshot()
+        clearUndo()
     }
 
     private func stopBackspaceRepeat(refreshSuggestion: Bool) {
@@ -1738,6 +1928,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         activeEnglishShortcutExpansion = nil
         textReplacementUndo.clear()
         composer.resetState()
+        clearUndo()
         chips = []
     }
 

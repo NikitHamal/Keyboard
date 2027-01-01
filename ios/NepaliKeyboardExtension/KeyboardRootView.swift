@@ -399,7 +399,29 @@ struct KeyboardRootView: View {
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    if let revert = viewModel.pendingAutoCorrectRevert, !viewModel.isSecureTextEntry {
+                    if !viewModel.isSecureTextEntry, viewModel.undoSnapshot != nil {
+                        Button {
+                            viewModel.performUndo()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "arrow.uturn.backward")
+                                    .font(.system(size: metrics.isCompactHeight ? 12 : 13, weight: .semibold))
+                                Text("Undo")
+                                    .font(.system(size: metrics.chipFontSize, weight: .semibold))
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, metrics.isRegularPad ? 14 : 12)
+                            .padding(.vertical, metrics.isCompactHeight ? 4 : 6)
+                            .foregroundStyle(palette.primaryChipText)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(palette.primaryChipBackground)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Undo")
+                        .accessibilityHint("Restore deleted text")
+                    } else if let revert = viewModel.pendingAutoCorrectRevert, !viewModel.isSecureTextEntry {
                         Button {
                             viewModel.undoLastAutoCorrection()
                         } label: {
@@ -827,6 +849,28 @@ struct KeyboardRootView: View {
                     verticalPadding: cardVerticalPadding
                 )
 
+                Toggle(
+                    isOn: Binding(
+                        get: { viewModel.swipeDeleteEnabled },
+                        set: { viewModel.setSwipeDeleteEnabled($0) }
+                    )
+                ) {
+                    (Text("Swipe left on Backspace ")
+                        .foregroundColor(palette.keyText)
+                     + Text("(Delete whole words)")
+                        .foregroundColor(palette.subtleText))
+                        .font(.footnote)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .tint(palette.primaryChipBackground)
+                .padding(.horizontal, 12)
+                .padding(.vertical, cardVerticalPadding)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(palette.keyFace)
+                        .shadow(color: palette.keyShadow.opacity(0.35), radius: 0, x: 0, y: 1)
+                )
+
                 HStack(spacing: 4) {
                     Image(systemName: "checkmark.circle")
                         .font(.caption2)
@@ -992,6 +1036,37 @@ struct KeyboardRootView: View {
                                         viewModel.endTrackpadMode()
                                     }
                                 )
+                            } else if key.action == .backspace {
+                                BackspaceKeyView(
+                                    key: key,
+                                    palette: palette,
+                                    metrics: metrics,
+                                    width: keyWidth,
+                                    height: metrics.keyHeight,
+                                    swipeDeleteEnabled: viewModel.swipeDeleteEnabled,
+                                    cancelToken: viewModel.transientCancelToken,
+                                    onPressDown: {
+                                        viewModel.triggerKeyPressHaptic()
+                                    },
+                                    onTap: {
+                                        viewModel.performBackspaceTap()
+                                    },
+                                    onRepeatBegin: {
+                                        viewModel.beginBackspaceRepeat()
+                                    },
+                                    onRepeatEnd: {
+                                        viewModel.endBackspaceRepeat()
+                                    },
+                                    onSwipeDeleteBegin: {
+                                        viewModel.beginSwipeDelete()
+                                    },
+                                    onSwipeDeleteDrag: { deltaX in
+                                        viewModel.updateSwipeDeleteDrag(deltaX: deltaX)
+                                    },
+                                    onSwipeDeleteEnd: {
+                                        viewModel.endSwipeDelete()
+                                    }
+                                )
                             } else {
                                 let calloutAlignment = Self.calloutAlignment(
                                     forIndex: item.index,
@@ -1018,17 +1093,9 @@ struct KeyboardRootView: View {
                                         }
                                     },
                                     onPressDown: {
-                                        if key.action == .backspace {
-                                            viewModel.beginBackspacePress()
-                                        } else {
-                                            viewModel.triggerKeyPressHaptic()
-                                        }
+                                        viewModel.triggerKeyPressHaptic()
                                     },
-                                    onPressEnd: {
-                                        if key.action == .backspace {
-                                            viewModel.endBackspacePress()
-                                        }
-                                    },
+                                    onPressEnd: {},
                                     onTrigger: {
                                         viewModel.handleKey(key.action)
                                     },
@@ -1541,6 +1608,207 @@ private struct SpacebarKeyView: View {
     private func cancelHoldTimer() {
         holdTask?.cancel()
         holdTask = nil
+    }
+}
+
+private struct BackspaceKeyView: View {
+    let key: KeyboardKeyDef
+    let palette: KeyboardTheme.Palette
+    let metrics: KeyboardMetrics
+    let width: CGFloat
+    let height: CGFloat
+    let swipeDeleteEnabled: Bool
+    let cancelToken: UInt64
+    let onPressDown: () -> Void
+    let onTap: () -> Void
+    let onRepeatBegin: () -> Void
+    let onRepeatEnd: () -> Void
+    let onSwipeDeleteBegin: () -> Void
+    let onSwipeDeleteDrag: (CGFloat) -> Void
+    let onSwipeDeleteEnd: () -> Void
+
+    @State private var isPressed = false
+    @State private var isTracking = false
+    @State private var isRepeatActive = false
+    @State private var isSwipeDeleting = false
+    @State private var didExitBounds = false
+    @State private var startLocation: CGPoint = .zero
+    @State private var lastLocationX: CGFloat = 0
+    @State private var holdTask: Task<Void, Never>?
+
+    private let slop: CGFloat = 12
+    private let swipeActivationThreshold: CGFloat = 24
+    private let holdCancelDragDistance: CGFloat = 10
+
+    var body: some View {
+        let isHighlighted = isPressed || isRepeatActive || isSwipeDeleting
+        ZStack {
+            RoundedRectangle(cornerRadius: metrics.keyCornerRadius, style: .continuous)
+                .fill(isHighlighted ? palette.actionKeyFacePressed : palette.actionKeyFace)
+                .shadow(color: isHighlighted ? .clear : palette.keyShadow, radius: 0, x: 0, y: 1)
+
+            Image(systemName: isSwipeDeleting ? "delete.left.fill" : (key.systemImage ?? "delete.left"))
+                .font(.system(size: metrics.keySymbolFontSize, weight: isSwipeDeleting ? .semibold : .medium))
+                .foregroundStyle(isSwipeDeleting ? palette.primaryChipBackground : palette.keyText)
+        }
+        .frame(width: width, height: height)
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                .onChanged { value in
+                    let isInside = value.location.x >= -slop
+                        && value.location.x <= width + slop
+                        && value.location.y >= -slop
+                        && value.location.y <= height + slop
+
+                    if !isTracking {
+                        isTracking = true
+                        isPressed = true
+                        isRepeatActive = false
+                        isSwipeDeleting = false
+                        didExitBounds = false
+                        startLocation = value.location
+                        lastLocationX = value.location.x
+                        onPressDown()
+                        startHoldTimer()
+                        return
+                    }
+
+                    if isSwipeDeleting {
+                        let deltaX = value.location.x - lastLocationX
+                        lastLocationX = value.location.x
+                        onSwipeDeleteDrag(deltaX)
+                        return
+                    }
+
+                    if isRepeatActive {
+                        lastLocationX = value.location.x
+                        if !isInside {
+                            isRepeatActive = false
+                            isPressed = false
+                            didExitBounds = true
+                            onRepeatEnd()
+                        }
+                        return
+                    }
+
+                    let dx = value.location.x - startLocation.x
+                    let dy = value.location.y - startLocation.y
+                    lastLocationX = value.location.x
+
+                    if swipeDeleteEnabled
+                        && !didExitBounds
+                        && dx <= -swipeActivationThreshold
+                        && abs(dx) >= abs(dy) {
+                        cancelHoldTimer()
+                        isSwipeDeleting = true
+                        isPressed = true
+                        onSwipeDeleteBegin()
+                        return
+                    }
+
+                    // Cancel hold-to-repeat early when the finger starts sliding left so swipe-delete
+                    // never triggers accidental character repeat before crossing the threshold.
+                    if swipeDeleteEnabled && dx <= -holdCancelDragDistance {
+                        cancelHoldTimer()
+                    }
+
+                    let verticalInside = value.location.y >= -slop && value.location.y <= height + slop
+                    let allowLeftwardTravel = swipeDeleteEnabled && verticalInside && value.location.x < -slop
+
+                    if !isInside && !allowLeftwardTravel {
+                        cancelHoldTimer()
+                        isPressed = false
+                        didExitBounds = true
+                    } else if !isInside && allowLeftwardTravel {
+                        cancelHoldTimer()
+                        isPressed = false
+                    }
+                }
+                .onEnded { value in
+                    cancelHoldTimer()
+                    let isInside = value.location.x >= -slop
+                        && value.location.x <= width + slop
+                        && value.location.y >= -slop
+                        && value.location.y <= height + slop
+
+                    if isSwipeDeleting {
+                        isSwipeDeleting = false
+                        isPressed = false
+                        isTracking = false
+                        didExitBounds = false
+                        onSwipeDeleteEnd()
+                    } else if isRepeatActive {
+                        isRepeatActive = false
+                        isPressed = false
+                        isTracking = false
+                        didExitBounds = false
+                        onRepeatEnd()
+                    } else {
+                        let shouldFire = isPressed && !didExitBounds && isInside
+                        isPressed = false
+                        isTracking = false
+                        didExitBounds = false
+                        if shouldFire {
+                            onTap()
+                        }
+                    }
+                }
+        )
+        .onChange(of: cancelToken) { _ in
+            cancelTransientState()
+        }
+        .onChange(of: key.id) { _ in
+            cancelTransientState()
+        }
+        .onDisappear {
+            cancelTransientState()
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(key.accessibilityLabel)
+        .accessibilityValueIfPresent(key.accessibilityValue)
+        .accessibilityAddTraits(.isKeyboardKey)
+        .accessibilityAction {
+            onTap()
+        }
+    }
+
+    private func startHoldTimer() {
+        cancelHoldTimer()
+        holdTask = Task { @MainActor in
+            // Initial hold delay before character repeat starts (~400ms).
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard !Task.isCancelled,
+                  isTracking,
+                  isPressed,
+                  !didExitBounds,
+                  !isSwipeDeleting,
+                  !isRepeatActive else { return }
+            isRepeatActive = true
+            onRepeatBegin()
+        }
+    }
+
+    private func cancelHoldTimer() {
+        holdTask?.cancel()
+        holdTask = nil
+    }
+
+    private func cancelTransientState() {
+        cancelHoldTimer()
+        let wasSwipeDeleting = isSwipeDeleting
+        let wasRepeatActive = isRepeatActive
+        isSwipeDeleting = false
+        isRepeatActive = false
+        isPressed = false
+        isTracking = false
+        didExitBounds = false
+        if wasSwipeDeleting {
+            onSwipeDeleteEnd()
+        }
+        if wasRepeatActive {
+            onRepeatEnd()
+        }
     }
 }
 

@@ -28,6 +28,7 @@ public final class KeyboardPreferences: ObservableObject {
     public static let devanagariNumeralsKey = "nepali_keyboard_devanagari_numerals"
     public static let autoCorrectionKey = "nepali_keyboard_auto_correction"
     public static let defaultLanguageModeKey = "nepali_keyboard_default_language_mode"
+    public static let swipeDeleteKey = "nepali_keyboard_swipe_delete"
     public static let recentEmojisKey = "nepali_keyboard_recent_emojis"
     public static let maxRecentEmojis = 32
     private static let pendingLocalMigrationKeysKey = "nepali_keyboard_pending_local_migration_keys"
@@ -38,6 +39,7 @@ public final class KeyboardPreferences: ObservableObject {
         hapticsKey,
         devanagariNumeralsKey,
         defaultLanguageModeKey,
+        swipeDeleteKey,
     ]
 
     /// Resolves the `UserDefaults` backing store for the current Full Access state.
@@ -114,6 +116,13 @@ public final class KeyboardPreferences: ObservableObject {
         }
     }
 
+    @Published public var swipeDeleteEnabled: Bool {
+        didSet {
+            guard !isReloading else { return }
+            persistValue(swipeDeleteEnabled, forKey: Self.swipeDeleteKey)
+        }
+    }
+
     @Published public var recentEmojis: [String] {
         didSet {
             guard !isReloading else { return }
@@ -143,6 +152,7 @@ public final class KeyboardPreferences: ObservableObject {
         self.devanagariNumerals = Self.readDevanagariNumerals(from: defaults)
         self.autoCorrectionEnabled = Self.readAutoCorrectionEnabled(from: defaults)
         self.defaultLanguageMode = Self.readDefaultLanguageMode(from: defaults)
+        self.swipeDeleteEnabled = Self.readSwipeDeleteEnabled(from: defaults)
         self.recentEmojis = Self.readRecentEmojis(from: defaults)
     }
 
@@ -210,6 +220,7 @@ public final class KeyboardPreferences: ObservableObject {
         let nextDevanagariNumerals = Self.readDevanagariNumerals(from: defaults)
         let nextAutoCorrectionEnabled = Self.readAutoCorrectionEnabled(from: defaults)
         let nextDefaultLanguageMode = Self.readDefaultLanguageMode(from: defaults)
+        let nextSwipeDeleteEnabled = Self.readSwipeDeleteEnabled(from: defaults)
         let nextRecentEmojis = Self.readRecentEmojis(from: defaults)
         isReloading = true
         defer { isReloading = false }
@@ -233,6 +244,9 @@ public final class KeyboardPreferences: ObservableObject {
         }
         if defaultLanguageMode != nextDefaultLanguageMode {
             defaultLanguageMode = nextDefaultLanguageMode
+        }
+        if swipeDeleteEnabled != nextSwipeDeleteEnabled {
+            swipeDeleteEnabled = nextSwipeDeleteEnabled
         }
         if recentEmojis != nextRecentEmojis {
             recentEmojis = nextRecentEmojis
@@ -355,6 +369,13 @@ public final class KeyboardPreferences: ObservableObject {
 
     private static func readDefaultLanguageMode(from defaults: UserDefaults) -> InputLanguageMode {
         defaults.string(forKey: defaultLanguageModeKey).flatMap(InputLanguageMode.init(rawValue:)) ?? .romanizedNepali
+    }
+
+    private static func readSwipeDeleteEnabled(from defaults: UserDefaults) -> Bool {
+        if defaults.object(forKey: swipeDeleteKey) != nil {
+            return defaults.bool(forKey: swipeDeleteKey)
+        }
+        return true
     }
 
     private static func readRecentEmojis(from defaults: UserDefaults) -> [String] {
