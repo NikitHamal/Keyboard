@@ -57,6 +57,7 @@ public final class DictationHandoffStore {
     private static let stateKey = "nepali_keyboard_dictation_state"
     private static let sessionIDKey = "nepali_keyboard_dictation_session_id"
     private static let transcriptKey = "nepali_keyboard_dictation_pending_transcript"
+    private static let fullAccessVerifiedKey = "nepali_keyboard_full_access_verified"
 
     private let defaults: UserDefaults
     private let now: () -> Date
@@ -73,6 +74,25 @@ public final class DictationHandoffStore {
         guard let scheme = url.scheme?.lowercased(), scheme == urlScheme else { return false }
         let host = url.host?.lowercased() ?? ""
         return host == dictateHost || url.path.lowercased().contains(dictateHost)
+    }
+
+    /// Indicates whether the keyboard extension has verified Full Access by writing a marker
+    /// into the shared App Group container.
+    public var isFullAccessVerified: Bool {
+        defaults.bool(forKey: Self.fullAccessVerifiedKey)
+    }
+
+    /// Records that the keyboard extension has observed `hasFullAccess == true` and can read
+    /// pending dictation transcripts from the shared App Group container.
+    public func recordFullAccessVerified() {
+        if !defaults.bool(forKey: Self.fullAccessVerifiedKey) {
+            defaults.set(true, forKey: Self.fullAccessVerifiedKey)
+        }
+    }
+
+    /// Clears the verified Full Access marker from the shared App Group container.
+    public func clearFullAccessVerified() {
+        defaults.removeObject(forKey: Self.fullAccessVerifiedKey)
     }
 
     public var sessionState: DictationSessionState {
