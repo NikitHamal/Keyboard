@@ -1,11 +1,13 @@
 package np.com.nepalikeyboard.asr
 
 import android.content.Context
+import android.net.Uri
 import np.com.nepalikeyboard.ime.VoiceErrorCode
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
@@ -389,6 +391,179 @@ object AsrModelStore {
             errorCode = VoiceErrorCode.DOWNLOAD_NETWORK_ERROR,
             message = "Download failed after range reset",
         )
+    }
+
+    /**
+     * Imports `model.q8_0.gguf` from a Storage Access Framework document [uri],
+     * verifies its full-file SHA-256 digest against [expectedSha256] (when non-empty),
+     * and atomically promotes it into `filesDir/asr/<version>/`.
+     */
+    fun importModelFromUri(
+        context: Context,
+        uri: Uri,
+        version: String = MODEL_VERSION,
+        expectedSha256: String = MODEL_SHA256,
+        expectedSizeBytes: Long = MODEL_SIZE_BYTES,
+        onProgress: (copiedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+        isCancelled: () -> Boolean = { false },
+    ): File {
+        if (version == MODEL_VERSION) {
+            runCatching { modelDir(context, LEGACY_ONNX_VERSION).deleteRecursively() }
+        }
+        val inputStream = context.contentResolver.openInputStream(uri)
+            ?: throw IOException("Unable to open selected model file")
+        return inputStream.use { stream ->
+            importModelFromStream(
+                dir = modelDir(context, version),
+                inputStream = stream,
+                version = version,
+                expectedSha256 = expectedSha256,
+                expectedSizeBytes = expectedSizeBytes,
+                onProgress = onProgress,
+                isCancelled = isCancelled,
+            )
+        }
+    }
+
+    internal fun importModelFromStream(
+        dir: File,
+        inputStream: InputStream,
+        version: String = MODEL_VERSION,
+        expectedSha256: String = MODEL_SHA256,
+        expectedSizeBytes: Long = MODEL_SIZE_BYTES,
+        onProgress: (copiedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+        isCancelled: () -> Boolean = { false },
+    ): File = importFileFromStream(
+        dir = dir,
+        target = File(dir, ShrotaAsrEngine.MODEL_FILE),
+        marker = File(dir, ".ready"),
+        version = version,
+        inputStream = inputStream,
+        expectedSha256 = expectedSha256,
+        expectedSizeBytes = expectedSizeBytes,
+        onProgress = onProgress,
+        isCancelled = isCancelled,
+    )
+
+    /**
+     * Imports `aed.q8_0.gguf` from a Storage Access Framework document [uri],
+     * verifies its full-file SHA-256 digest against [expectedSha256] (when non-empty),
+     * and atomically promotes it into `filesDir/asr/<version>/`.
+     */
+    fun importAedFromUri(
+        context: Context,
+        uri: Uri,
+        version: String = MODEL_VERSION,
+        fileName: String = AED_FILE,
+        expectedSha256: String = AED_SHA256,
+        expectedSizeBytes: Long = AED_SIZE_BYTES,
+        onProgress: (copiedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+        isCancelled: () -> Boolean = { false },
+    ): File {
+        val inputStream = context.contentResolver.openInputStream(uri)
+            ?: throw IOException("Unable to open selected accuracy boost file")
+        return inputStream.use { stream ->
+            importAedFromStream(
+                dir = modelDir(context, version),
+                inputStream = stream,
+                version = version,
+                fileName = fileName,
+                expectedSha256 = expectedSha256,
+                expectedSizeBytes = expectedSizeBytes,
+                onProgress = onProgress,
+                isCancelled = isCancelled,
+            )
+        }
+    }
+
+    internal fun importAedFromStream(
+        dir: File,
+        inputStream: InputStream,
+        version: String = MODEL_VERSION,
+        fileName: String = AED_FILE,
+        expectedSha256: String = AED_SHA256,
+        expectedSizeBytes: Long = AED_SIZE_BYTES,
+        onProgress: (copiedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+        isCancelled: () -> Boolean = { false },
+    ): File = importFileFromStream(
+        dir = dir,
+        target = File(dir, fileName),
+        marker = File(dir, ".aed.ready"),
+        version = version,
+        inputStream = inputStream,
+        expectedSha256 = expectedSha256,
+        expectedSizeBytes = expectedSizeBytes,
+        onProgress = onProgress,
+        isCancelled = isCancelled,
+    )
+
+    internal fun importFileFromStream(
+        dir: File,
+        target: File,
+        marker: File,
+        version: String,
+        inputStream: InputStream,
+        expectedSha256: String,
+        expectedSizeBytes: Long,
+        onProgress: (copiedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+        isCancelled: () -> Boolean = { false },
+    ): File {
+        dir.mkdirs()
+        val tmpFile = File(dir, "${target.name}.import.tmp")
+        runCatching { if (tmpFile.exists()) tmpFile.delete() }
+        try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            val buffer = ByteArray(64 * 1024)
+            var copied = 0L
+            var lastReported = 0L
+            onProgress(0L, expectedSizeBytes)
+
+            FileOutputStream(tmpFile, false).use { output ->
+                while (true) {
+                    if (isCancelled()) {
+                        throw CancellationException("Model import cancelled")
+                    }
+                    val read = inputStream.read(buffer)
+                    if (read < 0) break
+                    if (read == 0) continue
+                    output.write(buffer, 0, read)
+                    digest.update(buffer, 0, read)
+                    copied += read
+                    if (copied - lastReported >= PROGRESS_EMIT_STEP_BYTES) {
+                        lastReported = copied
+                        onProgress(copied, maxOf(expectedSizeBytes, copied))
+                    }
+                }
+                output.flush()
+            }
+
+            if (isCancelled()) {
+                throw CancellationException("Model import cancelled")
+            }
+            if (copied <= 0L) {
+                throw AsrDownloadException(
+                    errorCode = VoiceErrorCode.DOWNLOAD_INTEGRITY_FAILED,
+                    message = "Selected model file is empty",
+                )
+            }
+            onProgress(copied, copied)
+
+            val actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
+            if (expectedSha256.isNotBlank() && !actualSha256.equals(expectedSha256, ignoreCase = true)) {
+                throw AsrDownloadException(
+                    errorCode = VoiceErrorCode.DOWNLOAD_INTEGRITY_FAILED,
+                    message = "Imported model failed SHA-256 integrity check",
+                )
+            }
+
+            val promoted = promoteTempFile(tmpFile, target, marker, version)
+            // Clear any stale partial network download now that a verified file is installed.
+            runCatching { File(dir, "${target.name}.tmp").delete() }
+            return promoted
+        } catch (error: Throwable) {
+            runCatching { tmpFile.delete() }
+            throw error
+        }
     }
 
     internal fun parseContentRangeTotal(contentRange: String?): Long? {

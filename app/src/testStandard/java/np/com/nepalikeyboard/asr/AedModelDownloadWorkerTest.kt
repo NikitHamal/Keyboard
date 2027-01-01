@@ -196,7 +196,6 @@ class AedModelDownloadWorkerTest {
         assertFalse(connected.isWaitingForWifi(wifiOnlyFallback = true))
         assertTrue(connected.isWaitingForNetwork(wifiOnlyFallback = true))
     }
-
     private fun workInfo(
         state: WorkInfo.State,
         outputData: Data = Data.EMPTY,
