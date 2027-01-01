@@ -254,7 +254,8 @@
 
     <!-- Privacy -->
     <string name="privacy_title">तपाईंको डेटा</string>
-    <string name="privacy_no_internet">टाइपिङ, सुझाव, लेखन उपकरण र भ्वाइस पहिचान सबै तपाईंको फोनमै चल्छन्, कुनै डेटा संकलन हुँदैन। ऐच्छिक नेपाली भ्वाइस मोडेल एकपटक डाउनलोड गर्दा मात्र इन्टरनेट प्रयोग हुन्छ।</string>
+    <string name="privacy_no_internet">टाइपिङ, सुझाव, लेखन उपकरण र भ्वाइस पहिचान सबै तपाईंको फोनमै चल्छन्, कुनै डेटा संकलन हुँदैन। ऐच्छिक नेपाली भ्वाइस मोडेल Hugging Face बाट एकपटक HTTPS मार्फत डाउनलोड गर्दा मात्र इन्टरनेट प्रयोग हुन्छ।</string>
+    <string name="privacy_no_internet_offline">यो अफलाइन संस्करणमा इन्टरनेट अनुमति शून्य छ—एन्ड्रोइडले नै यसले इन्टरनेट चलाउन नसक्ने प्रमाणित गर्छ। टाइपिङ, सुझाव, लेखन उपकरण, हस्तलेखन र आवाज पहिचान सबै १००%% यही फोनमै चल्छन्। आवाज मोडेल स्थानीय फाइलबाट आयात गर्न सकिन्छ।</string>
     <string name="privacy_on_device">यही फोनमा सुरक्षित</string>
     <string name="privacy_no_retention">सेभ गरिएका शब्द, सिकेका हिज्जे, क्लिपबोर्ड इतिहास र भर्खरका इमोजी यहीँ रहन्छन्। अभ्यास पाठ बाहिर निस्कँदा मेटिन्छ।</string>
     <string name="privacy_secure_fields">पासवर्ड र अन्य गोप्य बक्समा सुझाव, सिकाइ र क्लिपबोर्ड स्वतः बन्द रहन्छन्।</string>
@@ -416,4 +417,17 @@
     <string name="voice_keep_english_chip_off">EN: बन्द</string>
     <string name="voice_revert_to_nepali">नेपालीमा फर्काउनुहोस्</string>
     <string name="voice_restore_english">अङ्ग्रेजीमा राख्नुहोस्</string>
+    <string name="home_privacy_offline">इन्टरनेट पहुँच छैन</string>
+    <string name="home_privacy_detail_offline">इन्टरनेट अनुमति नभएको अफलाइन संस्करण।</string>
+    <string name="voice_settings_summary_offline">अफलाइन नेपाली आवाज मोडेल, स्थानीय फाइल आयात र भण्डारण</string>
+    <string name="voice_model_status_not_installed">अहिलेसम्म स्थापना भएको छैन। आफ्नो फोनबाट model.q8_0.gguf आयात गर्नुहोस्।</string>
+    <string name="voice_accuracy_status_not_installed">अहिलेसम्म स्थापना भएको छैन। आफ्नो फोनबाट aed.q8_0.gguf आयात गर्नुहोस्।</string>
+    <string name="voice_model_import_action">स्थानीय फाइल आयात (model.q8_0.gguf)</string>
+    <string name="voice_accuracy_import_action">स्थानीय फाइल आयात (aed.q8_0.gguf)</string>
+    <string name="voice_model_importing">फाइल आयात र प्रमाणित हुँदैछ… %1$s</string>
+    <string name="voice_model_imported">आवाज मोडेल आयात र प्रमाणित भयो</string>
+    <string name="voice_accuracy_imported">सटीकता वृद्धि आयात र प्रमाणित भयो</string>
+    <string name="voice_import_error_integrity">फाइल प्रमाणीकरण असफल भयो। कृपया सही र नबिग्रिएको %1$s फाइल छान्नुहोस्।</string>
+    <string name="voice_import_error_read">छानिएको फाइल पढ्न सकिएन। कृपया फेरि प्रयास गर्नुहोस्।</string>
+    <string name="voice_offline_panel_body">आवाज मोडेल स्थापना भएको छैन। अफलाइन आवाज टाइप खोल्न सेटिङमा गई model.q8_0.gguf आयात गर्नुहोस्।</string>
 </resources>
