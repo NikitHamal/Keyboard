@@ -161,18 +161,60 @@ public enum EnglishWordPredictor {
     }
 
     /// Builds ranked `CandidateChip` items for the English candidate strip:
-    /// the literal typed word first, followed by case-matched, deduplicated completions and spelling guesses.
+    /// the literal typed word first, followed by an optional exact Text Replacement expansion,
+    /// case-preserved Contact names / personal words, and case-matched, deduplicated completions and spelling guesses.
     public static func buildChips(
         for typedWord: String,
         completions: [String],
         guesses: [String],
-        maxChips: Int = defaultMaxChips
+        maxChips: Int = defaultMaxChips,
+        shortcutExpansion: String? = nil,
+        preserveCaseCandidates: [String] = [],
+        suppressGuesses: Bool = false,
+        wordBoost: ((String) -> Int)? = nil
     ) -> [CandidateChip] {
         guard !typedWord.isEmpty, maxChips > 0 else { return [] }
 
-        var seenLowercased: Set<String> = [typedWord.lowercased(with: posixLocale)]
+        let typedLower = typedWord.lowercased(with: posixLocale)
+        var seenLowercased: Set<String> = [typedLower]
+        var seenPreservedCandidates: Set<String> = []
         var rankedCandidates: [String] = []
         let maxCandidates = max(0, maxChips - 1)
+
+        if let rawShortcut = shortcutExpansion?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawShortcut.isEmpty,
+           rawShortcut != typedWord,
+           rankedCandidates.count < maxCandidates {
+            rankedCandidates.append(rawShortcut)
+            let shortcutKey = rawShortcut.lowercased(with: posixLocale)
+            seenLowercased.insert(shortcutKey)
+            seenPreservedCandidates.insert(shortcutKey)
+        }
+
+        for raw in preserveCaseCandidates {
+            guard rankedCandidates.count < maxCandidates else { break }
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, trimmed != typedWord else { continue }
+            let key = trimmed.lowercased(with: posixLocale)
+            guard seenPreservedCandidates.insert(key).inserted else { continue }
+            seenLowercased.insert(key)
+            rankedCandidates.append(trimmed)
+        }
+
+        let orderedCompletions: [String]
+        if let wordBoost {
+            orderedCompletions = completions.enumerated()
+                .map { (idx: $0.offset, word: $0.element, boost: wordBoost($0.element)) }
+                .sorted { lhs, rhs in
+                    if lhs.boost != rhs.boost {
+                        return lhs.boost > rhs.boost
+                    }
+                    return lhs.idx < rhs.idx
+                }
+                .map(\.word)
+        } else {
+            orderedCompletions = completions
+        }
 
         func appendCandidates(_ source: [String]) {
             for raw in source {
@@ -185,8 +227,10 @@ public enum EnglishWordPredictor {
             }
         }
 
-        appendCandidates(completions)
-        appendCandidates(guesses)
+        appendCandidates(orderedCompletions)
+        if !suppressGuesses {
+            appendCandidates(guesses)
+        }
 
         var chips: [CandidateChip] = []
         chips.reserveCapacity(1 + rankedCandidates.count)
@@ -205,6 +249,53 @@ public enum EnglishWordPredictor {
             ))
         }
         return chips
+    }
+
+    /// Replaces an exact trailing token immediately before the cursor (such as a Text Replacement
+    /// shortcut like `"omw"` or `"@@"`) with `replacement` plus an optional trailing space.
+    @discardableResult
+    public static func replaceTrailingToken(
+        _ token: String,
+        with replacement: String,
+        appendSpace: Bool = true,
+        in proxy: TextDocumentSink
+    ) -> Bool {
+        guard !token.isEmpty else { return false }
+        let trailing = appendSpace ? " " : ""
+
+        if let before = proxy.documentContextBeforeInput {
+            guard before.scalarEnds(with: token) else {
+                return false
+            }
+            if replacement == token {
+                if !trailing.isEmpty {
+                    proxy.insertText(trailing)
+                }
+                return true
+            }
+            let scalarCount = token.unicodeScalars.count
+            let expectedPrefix = before.dropLastScalars(scalarCount)
+            deleteWordSuffix(
+                scalarCount: scalarCount,
+                before: before,
+                expectedPrefix: expectedPrefix,
+                in: proxy
+            )
+            proxy.insertText(replacement + trailing)
+            return true
+        }
+
+        if replacement == token {
+            if !trailing.isEmpty {
+                proxy.insertText(trailing)
+            }
+            return true
+        }
+        for _ in 0..<token.unicodeScalars.count {
+            proxy.deleteBackward()
+        }
+        proxy.insertText(replacement + trailing)
+        return true
     }
 
     /// Replaces the active English word immediately before the cursor with `replacement` (plus an optional

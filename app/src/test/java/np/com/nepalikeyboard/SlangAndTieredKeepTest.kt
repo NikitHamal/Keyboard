@@ -640,13 +640,23 @@ class SlangAndTieredKeepTest {
             "20wota" to "२०वटा",
             "2din" to "२दिन",
             "5baje" to "५बजे",
+            "7arba" to "७अर्ब",
+            "18khoka" to "१८खोका",
+            "5lakh" to "५लाख",
+            "50hajar" to "५०हजार",
+            "3barsa" to "३वर्ष",
+            "2082ma" to "२०८२मा",
+            "100jana" to "१००जना",
         )
         for ((rom, want) in positive) {
             assertEquals("Expected $rom -> $want", want, engine.transliterate(rom))
         }
 
         // Negative guardrails stay in Latin
-        val negative = listOf("6am", "6AM", "6pm", "v6", "i6", "a6", "ipv6", "mp3", "4k", "50k", "15k", "12months")
+        val negative = listOf(
+            "6am", "6AM", "6pm", "v6", "i6", "a6", "ipv6", "mp3", "4k", "50k", "15k", "300k",
+            "12months", "5g", "100mb", "1st", "2nd", "3rd", "1080p", "0ta", "500mA",
+        )
         for (tok in negative) {
             assertEquals("Expected $tok to remain Latin", tok, engine.transliterate(tok))
         }
