@@ -563,7 +563,7 @@ data class Params(
     val oov: Double = 0.0, val oovConf: Double = 0.0, val confLp: Double = -0.3, val fmin: Int = 0,
     val gateK: Double = 0.0, val gateD: Double = 1.0, val gateHm: Double = 1.0, val genMax: Int = 0, val genPen: Double = 0.0,
     val shTau: Double = Double.NaN, val shAtt: Double = 0.0, val shBeam: Double = Double.NaN, val shLock: Double = 15.0,
-    val altPen: Double = 1.5, val dfloor: Double = -4.0,
+    val altPen: Double = 1.5, val dfloor: Double = -1.5,
     val ftLam: Double = 0.6, val ftUnk: Double = -1.5, val ftCmp: Double = -1.5, val ftCmin: Int = 500, val ftLex: Double = 0.0, val ftOff: Double = 0.0, val ftGate: Double = 0.0, val ftGap: Double = 1.5,
 )
 
@@ -617,9 +617,9 @@ private val ALT_SIX_N_RE = Regex("6(?=[nN])")
 private val ALT_SIX_TRAIL_RE = Regex("([A-Za-z]{2,})6$")
 private val NEPALI_6_RE = Regex("^(?:[A-Za-z]*6[aeiouAEIOUnN][A-Za-z'\u2019]*|[A-Za-z]{2,}6)$")
 private val NEPALI_6_EXCL = setOf("6am", "ipv6")
-private val NEPALI_NUM_SUF_RE = Regex("^[1-9][0-9]?(?:tai|ta|ota|otai|wata|watai|wota|wotai|jana|janai|din|baje)$", RegexOption.IGNORE_CASE)
+private val NEPALI_NUM_SUF_RE = Regex("^([1-9][0-9]*)(tai|ta|ota|otai|wata|watai|wota|wotai|jana|janai|arba|arab|kharba|kharab|karod|crore|lakh|laakh|hajar|hajaar|khoka|rupiya|paisa|din|baje|ghanta|hapta|mahina|barsa|barsha|sal|saal|gate|gatey|ma|mai|ko|ka|ki|le|lai|bata|dekhi|samma|sanga|tira)$", RegexOption.IGNORE_CASE)
 private val NEPALI_NUM_WORD_RE = Regex("^([1-9])(tai|ta|ota|otai|wata|watai|wota|wotai|jana|janai)$", RegexOption.IGNORE_CASE)
-private val NEPALI_NUM_SPLIT_RE = Regex("^([1-9][0-9]?)(din|baje)$|^([1-9][0-9])(tai|ta|ota|otai|wata|watai|wota|wotai|jana|janai)$", RegexOption.IGNORE_CASE)
+private val NEPALI_NUM_SPLIT_RE = Regex("^([1-9][0-9]*)(arba|arab|kharba|kharab|karod|crore|lakh|laakh|hajar|hajaar|khoka|rupiya|paisa|din|baje|ghanta|hapta|mahina|barsa|barsha|sal|saal|gate|gatey|ma|mai|ko|ka|ki|le|lai|bata|dekhi|samma|sanga|tira)$|^([1-9][0-9]+)(tai|ta|ota|otai|wata|watai|wota|wotai|jana|janai)$", RegexOption.IGNORE_CASE)
 private val NEPALI_NUM_WORDS = mapOf('1' to "ek", '2' to "dui", '3' to "tin", '4' to "char", '5' to "panch", '6' to "chha", '7' to "sat", '8' to "aath", '9' to "nau")
 private val NEPALI_NUM_SPLIT_MAP = mapOf(
     "ta" to "टा", "tai" to "टै",
@@ -628,12 +628,25 @@ private val NEPALI_NUM_SPLIT_MAP = mapOf(
     "wota" to "वटा", "wotai" to "वटै",
     "jana" to "जना", "janai" to "जनै",
     "din" to "दिन", "baje" to "बजे",
+    "barsa" to "वर्ष", "barsha" to "वर्ष",
+    "ma" to "मा", "mai" to "मै",
+    "ko" to "को", "ka" to "का", "ki" to "की",
+    "le" to "ले", "lai" to "लाई",
 )
+
+private fun isNepaliNumSuf(w: String): Boolean {
+    val m = NEPALI_NUM_SUF_RE.matchEntire(w) ?: return false
+    val rawSuf = m.groupValues[2]
+    if (rawSuf.lowercase() == "ma" && rawSuf != "ma" && rawSuf != "MA") return false
+    return true
+}
 
 private fun splitNepaliNumSuf(w: String): Pair<String, String>? {
     val m = NEPALI_NUM_SPLIT_RE.matchEntire(w) ?: return null
     val d1 = m.groupValues[1]
-    return if (d1.isNotEmpty()) d1 to m.groupValues[2].lowercase() else m.groupValues[3] to m.groupValues[4].lowercase()
+    val (digits, rawSuf) = if (d1.isNotEmpty()) d1 to m.groupValues[2] else m.groupValues[3] to m.groupValues[4]
+    if (rawSuf.lowercase() == "ma" && rawSuf != "ma" && rawSuf != "MA") return null
+    return digits to rawSuf.lowercase()
 }
 private val WORD_RE = Regex("^(?:[0-9]+(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_'\u2019]*$")
 private val EN_CONTRACTION_RE = Regex("^(?:[a-z]+n't+|[a-z]+'(?:s+|m+|re+|ve+|ll+|d+)|y'a+ll+)$")
@@ -1064,7 +1077,7 @@ class HybridEngine(
         if (!WORD_RE.matches(t)) return false
         val norm = t.replace('\u2019', '\'')
         if (keepsLatin(t)) return false
-        if (norm.any { it.isDigit() } && !((NEPALI_6_RE.matches(norm) && norm.lowercase() !in NEPALI_6_EXCL) || NEPALI_NUM_SUF_RE.matches(norm) || keepStemSplit(norm) != null)) return false
+        if (norm.any { it.isDigit() } && !((NEPALI_6_RE.matches(norm) && norm.lowercase() !in NEPALI_6_EXCL) || isNepaliNumSuf(norm) || keepStemSplit(norm) != null)) return false
         return true
     }
 

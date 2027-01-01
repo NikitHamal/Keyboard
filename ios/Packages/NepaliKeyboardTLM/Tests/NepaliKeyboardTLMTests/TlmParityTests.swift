@@ -1528,6 +1528,138 @@ final class TlmParityTests: XCTestCase {
         }
     }
 
+    func testStepCausalBatchAndScoreParity() throws {
+        let dir = Self.assetsDirURL()
+        let cfg = try JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("config.json"))) as! [String: Any]
+        let vocab = try JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("vocab.json"))) as! [String: Any]
+        let m = cfg["cfg"] as! [String: Any]
+        let srcVocab = vocab["src"] as! [String]
+        let tgtVocab = vocab["tgt"] as! [String]
+
+        let s2sData = try Data(contentsOf: dir.appendingPathComponent("s2s.q8_0.gguf"), options: .mappedIfSafe)
+        let s2sWeights = try TlmWeights(data: s2sData)
+        let net = try TlmSeq2Seq(
+            weights: s2sWeights,
+            d: m["d"] as! Int,
+            heads: m["h"] as! Int,
+            nEnc: m["enc"] as! Int,
+            nDec: m["dec"] as! Int,
+            nTgt: tgtVocab.count
+        )
+        let neural = try SwiftNeural(
+            data: s2sData,
+            vocabSrc: srcVocab,
+            vocabTgt: tgtVocab,
+            maxSrc: cfg["max_src"] as! Int,
+            d: m["d"] as! Int,
+            heads: m["h"] as! Int,
+            nEnc: m["enc"] as! Int,
+            nDec: m["dec"] as! Int,
+            lower: srcVocab.count < 50
+        )
+
+        var t2iScalar: [UnicodeScalar: Int] = [:]
+        for (i, tok) in tgtVocab.enumerated() {
+            if tok.unicodeScalars.count == 1, let sc = tok.unicodeScalars.first {
+                t2iScalar[sc] = i
+            }
+        }
+        func tokenizeTgt(_ cand: String) -> [Int] {
+            var a = [1]
+            for sc in cand.unicodeScalars {
+                a.append(t2iScalar[sc]!)
+            }
+            a.append(2)
+            return a
+        }
+        func referenceSequentialScore(_ enc: TlmSeq2Seq.Enc, cands: [String]) -> [Float] {
+            let r = net.newScr()
+            var stepOut = [Float](repeating: 0, count: net.nTgt)
+            return cands.map { cand in
+                let t = tokenizeTgt(cand)
+                let st = net.newDec()
+                var total: Float = 0
+                for j in 0..<(t.count - 1) {
+                    net.step(enc, st, token: t[j], pos: j, r, out: &stepOut)
+                    total += stepOut[t[j + 1]]
+                }
+                return total
+            }
+        }
+
+        // 1. Direct TlmSeq2Seq.stepCausalBatch vs sequential TlmSeq2Seq.step (full, split prefix+suffix, and single-token).
+        let encAny = try neural.encode(word: "prabidhiharu", lang: "ne")
+        let enc = encAny as! TlmSeq2Seq.Enc
+        let fullTokens = tokenizeTgt("प्रविधिहरू")
+        let steps = fullTokens.count - 1
+        let nTgt = net.nTgt
+
+        let refScr = net.newScr()
+        let refDec = net.newDec()
+        var refLp = [Float](repeating: 0, count: steps * nTgt)
+        var stepOut = [Float](repeating: 0, count: nTgt)
+        for j in 0..<steps {
+            net.step(enc, refDec, token: fullTokens[j], pos: j, refScr, out: &stepOut)
+            for v in 0..<nTgt {
+                refLp[j * nTgt + v] = stepOut[v]
+            }
+        }
+
+        // Full sequence in one stepCausalBatch call.
+        let fullScr = net.newScr()
+        let fullDec = net.newDec()
+        var fullLp = [Float](repeating: 0, count: steps * nTgt)
+        try net.stepCausalBatch(enc, fullDec, tokens: fullTokens, tokenOffset: 0, startPos: 0, count: steps, fullScr, out: &fullLp, outOffset: 0)
+        for idx in 0..<(steps * nTgt) {
+            XCTAssertEqual(fullLp[idx], refLp[idx], accuracy: 1e-4, "stepCausalBatch full mismatch at \(idx)")
+        }
+
+        // Split prefix (3 tokens) + suffix (remaining tokens) reusing KV cache.
+        let splitAt = 3
+        let splitScr = net.newScr()
+        let splitDec = net.newDec()
+        var splitLp = [Float](repeating: 0, count: steps * nTgt)
+        try net.stepCausalBatch(enc, splitDec, tokens: fullTokens, tokenOffset: 0, startPos: 0, count: splitAt, splitScr, out: &splitLp, outOffset: 0)
+        try net.stepCausalBatch(enc, splitDec, tokens: fullTokens, tokenOffset: splitAt, startPos: splitAt, count: steps - splitAt, splitScr, out: &splitLp, outOffset: splitAt * nTgt)
+        for idx in 0..<(steps * nTgt) {
+            XCTAssertEqual(splitLp[idx], refLp[idx], accuracy: 1e-4, "stepCausalBatch split mismatch at \(idx)")
+        }
+
+        // Single-token causal batch (count = 1).
+        let singleScr = net.newScr()
+        let singleDec = net.newDec()
+        var singleLp = [Float](repeating: 0, count: nTgt)
+        try net.stepCausalBatch(enc, singleDec, tokens: fullTokens, tokenOffset: 0, startPos: 0, count: 1, singleScr, out: &singleLp, outOffset: 0)
+        for v in 0..<nTgt {
+            XCTAssertEqual(singleLp[v], refLp[v], accuracy: 1e-4, "stepCausalBatch single-token mismatch at \(v)")
+        }
+
+        // 2. SwiftNeural.score parity across shared-prefix (including duplicate & prefix rem==0), disjoint, and single-token candidates.
+        let sharedPrefixCands = ["प्रविधिहरू", "प्रविधि", "प्रविधिहरु", "प्रविधिमा", "प्रविधि", "प्रविधिहरूको"]
+        let disjointCands = ["नेपाल", "काठमाडौँ", "नमस्ते", "व्याकरण"]
+        let singleTokenCands = ["म", "क", "न", "म"]
+
+        for (label, cands) in [
+            ("shared-prefix", sharedPrefixCands),
+            ("disjoint", disjointCands),
+            ("single-token", singleTokenCands),
+        ] {
+            let expected = referenceSequentialScore(enc, cands: cands)
+            let actual = try neural.score(enc: encAny, cands: cands)
+            XCTAssertEqual(actual.count, expected.count)
+            for i in 0..<cands.count {
+                XCTAssertEqual(actual[i], expected[i], accuracy: 1e-4, "\(label) candidate \(cands[i]) score mismatch")
+            }
+        }
+
+        // 3. Cancellation check via stale closure.
+        neural.stale = { true }
+        defer { neural.stale = nil }
+        XCTAssertThrowsError(try neural.score(enc: encAny, cands: sharedPrefixCands)) { error in
+            XCTAssertTrue(error is TlmStaleError, "Expected TlmStaleError, got \(error)")
+        }
+    }
+
     func testBatchedInt8DequantizationPassCount() throws {
         let dir = Self.assetsDirURL()
         let cfg = try JSONSerialization.jsonObject(with: Data(contentsOf: dir.appendingPathComponent("config.json"))) as! [String: Any]
@@ -1621,6 +1753,52 @@ final class TlmParityTests: XCTestCase {
         let decodeSteps = TlmLin.int8ProjectionCalls / dec1Calls
         XCTAssertGreaterThan(decodeSteps, 1)
         XCTAssertLessThanOrEqual(decodeSteps, 34)
+
+        // 2b. TlmSeq2Seq.stepCausalBatch / SwiftNeural.score: one int8 weight pass per candidate suffix.
+        let expectedScoreCallsPerCand = nDec * 8
+        let expectedScoreElemsPerCand = nDec * (6 * d * d + 2 * d * ff)
+        XCTAssertEqual(expectedScoreCallsPerCand, 16)
+        XCTAssertEqual(expectedScoreElemsPerCand, 884_736)
+
+        TlmLin.resetDequantizationCounters()
+        let singleCandScores = try neural.score(enc: encodedWord, cands: ["प्रविधिहरू"])
+        XCTAssertEqual(singleCandScores.count, 1)
+        XCTAssertEqual(
+            TlmLin.int8ProjectionCalls,
+            expectedScoreCallsPerCand,
+            "Single multi-token candidate must perform exactly nDec * 8 int8 projection calls"
+        )
+        XCTAssertEqual(
+            TlmLin.dequantizedInt8Elements,
+            expectedScoreElemsPerCand,
+            "Single multi-token candidate must dequantize decoder weights exactly once"
+        )
+
+        // Disjoint multi-token candidates: calls scale by candidate count (not token count).
+        let disjointCohort = ["प्रविधिहरू", "काठमाडौँ", "व्याकरण", "नमस्ते"]
+        TlmLin.resetDequantizationCounters()
+        let disjointScores = try neural.score(enc: encodedWord, cands: disjointCohort)
+        XCTAssertEqual(disjointScores.count, disjointCohort.count)
+        XCTAssertEqual(
+            TlmLin.int8ProjectionCalls,
+            disjointCohort.count * expectedScoreCallsPerCand,
+            "SwiftNeural.score int8 projection calls must scale by candidate count, not token count"
+        )
+        XCTAssertEqual(
+            TlmLin.dequantizedInt8Elements,
+            disjointCohort.count * expectedScoreElemsPerCand
+        )
+
+        // Exact duplicate / prefix candidate (rem == 0) must not trigger extra dequantization passes.
+        TlmLin.resetDequantizationCounters()
+        let dupScores = try neural.score(enc: encodedWord, cands: ["प्रविधिहरू", "प्रविधिहरू"])
+        XCTAssertEqual(dupScores.count, 2)
+        XCTAssertEqual(dupScores[0], dupScores[1], accuracy: 1e-6)
+        XCTAssertEqual(
+            TlmLin.int8ProjectionCalls,
+            expectedScoreCallsPerCand,
+            "Exact duplicate candidate (rem == 0) must reuse cached log-probabilities with 0 extra passes"
+        )
 
         // 3. SwiftCtx.encodeWindow: 11 active tokens must perform 1 pass per int8 linear layer (same as 1 active token).
         TlmLin.resetDequantizationCounters()
@@ -1729,6 +1907,92 @@ final class TlmParityTests: XCTestCase {
         print(String(format: "[BENCH] Uncached encode (15 calls): %.2f ms (%.2f ms/call)", encMs, encMs / 15.0))
         print(String(format: "[BENCH] Uncached beam k=5 (15 calls): %.2f ms (%.2f ms/call, top=%@)", beamMs, beamMs / 15.0, topWords.prefix(5).joined(separator: ",")))
         print(String(format: "[BENCH] Uncached encodeWindow 11-active (%d calls): %.2f ms (%.2f ms/call)", ctxIters, ctxMs, ctxMs / Double(ctxIters)))
+
+        // 3. SwiftNeural.score before-and-after latency benchmark on a fixed Nepali candidate cohort.
+        let scoreNet = try TlmSeq2Seq(
+            weights: s2sWeights,
+            d: m["d"] as! Int,
+            heads: m["h"] as! Int,
+            nEnc: m["enc"] as! Int,
+            nDec: m["dec"] as! Int,
+            nTgt: tgtVocab.count
+        )
+        var t2iScalar: [UnicodeScalar: Int] = [:]
+        for (i, tok) in tgtVocab.enumerated() {
+            if tok.unicodeScalars.count == 1, let sc = tok.unicodeScalars.first {
+                t2iScalar[sc] = i
+            }
+        }
+        let scoreCohort = [
+            "प्रविधिहरू", "प्रविधिहरु", "प्रविधिमा", "प्रविधि",
+            "काठमाडौँबाट", "काठमाडौँ", "नमस्ते", "व्याकरण",
+        ]
+        let scoreEncAny = try neural.encode(word: "prabidhiharu", lang: "ne")
+        let scoreEnc = scoreEncAny as! TlmSeq2Seq.Enc
+        let scoreSeqs: [[Int]] = scoreCohort.map { cand in
+            var a = [1]
+            for sc in cand.unicodeScalars { a.append(t2iScalar[sc]!) }
+            a.append(2)
+            return a
+        }
+        let seqScr = scoreNet.newScr()
+        var seqStepOut = [Float](repeating: 0, count: scoreNet.nTgt)
+        func runSequentialBaseline() -> [Float] {
+            var order = Array(0..<scoreSeqs.count)
+            order.sort { a, b in
+                let x = scoreSeqs[a]
+                let y = scoreSeqs[b]
+                var i = 0
+                while i < x.count && i < y.count && x[i] == y[i] { i += 1 }
+                if i < x.count && i < y.count { return x[i] < y[i] }
+                return x.count < y.count
+            }
+            var lpCache = (0..<scoreNet.maxPos).map { _ in [Float](repeating: 0, count: scoreNet.nTgt) }
+            var out = [Float](repeating: -1e9, count: scoreSeqs.count)
+            seqScr.consumedLen = 0
+            for ci in order {
+                let t = scoreSeqs[ci]
+                var common = 0
+                while common < seqScr.consumedLen && common < t.count - 1 && seqScr.consumed[common] == t[common] {
+                    common += 1
+                }
+                for j in common..<(t.count - 1) {
+                    scoreNet.step(scoreEnc, seqScr.dec, token: t[j], pos: j, seqScr, out: &seqStepOut)
+                    lpCache[j] = seqStepOut
+                    seqScr.consumed[j] = t[j]
+                }
+                seqScr.consumedLen = t.count - 1
+                var s: Float = 0
+                for j in 0..<(t.count - 1) { s += lpCache[j][t[j + 1]] }
+                out[ci] = s
+            }
+            return out
+        }
+
+        // Warmup
+        _ = runSequentialBaseline()
+        _ = try neural.score(enc: scoreEncAny, cands: scoreCohort)
+
+        let scoreIters = 10
+        let seqScoreT0 = DispatchTime.now().uptimeNanoseconds
+        var seqScores: [Float] = []
+        for _ in 0..<scoreIters {
+            seqScores = runSequentialBaseline()
+        }
+        let seqScoreMs = Double(DispatchTime.now().uptimeNanoseconds - seqScoreT0) / 1_000_000.0
+
+        let batchScoreT0 = DispatchTime.now().uptimeNanoseconds
+        var batchScores: [Float] = []
+        for _ in 0..<scoreIters {
+            batchScores = try neural.score(enc: scoreEncAny, cands: scoreCohort)
+        }
+        let batchScoreMs = Double(DispatchTime.now().uptimeNanoseconds - batchScoreT0) / 1_000_000.0
+        let scoreSpeedup = seqScoreMs / max(batchScoreMs, 0.001)
+        print(String(format: "[BENCH] SwiftNeural.score (%d cands, iters=%d): sequential=%.2f ms vs causalBatch=%.2f ms (%.2fx speedup)", scoreCohort.count, scoreIters, seqScoreMs, batchScoreMs, scoreSpeedup))
+        for i in 0..<scoreCohort.count {
+            XCTAssertEqual(batchScores[i], seqScores[i], accuracy: 1e-4)
+        }
+
         XCTAssertEqual(topWords.count, 15)
         XCTAssertEqual(stripScratch.count * MemoryLayout<Float>.size, TlmLin.tileRows * ffA.nIn * MemoryLayout<Float>.size)
         XCTAssertLessThan(stripScratch.count * MemoryLayout<Float>.size, 1024 * 1024)
@@ -1766,12 +2030,22 @@ final class TlmParityTests: XCTestCase {
             ("20wota", "२०वटा"),
             ("2din", "२दिन"),
             ("5baje", "५बजे"),
+            ("7arba", "७अर्ब"),
+            ("18khoka", "१८खोका"),
+            ("5lakh", "५लाख"),
+            ("50hajar", "५०हजार"),
+            ("3barsa", "३वर्ष"),
+            ("2082ma", "२०८२मा"),
+            ("100jana", "१००जना"),
         ]
         for (roman, expected) in positive {
             XCTAssertEqual(try engine.transliterate(roman), expected, "Expected \(roman) -> \(expected)")
         }
 
-        let negative = ["6am", "6AM", "6pm", "v6", "i6", "a6", "ipv6", "mp3", "4k", "50k", "15k", "12months"]
+        let negative = [
+            "6am", "6AM", "6pm", "v6", "i6", "a6", "ipv6", "mp3", "4k", "50k", "15k", "300k",
+            "12months", "5g", "100mb", "1st", "2nd", "3rd", "1080p", "0ta", "500mA",
+        ]
         for tok in negative {
             XCTAssertEqual(try engine.transliterate(tok), tok, "Expected \(tok) to remain Latin")
         }
@@ -1982,6 +2256,42 @@ final class TlmParityTests: XCTestCase {
                 totalBytes &+= TlmKeys.rkey(samples[idx % samples.count]).utf8.count
             }
             XCTAssertGreaterThan(totalBytes, 0)
+        }
+    }
+
+    func testDirectFloorAndDirectSentCuratedEntriesBeatFreqTabCompetitors() async throws {
+        // Default fallback dfloor must be -1.5 when omitted from config
+        XCTAssertEqual(TlmParams().dfloor, -1.5)
+
+        let dir = Self.assetsDirURL()
+        let cfgData = try Data(contentsOf: dir.appendingPathComponent("config.json"))
+        let cfgObj = try JSONSerialization.jsonObject(with: cfgData) as! [String: Any]
+        let hybridObj = cfgObj["hybrid"] as! [String: Any]
+        let params = TlmParams.fromConfig(hybridObj)
+        XCTAssertEqual(params.dfloor, -1.5)
+        XCTAssertEqual(params.directSent, 7.0)
+        XCTAssertEqual(params.direct, 8.0)
+        XCTAssertEqual(params.directStep, 3.0)
+        XCTAssertEqual(params.ctxMargin, 4.5)
+
+        let engine = try await TlmLoader.load(from: dir).engine
+        let cases: [(String, String)] = [
+            ("timle", "तिमीले"),
+            ("tymley", "तिमीले"),
+            ("tmle", "तिमीले"),
+            ("sanchai", "सन्चै"),
+            ("kta", "केटा"),
+            ("kti", "केटी"),
+            ("aauta", "एउटा"),
+            ("ghato", "घट्यो"),
+            ("deko", "दिएको"),
+            ("esto", "यस्तो"),
+            ("garni", "गर्ने"),
+        ]
+        for (roman, expected) in cases {
+            XCTAssertEqual(try engine.transliterate(roman), expected, "Single-word mismatch for \(roman)")
+            let sentTop = try engine.rankWord(roman, topn: 5, lang: "ne", sent: true).first?.word
+            XCTAssertEqual(sentTop, expected, "Sentence-mode mismatch for \(roman)")
         }
     }
 }

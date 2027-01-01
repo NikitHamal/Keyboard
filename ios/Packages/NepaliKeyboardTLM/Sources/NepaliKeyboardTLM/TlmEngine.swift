@@ -779,7 +779,7 @@ public struct TlmParams: Sendable {
     public var shBeam: Double = .nan
     public var shLock: Double = 15.0
     public var altPen: Double = 1.5
-    public var dfloor: Double = -4.0
+    public var dfloor: Double = -1.5
     public var ftLam: Double = 0.6
     public var ftUnk: Double = -1.5
     public var ftCmp: Double = -1.5
@@ -944,9 +944,9 @@ private let ALT_SIX_N_RE = compileRegex("6(?=[nN])")
 private let ALT_SIX_TRAIL_RE = compileRegex("([A-Za-z]{2,})6$")
 private let NEPALI_6_RE = compileRegex("^(?:[A-Za-z]*6[aeiouAEIOUnN][A-Za-z'\u{2019}]*|[A-Za-z]{2,}6)$")
 private let NEPALI_6_EXCL: Set<String> = ["6am", "ipv6"]
-private let NEPALI_NUM_SUF_RE = compileRegex("(?i)^[1-9][0-9]?(?:tai|ta|ota|otai|wata|watai|wota|wotai|jana|janai|din|baje)$")
+private let NEPALI_NUM_SUF_RE = compileRegex("(?i)^[1-9][0-9]*(?:tai|ta|ota|otai|wata|watai|wota|wotai|jana|janai|arba|arab|kharba|kharab|karod|crore|lakh|laakh|hajar|hajaar|khoka|rupiya|paisa|din|baje|ghanta|hapta|mahina|barsa|barsha|sal|saal|gate|gatey|ma|mai|ko|ka|ki|le|lai|bata|dekhi|samma|sanga|tira)$")
 private let NEPALI_NUM_WORD_RE = compileRegex("(?i)^([1-9])(tai|ta|ota|otai|wata|watai|wota|wotai|jana|janai)$")
-private let NEPALI_NUM_SPLIT_RE = compileRegex("(?i)^([1-9][0-9]?)(din|baje)$|^([1-9][0-9])(tai|ta|ota|otai|wata|watai|wota|wotai|jana|janai)$")
+private let NEPALI_NUM_SPLIT_RE = compileRegex("(?i)^([1-9][0-9]*)(arba|arab|kharba|kharab|karod|crore|lakh|laakh|hajar|hajaar|khoka|rupiya|paisa|din|baje|ghanta|hapta|mahina|barsa|barsha|sal|saal|gate|gatey|ma|mai|ko|ka|ki|le|lai|bata|dekhi|samma|sanga|tira)$|^([1-9][0-9]+)(tai|ta|ota|otai|wata|watai|wota|wotai|jana|janai)$")
 private let NEPALI_NUM_WORDS: [UInt8: String] = [
     UInt8(ascii: "1"): "ek",
     UInt8(ascii: "2"): "dui",
@@ -965,10 +965,13 @@ private let NEPALI_NUM_SPLIT_MAP: [String: String] = [
     "wota": "वटा", "wotai": "वटै",
     "jana": "जना", "janai": "जनै",
     "din": "दिन", "baje": "बजे",
+    "barsa": "वर्ष", "barsha": "वर्ष",
+    "ma": "मा", "mai": "मै",
+    "ko": "को", "ka": "का", "ki": "की",
+    "le": "ले", "lai": "लाई",
 ]
 
-private func splitNepaliNumSuf(_ w: String) -> (String, String)? {
-    guard regexMatchesWhole(NEPALI_NUM_SPLIT_RE, w) else { return nil }
+private func splitLeadingDigits(_ w: String) -> (String, String)? {
     var dlen = 0
     for b in w.utf8 {
         if b >= UInt8(ascii: "0") && b <= UInt8(ascii: "9") {
@@ -979,7 +982,26 @@ private func splitNepaliNumSuf(_ w: String) -> (String, String)? {
     }
     guard dlen > 0 else { return nil }
     let idx = w.index(w.startIndex, offsetBy: dlen)
-    return (String(w[..<idx]), String(w[idx...]).lowercased())
+    return (String(w[..<idx]), String(w[idx...]))
+}
+
+private func isNepaliNumSuf(_ w: String) -> Bool {
+    guard regexMatchesWhole(NEPALI_NUM_SUF_RE, w),
+          let (_, rawSuf) = splitLeadingDigits(w) else { return false }
+    if rawSuf.lowercased() == "ma" && rawSuf != "ma" && rawSuf != "MA" {
+        return false
+    }
+    return true
+}
+
+private func splitNepaliNumSuf(_ w: String) -> (String, String)? {
+    guard regexMatchesWhole(NEPALI_NUM_SPLIT_RE, w),
+          let (digits, rawSuf) = splitLeadingDigits(w) else { return nil }
+    let suf = rawSuf.lowercased()
+    if suf == "ma" && rawSuf != "ma" && rawSuf != "MA" {
+        return nil
+    }
+    return (digits, suf)
 }
 private let WORD_RE = compileRegex("^(?:[0-9]+(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_'\u{2019}]*$")
 private let EN_CONTRACTION_RE = compileRegex("^(?:[a-z]+n't+|[a-z]+'(?:s+|m+|re+|ve+|ll+|d+)|y'a+ll+)$")
@@ -1685,7 +1707,7 @@ public final class HybridEngine {
         if !regexMatchesWhole(WORD_RE, t) { return false }
         if keepsLatin(t) { return false }
         let hasDigit = t.unicodeScalars.contains { $0.value >= 0x30 && $0.value <= 0x39 }
-        if hasDigit && !((regexMatchesWhole(NEPALI_6_RE, t) && !NEPALI_6_EXCL.contains(t.lowercased())) || regexMatchesWhole(NEPALI_NUM_SUF_RE, t) || keepStemSplit(t) != nil) { return false }
+        if hasDigit && !((regexMatchesWhole(NEPALI_6_RE, t) && !NEPALI_6_EXCL.contains(t.lowercased())) || isNepaliNumSuf(t) || keepStemSplit(t) != nil) { return false }
         return true
     }
 
