@@ -662,5 +662,51 @@ class SlangAndTieredKeepTest {
         }
         assertEquals("२०२६", engine.transliterate("2026"))
     }
+
+    @Test
+    fun uppercaseLatinGuardAcronymsVsNepaliWords() {
+        val (engine, _) = buildEngine()
+        val acronyms = listOf(
+            "PM", "QR", "NPL", "AI", "CAN", "NTA", "RSP", "NEA", "IME",
+            "OTP", "NEPSE", "COVID", "CCTV", "HTTP", "HTTPS", "JSON", "HTML", "USA",
+        )
+        for (tok in acronyms) {
+            assertTrue("Expected acronym $tok to stay Latin", engine.keepsLatin(tok))
+            assertEquals("Expected acronym $tok to remain Latin", tok, engine.transliterate(tok))
+        }
+
+        val nepaliCaps = listOf(
+            "NAMASTE", "KATHMANDU", "NEPAL", "SAHAKARI", "GAJEDI",
+            "NATAK", "CHEPARE", "DEUBA", "BALEN", "CHHA", "KO",
+        )
+        for (tok in nepaliCaps) {
+            assertFalse("Expected uppercase Nepali word $tok not to stay Latin", engine.keepsLatin(tok))
+        }
+        val directExpected = mapOf(
+            "NAMASTE" to "नमस्ते",
+            "KATHMANDU" to "काठमाडौँ",
+            "NEPAL" to "नेपाल",
+            "NATAK" to "नाटक",
+            "CHHA" to "छ",
+            "KO" to "को",
+        )
+        for ((tok, want) in directExpected) {
+            assertEquals("Expected $tok -> $want", want, engine.transliterate(tok))
+        }
+
+        // Short 2-4 letter uppercase words absent from direct_ne.tsv stay Latin; pure digits fail ASCII letter check
+        assertTrue(engine.keepsLatin("ABA"))
+        assertTrue(engine.keepsLatin("THUG"))
+        assertFalse(engine.keepsLatin("2080"))
+
+        // Chat-keep uppercase tokens check keep before direct
+        assertTrue(engine.keepsLatin("BRO"))
+        assertTrue(engine.keepsLatin("VAT"))
+        engine.chatKeepEnabled = false
+        assertFalse(engine.keepsLatin("BRO"))
+        assertFalse(engine.keepsLatin("VAT"))
+        assertEquals("ब्रो", engine.transliterate("BRO"))
+        assertEquals("भात", engine.transliterate("VAT"))
+    }
 }
 
