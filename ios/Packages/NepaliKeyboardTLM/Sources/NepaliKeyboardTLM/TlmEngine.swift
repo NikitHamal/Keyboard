@@ -1084,6 +1084,34 @@ public func normRoman(_ w: String) -> String {
     regexReplace(NORM_RUN_RE, w, "$1")
 }
 
+private let EN_V_SUFFIXES: [String] = [
+    "ive", "ice", "ve", "ves", "ved", "ving", "ver", "vers", "very", "vel", "vey",
+    "ment", "tion", "sion", "ble", "ous", "ity", "ize", "ise", "vent", "view",
+]
+private let EN_V_PREFIXES: [String] = [
+    "over", "ever", "very", "video", "visit", "value", "valid", "verify",
+    "virtual", "visual", "virus", "voice", "vote",
+]
+private let EN_V_CLUSTERS: [String] = ["lv", "nv", "cv", "dv", "vl", "vr", "vt"]
+private let EN_COMP2_SUFFIXES: [String] = [
+    "tion", "sion", "ment", "ness", "able", "ible", "ical", "ious", "eous",
+    "tial", "cial", "ual", "ist", "ism", "ity", "ive", "ize", "ise", "ing",
+    "ous", "ful", "less", "ship", "ward",
+]
+private let COMP2_MIN_FREQ = 50
+
+private func isEnglishVWord(_ w: String) -> Bool {
+    let al = w.lowercased()
+    if EN_V_SUFFIXES.contains(where: { al.hasSuffix($0) }) || EN_V_PREFIXES.contains(where: { al.hasPrefix($0) }) {
+        return true
+    }
+    return EN_V_CLUSTERS.contains(where: { al.contains($0) })
+}
+
+private func isEnglishComp2(_ rl: String) -> Bool {
+    EN_COMP2_SUFFIXES.contains(where: { rl.hasSuffix($0) })
+}
+
 public func altRoman(_ w: String) -> String {
     if regexMatchesWhole(NEPALI_NUM_WORD_RE, w), let first = w.utf8.first, let stem = NEPALI_NUM_WORDS[first] {
         let rawSuf = String(w.dropFirst()).lowercased()
@@ -1105,7 +1133,8 @@ public func altRoman(_ w: String) -> String {
     }
     if a.scalarCount >= 4 {
         let s1 = regexReplace(ALT_YE_RE, a, "ya")
-        let s2 = regexReplace(ALT_VH_RE, regexReplace(ALT_TE_RE, s1, "tya"), "bh")
+        let s1b = regexReplace(ALT_TE_RE, s1, "tya")
+        let s2 = isEnglishVWord(s1b) ? s1b : regexReplace(ALT_VH_RE, s1b, "bh")
         a = regexReplace(ALT_IRAKHE_RE, s2, "irahe").scalarReplacing("eo", with: "yo")
     }
     if a.scalarCount >= 3 {
@@ -1287,7 +1316,7 @@ public final class HybridEngine {
         for (sr, sd) in suffixes {
             if rl.scalarEnds(with: sr) && rl.scalarCount - sr.scalarCount >= 3 {
                 let stemR = rl.dropLastScalars(sr.scalarCount)
-                if activeKeep.contains(stemR) && direct[stemR] == nil && sr.scalarCount > bestSr.scalarCount {
+                if activeKeep.contains(stemR) && (chatKeepEnabled || direct[stemR] == nil) && sr.scalarCount > bestSr.scalarCount {
                     bestSr = sr
                     bestStem = stemR
                     bestSd = sd
@@ -1318,23 +1347,42 @@ public final class HybridEngine {
                 out[w] = ("lex_nn", lexicon.frequency(of: w) ?? 0)
             }
         }
+        let topLexFreq: Int = {
+            if let topLex = lexicon.fullWords(for: k, limit: 1).first {
+                return lexicon.frequency(of: topLex) ?? 0
+            }
+            return 0
+        }()
         for (sr, sd) in suffixes {
             if rl.scalarEnds(with: sr) && rl.scalarCount - sr.scalarCount >= 2 {
                 let stemR = rl.dropLastScalars(sr.scalarCount)
                 let sk = TlmKeys.rkey(stemR)
                 if sk.isEmpty { continue }
-                var stems: [String] = lexicon.fullWords(for: sk, limit: p.nStem)
+                let dirStems = direct[stemR] ?? []
+                var stems: [String] = []
+                for w in dirStems where !stems.contains(w) {
+                    stems.append(w)
+                }
+                for w in lexicon.fullWords(for: sk, limit: p.nStem) where !stems.contains(w) {
+                    stems.append(w)
+                }
                 for w in lexicon.nnWords(for: TlmKeys.nokey(sk), limit: 2) where !stems.contains(w) {
                     stems.append(w)
                 }
-                for w in (direct[stemR] ?? []) where !stems.contains(w) {
-                    stems.append(w)
-                }
+                let promoteDirect = !dirStems.isEmpty && stemR.scalarCount >= 3 && direct[rl] == nil && topLexFreq < 100
                 for st in stems {
                     if join.contains(st) { continue }
                     let w = st + sd
-                    let sf = lexicon.frequency(of: st) ?? 500
-                    if !out.contains(w) {
+                    if promoteDirect, let dirIdx = dirStems.firstIndex(of: st) {
+                        if let existing = out[w] {
+                            if existing.0 != "direct" {
+                                out[w] = ("direct", dirIdx)
+                            }
+                        } else {
+                            out[w] = ("direct", dirIdx)
+                        }
+                    } else if !out.contains(w) {
+                        let sf = lexicon.frequency(of: st) ?? 500
                         let eff = lexicon.frequency(of: w).map { max($0, sf) } ?? sf
                         out[w] = ("comp", eff)
                     }
@@ -1351,7 +1399,7 @@ public final class HybridEngine {
         let rl = asciiLower(roman)
         var out = OrderedMap<String, (String, Int)>()
         let len = rl.scalarCount
-        if len < 9 { return out }
+        if len < 9 || isEnglishComp2(rl) { return out }
         for i in 3..<(len - 2) {
             let left = rl.scalarSubstring(0, i)
             let right = rl.scalarSubstring(from: i)
@@ -1359,9 +1407,10 @@ public final class HybridEngine {
             let ys = lexicon.fullWords(for: TlmKeys.rkey(right), limit: 2)
             for x in xs where x.scalarCount >= 2 {
                 for y in ys where y.scalarCount >= 2 {
+                    let mf = min(lexicon.frequency(of: x) ?? 0, lexicon.frequency(of: y) ?? 0)
                     let xy = x + y
-                    if !out.contains(xy) {
-                        out[xy] = ("comp2", min(lexicon.frequency(of: x) ?? 0, lexicon.frequency(of: y) ?? 0))
+                    if mf >= COMP2_MIN_FREQ && !out.contains(xy) {
+                        out[xy] = ("comp2", mf)
                     }
                 }
             }
@@ -1683,7 +1732,7 @@ public final class HybridEngine {
             let m = lang == "ne" ? canon(n, x.kind, w, l) : n
             let fEff = (lang == "ne" && w == "pani" && n == "पानी" && x.kind == "direct" && x.f == 0) ? 1 : x.f
             var sc: Double
-            if let ft = ft, x.kind != "direct" {
+            if let ft = ft, x.kind != "direct" && x.kind != "keep_comp" {
                 let lf = ft.logf(n)
                 let ftTerm: Double
                 if !lf.isNaN {
