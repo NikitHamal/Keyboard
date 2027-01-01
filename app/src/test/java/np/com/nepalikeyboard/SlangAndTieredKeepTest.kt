@@ -110,10 +110,12 @@ class SlangAndTieredKeepTest {
             assertTrue("Expected base keep token $tok to stay Latin", engine.keepsLatin(tok))
             assertEquals(tok, engine.transliterate(tok))
         }
-        // KEEP_DROP words must not be present in base keep
+        // Everyday chat tech tokens are not in base keep (transliterate when chatKeepEnabled=false)
+        engine.chatKeepEnabled = false
         for (dropped in listOf("app", "computer", "file", "internet", "password")) {
-            assertFalse("KEEP_DROP token $dropped must not be kept in Latin", engine.keepsLatin(dropped))
+            assertFalse("Formal mode token $dropped must not be kept in Latin", engine.keepsLatin(dropped))
         }
+        engine.chatKeepEnabled = true
     }
 
     @Test
@@ -549,8 +551,8 @@ class SlangAndTieredKeepTest {
             assertTrue("Expected $tok to stay Latin when chatKeepEnabled=true", engine.keepsLatin(tok))
             assertEquals(tok, engine.transliterate(tok))
         }
-        for (dropped in listOf("app", "computer", "file", "internet", "password", "video", "mobile", "see")) {
-            assertFalse("KEEP_DROP token $dropped must not be kept in Latin", engine.keepsLatin(dropped))
+        for (nonKeep in listOf("computer", "mobile", "see")) {
+            assertFalse("Non-keep token $nonKeep must not be kept in Latin", engine.keepsLatin(nonKeep))
         }
         for (homo in listOf("can", "un", "wise", "peak")) {
             assertFalse("Homograph $homo must not be kept in lowercase Latin", engine.keepsLatin(homo))
@@ -707,6 +709,61 @@ class SlangAndTieredKeepTest {
         assertFalse(engine.keepsLatin("VAT"))
         assertEquals("ब्रो", engine.transliterate("BRO"))
         assertEquals("भात", engine.transliterate("VAT"))
+    }
+
+    @Test
+    fun unifiedKeepPolicyChatTermsDirectStemPrecedenceAndOovGuards() {
+        // altRoman v -> bh guard
+        for (enV in listOf("live", "service", "active", "device", "server", "delivery", "level", "positive")) {
+            assertEquals("English v-word $enV must skip v->bh", enV, np.com.nepalikeyboard.tlm.altRoman(enV))
+        }
+        assertFalse("survey must skip v->bh", "bh" in np.com.nepalikeyboard.tlm.altRoman("survey"))
+        for ((neV, want) in listOf(
+            "vanda" to "bhanda",
+            "vayo" to "bhayo",
+            "vannu" to "bhannu",
+            "gharvanda" to "gharbhanda",
+            "vayerw" to "bhayera",
+        )) {
+            assertEquals("Nepali v-word $neV should rewrite to $want", want, np.com.nepalikeyboard.tlm.altRoman(neV))
+        }
+
+        val (engine, _) = buildEngine()
+        engine.chatKeepEnabled = true
+
+        val chatTech = listOf("app", "link", "online", "offline", "internet", "password", "file", "video", "photo")
+        val nepalSupport = listOf(
+            "gen", "recharge", "offer", "technician", "service", "live",
+            "complaint", "customer", "balance", "website", "subscription", "ime",
+        )
+        for (tok in chatTech + nepalSupport) {
+            assertTrue("Expected $tok to stay Latin when chatKeepEnabled=true", engine.keepsLatin(tok))
+            assertEquals(tok, engine.transliterate(tok))
+        }
+
+        // Inflected forms in chat mode
+        assertEquals("app" to "मा", engine.keepStemSplit("appma"))
+        assertEquals("link" to "को", engine.keepStemSplit("linkko"))
+        assertEquals("appमा", engine.transliterate("appma"))
+        assertEquals("linkको", engine.transliterate("linkko"))
+
+        // Formal mode (chatKeepEnabled = false)
+        engine.chatKeepEnabled = false
+        for ((rom, want) in listOf(
+            "file" to "फाइल",
+            "app" to "एप",
+            "link" to "लिङ्क",
+            "internet" to "इन्टरनेट",
+            "offline" to "अफलाइन",
+            "password" to "पासवर्ड",
+            "computer" to "कम्प्युटर",
+            "appma" to "एपमा",
+            "linkko" to "लिङ्कको",
+            "fileko" to "फाइलको",
+            "sitale" to "सीताले",
+        )) {
+            assertEquals("Formal mode $rom -> $want", want, engine.transliterate(rom))
+        }
     }
 }
 

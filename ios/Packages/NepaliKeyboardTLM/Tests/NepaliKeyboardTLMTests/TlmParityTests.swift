@@ -150,7 +150,7 @@ final class TlmParityTests: XCTestCase {
         let loadResult = try await TlmLoader.load(from: dir)
         let engine = loadResult.engine
         XCTAssertNotNil(engine.prefixes, "Prefix table should load cleanly: \(loadResult.notes)")
-        XCTAssertEqual(engine.prefixes?.count, 4729)
+        XCTAssertEqual(engine.prefixes?.count, 4763)
 
         // Fingerprint & checksum validation
         var prefixBytes = try Data(contentsOf: dir.appendingPathComponent("prefixes.bin"))
@@ -2387,5 +2387,61 @@ final class TlmParityTests: XCTestCase {
         let sugg = try engine.suggest(left: "छस् ", roman: "ki")
         XCTAssertEqual(sugg.words.first, "कि")
         XCTAssertEqual(sugg.joins.first, false)
+    }
+
+    func testUnifiedKeepPolicyChatTermsDirectStemPrecedenceAndOovGuards() async throws {
+        // altRoman v -> bh guard
+        for enV in ["live", "service", "active", "device", "server", "delivery", "level", "positive"] {
+            XCTAssertEqual(altRoman(enV), enV, "English v-word \(enV) must skip v->bh")
+        }
+        XCTAssertFalse(altRoman("survey").contains("bh"))
+        for (neV, want) in [
+            ("vanda", "bhanda"),
+            ("vayo", "bhayo"),
+            ("vannu", "bhannu"),
+            ("gharvanda", "gharbhanda"),
+            ("vayerw", "bhayera"),
+        ] {
+            XCTAssertEqual(altRoman(neV), want, "Nepali v-word \(neV) should rewrite to \(want)")
+        }
+
+        let engine = try await TlmLoader.load(from: Self.assetsDirURL(), usePrefixes: false).engine
+        engine.chatKeepEnabled = true
+
+        let chatTech = ["app", "link", "online", "offline", "internet", "password", "file", "video", "photo"]
+        let nepalSupport = [
+            "gen", "recharge", "offer", "technician", "service", "live",
+            "complaint", "customer", "balance", "website", "subscription", "ime",
+        ]
+        for tok in chatTech + nepalSupport {
+            XCTAssertTrue(engine.keepsLatin(tok), "Expected \(tok) to stay Latin when chatKeepEnabled=true")
+            XCTAssertEqual(try engine.transliterate(tok), tok)
+        }
+
+        // Inflected forms in chat mode
+        XCTAssertEqual(engine.keepStemSplit("appma")?.0, "app")
+        XCTAssertEqual(engine.keepStemSplit("appma")?.1, "मा")
+        XCTAssertEqual(engine.keepStemSplit("linkko")?.0, "link")
+        XCTAssertEqual(engine.keepStemSplit("linkko")?.1, "को")
+        XCTAssertEqual(try engine.transliterate("appma"), "appमा")
+        XCTAssertEqual(try engine.transliterate("linkko"), "linkको")
+
+        // Formal mode (chatKeepEnabled = false)
+        engine.chatKeepEnabled = false
+        for (rom, want) in [
+            ("file", "फाइल"),
+            ("app", "एप"),
+            ("link", "लिङ्क"),
+            ("internet", "इन्टरनेट"),
+            ("offline", "अफलाइन"),
+            ("password", "पासवर्ड"),
+            ("computer", "कम्प्युटर"),
+            ("appma", "एपमा"),
+            ("linkko", "लिङ्कको"),
+            ("fileko", "फाइलको"),
+            ("sitale", "सीताले"),
+        ] {
+            XCTAssertEqual(try engine.transliterate(rom), want, "Formal mode \(rom) -> \(want)")
+        }
     }
 }
