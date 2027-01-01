@@ -379,17 +379,29 @@ class TlmSuggestionParityTest {
     }
 
     @Test
-    fun fsmOk_rejectsDuplicateIndependentUVowels() {
+    fun fsmOk_rejectsDuplicateIndependentVowelFamilies() {
         val badWords = listOf(
+            // उ/ऊ duplicates
             "आउउँछु", "आउउँछौ", "आउउँछ", "गाउउँछु", "पाउउँछु",
-            "आउउछु", "आउउउँछु", "आउऊँछु", "आउँउछु",
+            "आउउछु", "आउउउँछु", "आउऊँछु", "आउँउछु", "आउंउछु",
+            // इ/ई duplicates
+            "आइइरहेको", "आइइरहेछ", "खाइइरहेछु", "इइ", "इई", "ईइ", "ईई", "इँइ", "इंई",
+            // ए/ऐ duplicates
+            "आएएको", "ल्याएएको", "एए", "एऐ", "ऐए", "ऐऐ", "एँए",
+            // अ, ऋ, ओ/औ duplicates
+            "अअ", "अंअ", "ऋऋ", "ओओ", "ओऔ", "औओ", "औऔ", "ओंओ",
+            // आ nasalized duplicate or triple आ
+            "आँआफ्नो", "आंआफ्नो", "आआआफ्नो", "आँआ", "आंआ", "आआआ",
         )
         for (bad in badWords) {
-            assertFalse("fsmOk should reject duplicate उ/ऊ in '$bad'", fsmOk(bad))
+            assertFalse("fsmOk should reject duplicate independent vowel in '$bad'", fsmOk(bad))
         }
         val goodWords = listOf(
             "आउँछु", "आउँछौ", "आउँछ", "आउँछन्", "आउँछिन्", "आउछु",
-            "गाउँछु", "पाउँछु", "खाउँछु", "लाउँछु", "आआफ्नो", "खाइए", "उनी",
+            "गाउँछु", "पाउँछु", "खाउँछु", "लाउँछु",
+            "आआफ्नो", "आआफ्ना", "आआफ्नै",
+            "आइरहेको", "आएको", "ल्याएको", "खाइए", "बनाइएका", "आए",
+            "एउटा", "ओइरो", "ठाउँअनुसार", "गर्\u200dयो", "पर्\u200dयो", "उनी",
         )
         for (good in goodWords) {
             assertTrue("fsmOk should accept valid '$good'", fsmOk(good))
@@ -397,13 +409,20 @@ class TlmSuggestionParityTest {
     }
 
     @Test
-    fun canon_unchhuDoesNotDuplicateU() {
+    fun canon_unchhVariantsNormalizeWithoutDuplicatingU() {
         val neural = object : Neural {
             override fun encode(word: String, lang: String): Any = word
             override fun score(enc: Any, cands: List<String>): FloatArray = FloatArray(cands.size)
             override fun beam(enc: Any, k: Int): List<Pair<String, Float>> = emptyList()
         }
-        val lex = TlmLexicon("आउँछु\t400\nपाउँछु\t400\nखाउँछु\t100\nलाउँछु\t100\nगाउँछु\t100\n")
+        val lex = TlmLexicon(
+            listOf(
+                "आउँछु\t400", "आउँछ\t2115", "आउँछौ\t200", "आउँछन्\t725", "आउँछिन्\t100",
+                "आउँछस्\t50", "आउँछौं\t100", "आउँछौँ\t100",
+                "पाउँछु\t400", "पाउँछ\t403", "खाउँछु\t100", "लाउँछु\t100", "गाउँछु\t100",
+                "बनाउँछ\t1613", "धुन्छु\t50", "हुन्छ\t5000",
+            ).joinToString("\n") + "\n",
+        )
         val engine = HybridEngine(
             neural = neural,
             lex = lex,
@@ -415,21 +434,116 @@ class TlmSuggestionParityTest {
             ctx = null,
         )
         val cases = listOf(
+            "आउन्छ" to "आउँछ",
             "आउन्छु" to "आउँछु",
+            "आउन्छौ" to "आउँछौ",
+            "आउन्छन्" to "आउँछन्",
+            "आउन्छिन्" to "आउँछिन्",
+            "आउन्छस्" to "आउँछस्",
+            "आउन्छौं" to "आउँछौं",
+            "आउन्छौँ" to "आउँछौँ",
             "पाउन्छु" to "पाउँछु",
+            "पाउन्छ" to "पाउँछ",
             "खाउन्छु" to "खाउँछु",
             "लाउन्छु" to "लाउँछु",
             "गाउन्छु" to "गाउँछु",
+            "बनाउन्छ" to "बनाउँछ",
+            // Matra ु (not independent उ) must stay unchanged
+            "धुन्छु" to "धुन्छु",
+            "हुन्छ" to "हुन्छ",
         )
         for ((input, expected) in cases) {
-            assertEquals("canon('$input') should not duplicate उ", expected, engine.canon(input, "beam", "auxu"))
+            assertEquals("canon('$input') should normalize cleanly", expected, engine.canon(input, "beam", "auxu"))
         }
     }
 
     @Test
-    fun auxuAndAuVerbForms_noDuplicateU() {
+    fun comp2Cands_guardsConcatenationsWithFsmOk() {
+        val neural = object : Neural {
+            override fun encode(word: String, lang: String): Any = word
+            override fun score(enc: Any, cands: List<String>): FloatArray = FloatArray(cands.size)
+            override fun beam(enc: Any, k: Int): List<Pair<String, Float>> = emptyList()
+        }
+        val lex = TlmLexicon("आइ\t200\nइरहेको\t200\nराम्रो\t500\nमान्छे\t500\n")
+        val engine = HybridEngine(
+            neural = neural,
+            lex = lex,
+            direct = emptyMap(),
+            keep = emptySet(),
+            suffixes = emptyList(),
+            join = emptySet(),
+            p = Params(),
+            ctx = null,
+        )
+        assertFalse("comp2Cands should reject orthotactically invalid आइइरहेको", "आइइरहेको" in engine.comp2Cands("aaiiraheko"))
+        assertTrue("comp2Cands should accept valid राम्रोमान्छे", "राम्रोमान्छे" in engine.comp2Cands("ramromanchhe"))
+    }
+
+    @Test
+    fun lexCands_preventsDoubledCompoundSuffixesWhilePreservingRepeatedSyllables() {
+        val neural = object : Neural {
+            override fun encode(word: String, lang: String): Any = word
+            override fun score(enc: Any, cands: List<String>): FloatArray = FloatArray(cands.size)
+            override fun beam(enc: Any, k: Int): List<Pair<String, Float>> = emptyList()
+        }
+        val lex = TlmLexicon(
+            listOf(
+                "हेरिरहेको\t6", "लागिरहेको\t50", "बसिरहेको\t40", "सोचिरहेको\t30",
+                "टाउको\t300", "अमेरिका\t500", "सीमा\t400", "गाउँले\t200",
+                "तिनीहरू\t400", "उनीहरू\t800", "उनीहरु\t200",
+            ).joinToString("\n") + "\n",
+        )
+        val direct = mapOf(
+            "herira" to listOf("हेरिरहेको"),
+            "lagira" to listOf("लागिरा", "लागिरहेको"),
+            "basira" to listOf("बसिरा", "बसिरहेको"),
+            "sochira" to listOf("सोचिरा", "सोचिरहेको"),
+            "tinaru" to listOf("तिनीहरू"),
+            "unaru" to listOf("उनीहरू"),
+        )
+        val suffixes = listOf(
+            "harulai" to "हरूलाई",
+            "haru" to "हरू",
+            "ko" to "को",
+            "ka" to "का",
+            "ma" to "मा",
+            "le" to "ले",
+        )
+        val engine = HybridEngine(
+            neural = neural,
+            lex = lex,
+            direct = direct,
+            keep = emptySet(),
+            suffixes = suffixes,
+            join = emptySet(),
+            p = Params(),
+            ctx = null,
+        )
+
+        // Clipped direct stems that already end in को must not get को appended again
+        assertFalse("herirako should not produce हेरिरहेकोको", "हेरिरहेकोको" in engine.lexCands("herirako"))
+        assertFalse("lagirako should not produce लागिरहेकोको", "लागिरहेकोको" in engine.lexCands("lagirako"))
+        assertFalse("basirako should not produce बसिरहेकोको", "बसिरहेकोको" in engine.lexCands("basirako"))
+        assertFalse("sochirako should not produce सोचिरहेकोको", "सोचिरहेकोको" in engine.lexCands("sochirako"))
+
+        // Plural stems must not get हरू* appended again
+        assertFalse("tinaruharu should not produce तिनीहरूहरू", "तिनीहरूहरू" in engine.lexCands("tinaruharu"))
+        assertFalse("unaruharu should not produce उनीहरूहरू", "उनीहरूहरू" in engine.lexCands("unaruharu"))
+        assertFalse("uniharuharu should not produce उनीहरूहरू", "उनीहरूहरू" in engine.lexCands("uniharuharu"))
+        assertFalse("uniharuharu should not produce उनीहरुहरू", "उनीहरुहरू" in engine.lexCands("uniharuharu"))
+        assertFalse("uniharuharulai should not produce उनीहरूहरूलाई", "उनीहरूहरूलाई" in engine.lexCands("uniharuharulai"))
+
+        // Genuine noun stems ending in the same syllable where Roman also has it must be preserved
+        assertTrue("taukoko should preserve टाउकोको", "टाउकोको" in engine.lexCands("taukoko"))
+        assertTrue("amerikaka should preserve अमेरिकाका", "अमेरिकाका" in engine.lexCands("amerikaka"))
+        assertTrue("simama should preserve सीमामा", "सीमामा" in engine.lexCands("simama"))
+        assertTrue("gaunlele should preserve गाउँलेले", "गाउँलेले" in engine.lexCands("gaunlele"))
+    }
+
+    @Test
+    fun auxuAndAuVerbForms_noDuplicateVowelsOrDoubledSuffixes() {
         val engine = loadRealEngine(usePrefixes = true)
-        val dupU = Regex("[उऊ][ंँ]?[उऊ]")
+        val dupVowel = Regex("([अइईउऊऋएऐओऔ])[ंँ]?\\1|[इई][ंँ]?[इई]|[उऊ][ंँ]?[उऊ]|[एऐ][ंँ]?[एऐ]|[ओऔ][ंँ]?[ओऔ]|आ[ंँ]आ|आआआ")
         val cases = listOf(
             "auxu" to "आउँछु",
             "aauxu" to "आउँछु",
@@ -450,9 +564,27 @@ class TlmSuggestionParityTest {
             val cands = engine.candidates(roman, n = 5)
             assertEquals("Expected first choice '$expected' for '$roman', got $cands", expected, cands.firstOrNull())
             for (cand in cands) {
-                assertFalse("Candidate '$cand' for '$roman' contains duplicate independent उ/ऊ", dupU.containsMatchIn(cand))
+                assertFalse("Candidate '$cand' for '$roman' contains duplicate independent vowel", dupVowel.containsMatchIn(cand))
             }
         }
+        for (roman in listOf("aayeko", "lyaayeko", "aaiiraheko", "khaiirahexu")) {
+            val cands = engine.candidates(roman, n = 5)
+            for (cand in cands) {
+                assertFalse("Candidate '$cand' for '$roman' contains duplicate independent vowel", dupVowel.containsMatchIn(cand))
+            }
+        }
+        for (roman in listOf("herirako", "lagirako", "basirako", "sochirako")) {
+            val cands = engine.candidates(roman, n = 5)
+            for (cand in cands) {
+                assertFalse("Candidate '$cand' for '$roman' has doubled कोको suffix", cand.endsWith("कोको"))
+            }
+        }
+        assertEquals("हेरिरहेको", engine.candidates("herirako", n = 5).firstOrNull())
+        assertEquals("टाउकोको", engine.candidates("taukoko", n = 5).firstOrNull())
+        assertEquals("अमेरिकाका", engine.candidates("amerikaka", n = 5).firstOrNull())
+        assertEquals("सीमामा", engine.candidates("simama", n = 5).firstOrNull())
+        assertEquals("गाउँलेले", engine.candidates("gaunlele", n = 5).firstOrNull())
+
         assertEquals("म भोलि आउँछु", engine.transliterate("ma bholi auxu"))
         assertEquals("तिमी कहिले आउँछौ", engine.transliterate("timi kahile auxau"))
         assertEquals("तिमी गीत गाउँछौ", engine.transliterate("timi geet gauxau"))

@@ -597,6 +597,7 @@ private val NASAL_RE = Regex("an[sjd]")
 private val NASAL_CLUSTER_RE = Regex("m[kgcjtdnpbsh]")
 private val LONG_VOWEL_HINTS = listOf("ii", "ee", "oo", "uu", "ng")
 private val HRU_RE = Regex("हरु(लाई|मा|को|का|की|ले|बाट|सँग|सित|देखि|सम्म|प्रति)?$")
+private val UNCHH_RE = Regex("उन्छ(ु|ौ|न्|िन्|स्|ौं|ौँ)?$")
 private val HRU_ENDS = listOf("hru", "hrule", "hrulai", "hruko", "hruma", "hrubata")
 private val MYE_RE = Regex("^(.*(?:[ािीुू]|[गभआ]))ये(र|को|का|की|कै|न|पछि|मा|छ|थियो|)$")
 private val IRAHE_RE = Regex("^(.*िरहे)(छ|छु|छौ|छौं|छौँ)$")
@@ -712,7 +713,7 @@ private val FSM_OK = mapOf('^' to "CV", 'C' to "CMHNXZV", 'V' to "CNXV", 'M' to 
 /** Devanagari orthotactic FSM - beam candidates must be well-formed. */
 internal fun fsmOk(w: String): Boolean {
     var p = '^'
-    var prevU = false
+    var prevVf = 0
     for (c in w) {
         val k = when {
             FSM_CONS.indexOf(c) >= 0 -> 'C'
@@ -726,11 +727,28 @@ internal fun fsmOk(w: String): Boolean {
             else -> 'O'
         }
         if (FSM_OK[p]!!.indexOf(k) < 0) return false
-        if (c == 'उ' || c == 'ऊ') {
-            if (prevU) return false
-            prevU = true
-        } else if (k != 'N') {
-            prevU = false
+        val vf = when (c) {
+            'अ' -> 1
+            'इ', 'ई' -> 2
+            'उ', 'ऊ' -> 3
+            'ऋ' -> 4
+            'ए', 'ऐ' -> 5
+            'ओ', 'औ', 'ऑ' -> 6
+            else -> 0
+        }
+        when {
+            vf != 0 -> {
+                if (vf == prevVf) return false
+                prevVf = vf
+            }
+            c == 'आ' -> {
+                if (prevVf == 7) return false
+                prevVf = if (prevVf == 8) 7 else 8
+            }
+            k == 'N' -> {
+                if (prevVf == 8) prevVf = 7
+            }
+            else -> prevVf = 0
         }
         p = k
     }
@@ -837,7 +855,7 @@ class HybridEngine(
         return if (bestSr.isNotEmpty()) bestStem to bestSd else null
     }
 
-    private fun lexCands(roman: String): LinkedHashMap<String, Pair<String, Int>> {
+    internal fun lexCands(roman: String): LinkedHashMap<String, Pair<String, Int>> {
         val out = LinkedHashMap<String, Pair<String, Int>>(); val k = Keys.rkey(roman)
         val rl = roman.lowercase().filter { it in 'a'..'z' }
         val keys = ArrayList<String>(4)
@@ -857,8 +875,11 @@ class HybridEngine(
                 val stems = (lex.full[sk] ?: emptyList<String>()).take(p.nStem).toMutableList()
                 for (w in (lex.nn[Keys.nokey(sk)] ?: emptyList<String>()).take(2)) if (w !in stems) stems.add(w)
                 for (w in (direct[stemR] ?: emptyList())) if (w !in stems) stems.add(w)
+                val srk = Keys.rkey(sr)
                 for (st in stems) {
                     if (st in join) continue
+                    if ((sd.startsWith("हरू") && (st.endsWith("हरू") || st.endsWith("हरु"))) ||
+                        (st.endsWith(sd) && (srk.isEmpty() || !sk.endsWith(srk)))) continue
                     val w = st + sd
                     val sf = lex.freq[st] ?: 500
                     if (w !in out) out[w] = "comp" to (if (lex.freq.containsKey(w)) max(lex.freq[w]!!, sf) else sf)
@@ -870,11 +891,11 @@ class HybridEngine(
         return out
     }
 
-    private fun comp2Cands(roman: String): LinkedHashMap<String, Pair<String, Int>> {
+    internal fun comp2Cands(roman: String): LinkedHashMap<String, Pair<String, Int>> {
         val rl = roman.lowercase().filter { it in 'a'..'z' }; val out = LinkedHashMap<String, Pair<String, Int>>()
         if (rl.length < 9) return out
         for (i in 3 until rl.length - 2) for (x in (lex.full[Keys.rkey(rl.substring(0, i))] ?: emptyList<String>()).take(2)) for (y in (lex.full[Keys.rkey(rl.substring(i))] ?: emptyList<String>()).take(2))
-            if (x.length >= 2 && y.length >= 2 && (x + y) !in out) out[x + y] = "comp2" to min(lex.freq[x]!!, lex.freq[y]!!)
+            if (x.length >= 2 && y.length >= 2 && (x + y) !in out && fsmOk(x + y)) out[x + y] = "comp2" to min(lex.freq[x]!!, lex.freq[y]!!)
         return out
     }
 
@@ -885,7 +906,7 @@ class HybridEngine(
         if (mr != null && IRAHE_ROMAN.containsMatchIn(w)) return mr.groupValues[1] + "को " + mr.groupValues[2] // s14: lagirahechha -> लागिरहेको छ
         val wl = w.lowercase()
         if (wl == "sorry" && n0 == "सोरी") return "सरी"
-        var n = if (n0.endsWith("उन्छु")) n0.dropLast(5) + "उँछु" else n0
+        var n = if (n0.contains("उन्छ")) UNCHH_RE.replace(n0, "उँछ\$1") else n0
         if (n.startsWith("तपाईँ")) return "तपाईं" + n.substring(5)
         if (n.startsWith("तपाई") && !n.startsWith("तपाईं") && !n.startsWith("तपाईँ")) return "तपाईं" + n.substring(4)
         val mye = MYE_RE.find(n)
