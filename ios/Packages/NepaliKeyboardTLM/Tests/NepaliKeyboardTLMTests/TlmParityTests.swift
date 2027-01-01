@@ -150,7 +150,7 @@ final class TlmParityTests: XCTestCase {
         let loadResult = try await TlmLoader.load(from: dir)
         let engine = loadResult.engine
         XCTAssertNotNil(engine.prefixes, "Prefix table should load cleanly: \(loadResult.notes)")
-        XCTAssertEqual(engine.prefixes?.count, 4763)
+        XCTAssertEqual(engine.prefixes?.count, 4809)
 
         // Fingerprint & checksum validation
         var prefixBytes = try Data(contentsOf: dir.appendingPathComponent("prefixes.bin"))
@@ -2694,6 +2694,68 @@ final class TlmParityTests: XCTestCase {
             ("laai", "लाई"),
         ] {
             XCTAssertEqual(try engine.transliterate(rom), want, "Expected \(rom) -> \(want)")
+        }
+    }
+
+    func testLayer1VerbRulesAndSlangOverrides() async throws {
+        XCTAssertEqual(altRoman("lagayera"), "lagaera")
+        XCTAssertEqual(altRoman("dekhayera"), "dekhaera")
+        XCTAssertEqual(altRoman("ghatayera"), "ghataera")
+        XCTAssertEqual(altRoman("ayera"), "ayera")
+        XCTAssertEqual(altRoman("thiyena"), "thiena")
+        XCTAssertEqual(altRoman("thiyenan"), "thienan")
+        XCTAssertEqual(altRoman("garnubhako"), "garnubhaeko")
+        XCTAssertEqual(altRoman("garnuvako"), "garnubhaeko")
+        XCTAssertEqual(altRoman("farkinubhako"), "farkinubhaeko")
+        XCTAssertEqual(altRoman("khatinubhako"), "khatinubhaeko")
+        XCTAssertEqual(altRoman("bitaunubhako"), "bitaunubhaeko")
+        XCTAssertEqual(altRoman("garnubhaka"), "garnubhaeka")
+        XCTAssertEqual(altRoman("garnubhaki"), "garnubhaeki")
+
+        let engine = try await TlmLoader.load(from: Self.assetsDirURL(), usePrefixes: false).engine
+        let verbCases: [(String, String)] = [
+            ("lagayera", "लगाएर"),
+            ("dekhayera", "देखाएर"),
+            ("ghatayera", "घटाएर"),
+            ("thiyena", "थिएन"),
+            ("garnubhako", "गर्नुभएको"),
+            ("farkinubhako", "फर्किनुभएको"),
+            ("khatinubhako", "खटिनुभएको"),
+            ("bitaunubhako", "बिताउनुभएको"),
+            ("bhetam", "भेटौँ"),
+            ("heram", "हेरौँ"),
+            ("basam", "बसौँ"),
+            ("bolam", "बोलौँ"),
+            ("sunam", "सुनौँ"),
+            ("garem", "गर्यौँ"),
+            ("bhanem", "भन्यौँ"),
+            ("lakhetem", "लखेट्यौँ"),
+            ("bhetnus", "भेट्नुस्"),
+            ("bolnus", "बोल्नुस्"),
+            ("hernus", "हेर्नुस्"),
+        ]
+        for (roman, expected) in verbCases {
+            let cands = try engine.candidates(roman, n: 12)
+            XCTAssertTrue(cands.contains(expected), "Expected \(expected) in candidates for \(roman), got \(cands)")
+        }
+
+        let slangTop1: [(String, String)] = [
+            ("muji", "मुजी"),
+            ("muzi", "मुजी"),
+            ("khatey", "खाते"),
+            ("vutro", "भुत्रो"),
+            ("bhutro", "भुत्रो"),
+            ("prachande", "प्रचण्डे"),
+            ("prachandey", "प्रचण्डे"),
+            ("hancy", "ह्यान्सी"),
+            ("dherei", "धेरै"),
+            ("guithe", "गुइँठे"),
+            ("jail", "जेल"),
+            ("badhai", "बधाई"),
+        ]
+        for (roman, expected) in slangTop1 {
+            let top = try engine.candidates(roman, n: 3).first
+            XCTAssertEqual(top, expected, "Expected top-1 \(roman) -> \(expected), got \(String(describing: top))")
         }
     }
 }

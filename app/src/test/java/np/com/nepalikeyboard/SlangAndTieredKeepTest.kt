@@ -828,5 +828,71 @@ class SlangAndTieredKeepTest {
             assertTrue("Expected $want in candidates for $rom, got $cands", want in cands)
         }
     }
+
+    @Test
+    fun layer1VerbRulesAndSlangOverrides() {
+        val (engine, _) = buildEngine()
+
+        // altRoman verb normalization rules
+        assertEquals("lagaera", np.com.nepalikeyboard.tlm.altRoman("lagayera"))
+        assertEquals("dekhaera", np.com.nepalikeyboard.tlm.altRoman("dekhayera"))
+        assertEquals("ghataera", np.com.nepalikeyboard.tlm.altRoman("ghatayera"))
+        assertEquals("ayera", np.com.nepalikeyboard.tlm.altRoman("ayera"))
+        assertEquals("thiena", np.com.nepalikeyboard.tlm.altRoman("thiyena"))
+        assertEquals("thienan", np.com.nepalikeyboard.tlm.altRoman("thiyenan"))
+        assertEquals("garnubhaeko", np.com.nepalikeyboard.tlm.altRoman("garnubhako"))
+        assertEquals("garnubhaeko", np.com.nepalikeyboard.tlm.altRoman("garnuvako"))
+        assertEquals("farkinubhaeko", np.com.nepalikeyboard.tlm.altRoman("farkinubhako"))
+        assertEquals("khatinubhaeko", np.com.nepalikeyboard.tlm.altRoman("khatinubhako"))
+        assertEquals("bitaunubhaeko", np.com.nepalikeyboard.tlm.altRoman("bitaunubhako"))
+        assertEquals("garnubhaeka", np.com.nepalikeyboard.tlm.altRoman("garnubhaka"))
+        assertEquals("garnubhaeki", np.com.nepalikeyboard.tlm.altRoman("garnubhaki"))
+
+        // Layer-1 verb lookup coverage
+        val verbCases = mapOf(
+            "lagayera" to "लगाएर",
+            "dekhayera" to "देखाएर",
+            "ghatayera" to "घटाएर",
+            "thiyena" to "थिएन",
+            "garnubhako" to "गर्नुभएको",
+            "farkinubhako" to "फर्किनुभएको",
+            "khatinubhako" to "खटिनुभएको",
+            "bitaunubhako" to "बिताउनुभएको",
+            "bhetam" to "भेटौँ",
+            "heram" to "हेरौँ",
+            "basam" to "बसौँ",
+            "bolam" to "बोलौँ",
+            "sunam" to "सुनौँ",
+            "garem" to "गर्यौँ",
+            "bhanem" to "भन्यौँ",
+            "lakhetem" to "लखेट्यौँ",
+            "bhetnus" to "भेट्नुस्",
+            "bolnus" to "बोल्नुस्",
+            "hernus" to "हेर्नुस्",
+        )
+        for ((rom, dev) in verbCases) {
+            val cands = engine.candidates(rom, n = 12)
+            assertTrue("Expected $dev in candidates for $rom, got $cands", dev in cands)
+        }
+
+        // Top-1 slang and collision overrides
+        val slangTop1 = mapOf(
+            "muji" to "मुजी",
+            "muzi" to "मुजी",
+            "khatey" to "खाते",
+            "vutro" to "भुत्रो",
+            "bhutro" to "भुत्रो",
+            "prachande" to "प्रचण्डे",
+            "prachandey" to "प्रचण्डे",
+            "hancy" to "ह्यान्सी",
+            "dherei" to "धेरै",
+            "guithe" to "गुइँठे",
+            "jail" to "जेल",
+            "badhai" to "बधाई",
+        )
+        for ((rom, want) in slangTop1) {
+            assertEquals("Expected top-1 $rom -> $want", want, engine.candidates(rom, n = 3).first())
+        }
+    }
 }
 
