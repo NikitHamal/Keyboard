@@ -309,6 +309,93 @@ public enum TextEditingEngine {
         return true
     }
 
+    /// Clears any active Roman composition and deletes one whole word backward from the caret,
+    /// returning the deleted substring for in-memory Undo capture.
+    ///
+    /// Uses `wordLeftUTF16Offset(in:)` and `previousClusterBoundary(in:before:)` so Devanagari
+    /// halant conjuncts and combining vowel marks are never split.
+    @discardableResult
+    public static func deleteWordBackward(composer: RomanComposer, in sink: TextDocumentSink) -> String {
+        if composer.isComposing {
+            composer.resetState()
+        } else {
+            composer.clearLastCommitSnapshot()
+        }
+        if let selected = sink.selectedText, !selected.isEmpty {
+            sink.deleteBackward()
+            return selected
+        }
+        guard let before = sink.documentContextBeforeInput, !before.isEmpty else {
+            return ""
+        }
+        let offset = wordLeftUTF16Offset(in: before)
+        guard offset < 0 else { return "" }
+        guard let targetIndex = before.utf16.index(
+            before.endIndex,
+            offsetBy: offset,
+            limitedBy: before.startIndex
+        ) else {
+            return ""
+        }
+        let deleted = String(before[targetIndex..<before.endIndex])
+        guard !deleted.isEmpty else { return "" }
+
+        let expectedPrefix = String(before[..<targetIndex])
+        let scalarCount = deleted.unicodeScalars.count
+        let maxDeletes = scalarCount + 4
+        var prev = before
+        var deleteCalls = 0
+
+        while deleteCalls < maxDeletes {
+            sink.deleteBackward()
+            deleteCalls += 1
+            guard let current = sink.documentContextBeforeInput else {
+                if deleteCalls < scalarCount {
+                    for _ in deleteCalls..<scalarCount {
+                        sink.deleteBackward()
+                    }
+                }
+                break
+            }
+            if expectedPrefix.isEmpty {
+                if current.isEmpty { break }
+            } else if current == expectedPrefix
+                || (current.scalarCount >= expectedPrefix.scalarCount && current.scalarEnds(with: expectedPrefix)) {
+                break
+            }
+            if current == prev { break }
+            prev = current
+        }
+
+        if let finalBefore = sink.documentContextBeforeInput,
+           before.hasPrefix(finalBefore),
+           finalBefore.count <= before.count {
+            return String(before.dropFirst(finalBefore.count))
+        }
+        return deleted
+    }
+
+    /// Applies an in-memory `UndoSnapshot`, reinserting swipe-deleted text or reverting the last commit.
+    /// Never performs any restoration when `isSecureTextEntry` is `true`.
+    @discardableResult
+    public static func applyUndo(
+        _ snapshot: UndoSnapshot,
+        composer: RomanComposer,
+        in sink: TextDocumentSink,
+        isSecureTextEntry: Bool
+    ) -> Bool {
+        guard !isSecureTextEntry else { return false }
+        switch snapshot.kind {
+        case .swipeDelete:
+            guard !snapshot.originalText.isEmpty else { return false }
+            flushComposition(composer, in: sink)
+            sink.insertText(snapshot.originalText)
+            return true
+        case .commitRevert:
+            return composer.revertLastCommit(in: sink)
+        }
+    }
+
     /// Flushes any active Roman composition and returns the active selection for copying when allowed.
     public static func copySelectedText(
         composer: RomanComposer,
@@ -357,6 +444,7 @@ public enum TextEditingEngine {
         if composer.isComposing {
             composer.commitPrimary(trailing: "", in: sink)
         }
+        composer.clearLastCommitSnapshot()
     }
 
     private static func isDevanagariConsonant(_ scalar: UnicodeScalar) -> Bool {
