@@ -29,6 +29,8 @@ public final class KeyboardPreferences: ObservableObject {
     public static let autoCorrectionKey = "nepali_keyboard_auto_correction"
     public static let defaultLanguageModeKey = "nepali_keyboard_default_language_mode"
     public static let swipeDeleteKey = "nepali_keyboard_swipe_delete"
+    public static let byakaranEnabledKey = "nepali_keyboard_byakaran_enabled"
+    public static let byakaranPresetKey = "nepali_keyboard_byakaran_preset"
     public static let recentEmojisKey = "nepali_keyboard_recent_emojis"
     public static let maxRecentEmojis = 32
     private static let pendingLocalMigrationKeysKey = "nepali_keyboard_pending_local_migration_keys"
@@ -40,6 +42,8 @@ public final class KeyboardPreferences: ObservableObject {
         devanagariNumeralsKey,
         defaultLanguageModeKey,
         swipeDeleteKey,
+        byakaranEnabledKey,
+        byakaranPresetKey,
     ]
 
     /// Resolves the `UserDefaults` backing store for the current Full Access state.
@@ -123,6 +127,20 @@ public final class KeyboardPreferences: ObservableObject {
         }
     }
 
+    @Published public var byakaranEnabled: Bool {
+        didSet {
+            guard !isReloading else { return }
+            persistValue(byakaranEnabled, forKey: Self.byakaranEnabledKey)
+        }
+    }
+
+    @Published public var byakaranPreset: ByakaranPreset {
+        didSet {
+            guard !isReloading else { return }
+            persistValue(byakaranPreset.rawValue, forKey: Self.byakaranPresetKey)
+        }
+    }
+
     @Published public var recentEmojis: [String] {
         didSet {
             guard !isReloading else { return }
@@ -153,6 +171,8 @@ public final class KeyboardPreferences: ObservableObject {
         self.autoCorrectionEnabled = Self.readAutoCorrectionEnabled(from: defaults)
         self.defaultLanguageMode = Self.readDefaultLanguageMode(from: defaults)
         self.swipeDeleteEnabled = Self.readSwipeDeleteEnabled(from: defaults)
+        self.byakaranEnabled = Self.readByakaranEnabled(from: defaults)
+        self.byakaranPreset = Self.readByakaranPreset(from: defaults)
         self.recentEmojis = Self.readRecentEmojis(from: defaults)
     }
 
@@ -221,6 +241,8 @@ public final class KeyboardPreferences: ObservableObject {
         let nextAutoCorrectionEnabled = Self.readAutoCorrectionEnabled(from: defaults)
         let nextDefaultLanguageMode = Self.readDefaultLanguageMode(from: defaults)
         let nextSwipeDeleteEnabled = Self.readSwipeDeleteEnabled(from: defaults)
+        let nextByakaranEnabled = Self.readByakaranEnabled(from: defaults)
+        let nextByakaranPreset = Self.readByakaranPreset(from: defaults)
         let nextRecentEmojis = Self.readRecentEmojis(from: defaults)
         isReloading = true
         defer { isReloading = false }
@@ -247,6 +269,12 @@ public final class KeyboardPreferences: ObservableObject {
         }
         if swipeDeleteEnabled != nextSwipeDeleteEnabled {
             swipeDeleteEnabled = nextSwipeDeleteEnabled
+        }
+        if byakaranEnabled != nextByakaranEnabled {
+            byakaranEnabled = nextByakaranEnabled
+        }
+        if byakaranPreset != nextByakaranPreset {
+            byakaranPreset = nextByakaranPreset
         }
         if recentEmojis != nextRecentEmojis {
             recentEmojis = nextRecentEmojis
@@ -376,6 +404,17 @@ public final class KeyboardPreferences: ObservableObject {
             return defaults.bool(forKey: swipeDeleteKey)
         }
         return true
+    }
+
+    private static func readByakaranEnabled(from defaults: UserDefaults) -> Bool {
+        if defaults.object(forKey: byakaranEnabledKey) != nil {
+            return defaults.bool(forKey: byakaranEnabledKey)
+        }
+        return true
+    }
+
+    private static func readByakaranPreset(from defaults: UserDefaults) -> ByakaranPreset {
+        defaults.string(forKey: byakaranPresetKey).flatMap(ByakaranPreset.init(rawValue:)) ?? .balanced
     }
 
     private static func readRecentEmojis(from defaults: UserDefaults) -> [String] {

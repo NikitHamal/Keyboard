@@ -145,6 +145,10 @@ class SettingsRepository(
 
     suspend fun setVoiceKeepEnglish(value: Boolean) = write(Keys.VOICE_KEEP_ENGLISH, value)
 
+    suspend fun setByakaranEnabled(value: Boolean) = write(Keys.BYAKARAN_ENABLED, value)
+
+    suspend fun setByakaranPreset(value: ByakaranPreset) = write(Keys.BYAKARAN_PRESET, value.name)
+
     suspend fun setAppLanguage(value: AppLanguage) = write(Keys.APP_LANGUAGE, value.name)
 
     suspend fun setOnboardingCompleted(value: Boolean) = write(Keys.ONBOARDING_DONE, value)
@@ -204,6 +208,8 @@ class SettingsRepository(
             clipboardEnabled = prefs[Keys.CLIPBOARD_ENABLED] ?: defaults.clipboardEnabled,
             voiceDownloadWifiOnly = prefs[Keys.VOICE_DOWNLOAD_WIFI_ONLY] ?: defaults.voiceDownloadWifiOnly,
             voiceKeepEnglish = prefs[Keys.VOICE_KEEP_ENGLISH] ?: defaults.voiceKeepEnglish,
+            byakaranEnabled = prefs[Keys.BYAKARAN_ENABLED] ?: defaults.byakaranEnabled,
+            byakaranPreset = prefs[Keys.BYAKARAN_PRESET].toEnumOr(defaults.byakaranPreset),
             appLanguage = prefs[Keys.APP_LANGUAGE].toEnumOr(defaults.appLanguage),
             onboardingCompleted = prefs[Keys.ONBOARDING_DONE] ?: defaults.onboardingCompleted,
             schemaVersion = version,
@@ -243,6 +249,8 @@ class SettingsRepository(
         val CLIPBOARD_ENABLED = booleanPreferencesKey("clipboard_enabled")
         val VOICE_DOWNLOAD_WIFI_ONLY = booleanPreferencesKey("voice_download_wifi_only")
         val VOICE_KEEP_ENGLISH = booleanPreferencesKey("voice_keep_english")
+        val BYAKARAN_ENABLED = booleanPreferencesKey("byakaran_enabled")
+        val BYAKARAN_PRESET = stringPreferencesKey("byakaran_preset")
         val APP_LANGUAGE = stringPreferencesKey("app_language")
         val ONBOARDING_DONE = booleanPreferencesKey("onboarding_done")
     }

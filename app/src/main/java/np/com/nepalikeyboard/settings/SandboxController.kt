@@ -1276,14 +1276,18 @@ class SandboxController(
         publish()
         writeJob = scope.launch {
             val out = withContext(Dispatchers.Default) {
-                var tools = runtime.textTools()
-                var waited = 0L
-                while (tools == null && waited < 15_000L) {
-                    delay(100L); waited += 100L; tools = runtime.textTools()
-                }
-                tools?.let {
-                    when (tool) {
-                        WriteTool.FIX -> it.fix(target.text)
+                when (tool) {
+                    WriteTool.FIX -> {
+                        if (runtime.settings.current.byakaranEnabled && runtime.isByakaranReady()) {
+                            runtime.fixText(target.text, fallbackTools = runtime.textTools())
+                        } else {
+                            var tools = runtime.textTools()
+                            var waited = 0L
+                            while (tools == null && waited < 15_000L) {
+                                delay(100L); waited += 100L; tools = runtime.textTools()
+                            }
+                            runtime.fixText(target.text, fallbackTools = tools)
+                        }
                     }
                 }
             }

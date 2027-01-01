@@ -62,6 +62,7 @@ private enum class Tab(val label: Int, val icon: ImageVector) {
 internal enum class Detail(val label: Int) {
     PRACTICE(R.string.sandbox_title), GUIDE(R.string.nav_guide), LAYOUT(R.string.nav_layout),
     TYPING(R.string.nav_typing), FEEDBACK(R.string.nav_feedback), VOICE(R.string.nav_voice),
+    BYAKARAN(R.string.nav_byakaran),
     PRIVACY(R.string.nav_privacy), ABOUT(R.string.nav_about), DIAGNOSTICS(R.string.nav_diagnostics),
 }
 
@@ -120,12 +121,14 @@ class SettingsActivity : ComponentActivity() {
     companion object {
         const val EXTRA_INITIAL_DETAIL = "np.com.nepalikeyboard.extra.INITIAL_DETAIL"
         const val DETAIL_VOICE = "voice"
+        const val DETAIL_BYAKARAN = "byakaran"
 
         internal fun resolveInitialDetail(intent: Intent?): Detail? =
             resolveInitialDetail(intent?.getStringExtra(EXTRA_INITIAL_DETAIL))
 
         internal fun resolveInitialDetail(raw: String?): Detail? = when (raw) {
             DETAIL_VOICE -> Detail.VOICE
+            DETAIL_BYAKARAN -> Detail.BYAKARAN
             else -> null
         }
     }
@@ -210,6 +213,7 @@ private fun SettingsShell(
                                 Detail.TYPING -> TypingPreferences(snapshot, writer)
                                 Detail.FEEDBACK -> FeedbackScreen(snapshot, writer)
                                 Detail.VOICE -> VoiceSettingsScreen(snapshot, writer)
+                                Detail.BYAKARAN -> ByakaranSettingsScreen(snapshot, writer)
                                 Detail.PRIVACY -> PrivacyScreen(writer, onSetup = { detail = null; tab = Tab.HOME })
                                 Detail.ABOUT -> AboutScreen()
                                 Detail.DIAGNOSTICS -> DiagnosticsScreen()
@@ -253,6 +257,17 @@ private fun SettingsIndex(
                     },
                 ),
             ) { open(Detail.VOICE) }
+            DestinationRow(
+                Icons.Rounded.Spellcheck,
+                stringResource(R.string.nav_byakaran),
+                stringResource(
+                    if (np.com.nepalikeyboard.BuildConfig.ALLOW_NETWORK_DOWNLOADS) {
+                        R.string.byakaran_settings_summary
+                    } else {
+                        R.string.byakaran_settings_summary_offline
+                    },
+                ),
+            ) { open(Detail.BYAKARAN) }
         }
         SettingsSection(stringResource(R.string.setting_app_language)) {
             SettingsCard {
