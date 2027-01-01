@@ -11,6 +11,7 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -51,7 +52,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.PointerInputChange
@@ -95,6 +98,8 @@ data class KeyboardGestureConfig(
     val longPressEnabled: Boolean,
     val cursorGlideSpeed: Float,
     val feedback: FeedbackConfig,
+    val glideTypingEnabled: Boolean = true,
+    val glideTrailEnabled: Boolean = true,
 ) {
     companion object {
         val Default = KeyboardGestureConfig(
@@ -103,6 +108,8 @@ data class KeyboardGestureConfig(
             longPressEnabled = true,
             cursorGlideSpeed = 1f,
             feedback = FeedbackConfig.Off,
+            glideTypingEnabled = true,
+            glideTrailEnabled = true,
         )
     }
 }
@@ -124,6 +131,58 @@ class KeyboardInteractionState {
     var longPressSelected by mutableIntStateOf(0)
     var glidingCursor by mutableStateOf(false)
     var glidingDelete by mutableStateOf(false)
+    var glideActive by mutableStateOf(false)
+    var glideTrailVersion by mutableIntStateOf(0)
+
+    /** Fixed-size primitive buffers for zero-allocation multi-key glide capture. */
+    val glideXs = FloatArray(MAX_GLIDE_POINTS)
+    val glideYs = FloatArray(MAX_GLIDE_POINTS)
+    var glidePointCount: Int = 0
+        private set
+
+    fun startGlidePath(x: Float, y: Float) {
+        glideXs[0] = x
+        glideYs[0] = y
+        glidePointCount = 1
+        glideTrailVersion++
+    }
+
+    fun appendGlidePoint(x: Float, y: Float, minStepPx: Float) {
+        val count = glidePointCount
+        if (count <= 0) {
+            startGlidePath(x, y)
+            return
+        }
+        val dx = x - glideXs[count - 1]
+        val dy = y - glideYs[count - 1]
+        if (minStepPx > 0f && dx * dx + dy * dy < minStepPx * minStepPx) return
+        if (count < MAX_GLIDE_POINTS) {
+            glideXs[count] = x
+            glideYs[count] = y
+            glidePointCount = count + 1
+        } else {
+            var write = 1
+            var read = 2
+            while (read < MAX_GLIDE_POINTS) {
+                glideXs[write] = glideXs[read]
+                glideYs[write] = glideYs[read]
+                write++
+                read += 2
+            }
+            glideXs[write] = x
+            glideYs[write] = y
+            glidePointCount = write + 1
+        }
+        glideTrailVersion++
+    }
+
+    fun clearGlidePath() {
+        glideActive = false
+        if (glidePointCount != 0) {
+            glidePointCount = 0
+            glideTrailVersion++
+        }
+    }
 
     fun clearLongPress() {
         longPressKey = null
@@ -137,6 +196,11 @@ class KeyboardInteractionState {
         clearLongPress()
         glidingCursor = false
         glidingDelete = false
+        clearGlidePath()
+    }
+
+    companion object {
+        const val MAX_GLIDE_POINTS = 128
     }
 }
 
@@ -210,6 +274,12 @@ fun KeyboardSurface(
                 scriptLabel = scriptLabel,
             )
 
+            GlideTrailOverlay(
+                interaction = interaction,
+                enabled = gestureConfig.glideTypingEnabled && gestureConfig.glideTrailEnabled,
+                tokens = tokens,
+            )
+
             KeyPreviewOverlay(
                 layout = layout,
                 interaction = interaction,
@@ -228,6 +298,44 @@ fun KeyboardSurface(
 }
 
 @Composable
+private fun GlideTrailOverlay(
+    interaction: KeyboardInteractionState,
+    enabled: Boolean,
+    tokens: KeyboardTokens,
+) {
+    if (!enabled) return
+    val active = interaction.glideActive
+    val version = interaction.glideTrailVersion
+    if (!active || interaction.glidePointCount < 2) return
+    val trailColor = tokens.enterBackground
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        @Suppress("UNUSED_VARIABLE")
+        val drawVersion = version
+        val count = interaction.glidePointCount
+        if (count < 2) return@Canvas
+        val xs = interaction.glideXs
+        val ys = interaction.glideYs
+        val minStrokePx = GLIDE_TRAIL_MIN_WIDTH_DP.dp.toPx()
+        val maxStrokePx = GLIDE_TRAIL_MAX_WIDTH_DP.dp.toPx()
+        val segments = count - 1
+        val tailStart = (segments - GLIDE_TRAIL_TAIL_SEGMENTS).coerceAtLeast(0)
+        val visibleSegments = (segments - tailStart).coerceAtLeast(1)
+        for (i in tailStart until segments) {
+            val progress = (i - tailStart + 1).toFloat() / visibleSegments.toFloat()
+            val alpha = (0.12f + 0.78f * progress * progress).coerceIn(0f, 0.9f)
+            val strokeWidth = minStrokePx + (maxStrokePx - minStrokePx) * progress
+            drawLine(
+                color = trailColor.copy(alpha = alpha),
+                start = Offset(xs[i], ys[i]),
+                end = Offset(xs[i + 1], ys[i + 1]),
+                strokeWidth = strokeWidth,
+                cap = StrokeCap.Round,
+            )
+        }
+    }
+}
+
+@Composable
 private fun KeyPreviewOverlay(
     layout: KeyboardLayout,
     interaction: KeyboardInteractionState,
@@ -235,6 +343,7 @@ private fun KeyPreviewOverlay(
     tokens: KeyboardTokens,
     labelSize: TextUnit,
 ) {
+    if (interaction.glideActive) return
     val pressedIdx = interaction.pressedIndex
     val pressedKey = layout.keyAt(pressedIdx)
     if (pressedKey != null &&
@@ -991,6 +1100,8 @@ private fun Modifier.keyboardGestures(
         var lastPointerX = down.position.x
         var gestureConsumed = false
         var symbolsSlideActive = false
+        var glideCandidate = config.glideTypingEnabled && isGlideLayout(layout.id) && isGlideStartKey(startKey)
+        var glideActive = false
         var cancelled = false
         var totalDx = 0f
         var totalDy = 0f
@@ -1002,6 +1113,11 @@ private fun Modifier.keyboardGestures(
             else -> NO_DEADLINE
         }
 
+        if (glideCandidate) {
+            interaction.startGlidePath(down.position.x, down.position.y)
+        } else {
+            interaction.clearGlidePath()
+        }
         interaction.pressedIndex = startIndex
         feedback.onKeyPress(config.feedback)
         sink.onKeyPressed(startKey)
@@ -1009,6 +1125,7 @@ private fun Modifier.keyboardGestures(
         val glideSpeed = config.cursorGlideSpeed.coerceIn(0.4f, 2.5f)
         val cursorStepPx = (CURSOR_STEP_DP * densityScale) / glideSpeed
         val deleteStepPx = DELETE_STEP_DP * densityScale
+        val glideMinStepPx = GLIDE_MIN_STEP_DP * densityScale
 
         try {
             while (true) {
@@ -1049,7 +1166,7 @@ private fun Modifier.keyboardGestures(
                         break
                     }
                 }
-                if (newDown != null && !longPressFired && !gestureConsumed && !symbolsSlideActive) {
+                if (newDown != null && !longPressFired && !gestureConsumed && !symbolsSlideActive && !glideActive) {
                     val nextIndex = geometry.hitTest(newDown.position.x, newDown.position.y)
                     layout = layoutState.value
                     sink = sinkState.value
@@ -1074,6 +1191,8 @@ private fun Modifier.keyboardGestures(
                         lastPointerX = newDown.position.x
                         gestureConsumed = false
                         symbolsSlideActive = false
+                        glideCandidate = config.glideTypingEnabled && isGlideLayout(layout.id) && isGlideStartKey(nextKey)
+                        glideActive = false
                         cancelled = false
                         totalDx = 0f
                         totalDy = 0f
@@ -1083,6 +1202,9 @@ private fun Modifier.keyboardGestures(
                             repeating -> REPEAT_FIRST_MS
                             options.isNotEmpty() || coreLongPress -> longPressTimeout
                             else -> NO_DEADLINE
+                        }
+                        if (glideCandidate) {
+                            interaction.startGlidePath(newDown.position.x, newDown.position.y)
                         }
                         interaction.pressedIndex = nextIndex
                         feedback.onKeyPress(config.feedback)
@@ -1127,6 +1249,24 @@ private fun Modifier.keyboardGestures(
                             symbolsSlideActive = false
                             sink.onSymbolsSlideEnded()
                             if (!committed) sink.onGestureFinished()
+                        }
+
+                        glideActive -> {
+                            interaction.appendGlidePoint(change.position.x, change.position.y, 0f)
+                            val path = geometry.buildGlidePath(
+                                layout = layout,
+                                rawXs = interaction.glideXs,
+                                rawYs = interaction.glideYs,
+                                count = interaction.glidePointCount,
+                            )
+                            glideActive = false
+                            interaction.clearAll()
+                            if (path != null) {
+                                sink.onGlidePathCommitted(path)
+                            } else {
+                                sink.onGestureFinished()
+                            }
+                            return@awaitEachGesture
                         }
 
                         !gestureConsumed && !cancelled -> sink.onKeyReleased(slideKey)
@@ -1219,6 +1359,25 @@ private fun Modifier.keyboardGestures(
                         else -> Unit
                     }
                 } else {
+                    if (glideActive) {
+                        interaction.appendGlidePoint(change.position.x, change.position.y, glideMinStepPx)
+                        change.consume()
+                        continue
+                    }
+                    if (glideCandidate && !symbolsSlideActive) {
+                        interaction.appendGlidePoint(change.position.x, change.position.y, glideMinStepPx)
+                        if (exceedsTouchSlop(totalDx, totalDy, slop)) {
+                            val hitIndex = geometry.hitTest(change.position.x, change.position.y)
+                            if (hitIndex >= 0 && hitIndex != startIndex) {
+                                glideActive = true
+                                interaction.glideActive = true
+                                interaction.pressedIndex = -1
+                                deadline = NO_DEADLINE
+                                change.consume()
+                                continue
+                            }
+                        }
+                    }
                     if (symbolsSlideActive) {
                         layout = layoutState.value
                     }
@@ -1243,6 +1402,9 @@ private fun Modifier.keyboardGestures(
                 change.consume()
             }
         } finally {
+            if (glideActive || glideCandidate) {
+                interaction.clearGlidePath()
+            }
             if (symbolsSlideActive) {
                 symbolsSlideActive = false
                 sinkState.value.onSymbolsSlideEnded()
@@ -1261,6 +1423,15 @@ private fun containsDevanagari(text: String): Boolean {
 
 internal fun isSymbolsSlideKey(key: KeyDef): Boolean =
     key.kind == KeyKind.SYMBOLS && key.output.isEmpty()
+
+internal fun isGlideLayout(layoutId: LayoutId): Boolean =
+    layoutId == LayoutId.ENGLISH || layoutId == LayoutId.ROMAN
+
+internal fun isGlideStartKey(key: KeyDef): Boolean {
+    if (key.kind != KeyKind.CHARACTER || key.output.length != 1) return false
+    val ch = key.output[0]
+    return ch in 'a'..'z' || ch in 'A'..'Z'
+}
 
 internal fun exceedsTouchSlop(dx: Float, dy: Float, slop: Float): Boolean =
     dx * dx + dy * dy > slop * slop
@@ -1297,4 +1468,8 @@ private const val DELETE_STEP_DP = 22f
 private const val LONG_PRESS_MIN_CELL_DP = 44f
 private const val LONG_PRESS_PADDING_DP = 4f
 private const val LONG_PRESS_MARGIN_DP = 6f
+private const val GLIDE_MIN_STEP_DP = 4f
+private const val GLIDE_TRAIL_MIN_WIDTH_DP = 2.5f
+private const val GLIDE_TRAIL_MAX_WIDTH_DP = 8.5f
+private const val GLIDE_TRAIL_TAIL_SEGMENTS = 28
 private const val LONG_PRESS_GAP_DP = 4f

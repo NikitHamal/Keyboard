@@ -121,6 +121,64 @@ class KeyboardGeometry {
 
     fun height(index: Int): Int = if (index in 0 until keyCount) hs[index] else 0
 
+    fun centerX(index: Int): Float = if (index in 0 until keyCount) xs[index] + ws[index] * 0.5f else 0f
+
+    fun centerY(index: Int): Float = if (index in 0 until keyCount) ys[index] + hs[index] * 0.5f else 0f
+
+    /**
+     * Builds an isotropic normalized [np.com.nepalikeyboard.engine.GlidePath] from raw pixel
+     * pointer samples and the current QWERTY letter key centers.
+     *
+     * Called once on finger-up when glide mode completes (never inside pointer move dispatch).
+     */
+    fun buildGlidePath(
+        layout: KeyboardLayout,
+        rawXs: FloatArray,
+        rawYs: FloatArray,
+        count: Int,
+    ): np.com.nepalikeyboard.engine.GlidePath? {
+        if (count < 2 || widthPx <= 0 || heightPx <= 0 || keyCount <= 0) return null
+        val invW = 1f / widthPx.toFloat()
+        val keyCentersX = FloatArray(26) { Float.NaN }
+        val keyCentersY = FloatArray(26) { Float.NaN }
+        var letterCount = 0
+        var sumKeyW = 0f
+        var sumKeyH = 0f
+        val limit = minOf(keyCount, layout.keyCount)
+        for (i in 0 until limit) {
+            val key = layout.keyAt(i) ?: continue
+            if (key.kind != KeyKind.CHARACTER || key.output.length != 1) continue
+            val ch = key.output[0]
+            val idx = when (ch) {
+                in 'a'..'z' -> ch - 'a'
+                in 'A'..'Z' -> ch - 'A'
+                else -> -1
+            }
+            if (idx !in 0..25) continue
+            keyCentersX[idx] = centerX(i) * invW
+            keyCentersY[idx] = centerY(i) * invW
+            sumKeyW += ws[i] * invW
+            sumKeyH += hs[i] * invW
+            letterCount++
+        }
+        if (letterCount == 0) return null
+        val normXs = FloatArray(count)
+        val normYs = FloatArray(count)
+        for (i in 0 until count) {
+            normXs[i] = rawXs[i] * invW
+            normYs[i] = rawYs[i] * invW
+        }
+        return np.com.nepalikeyboard.engine.GlidePath(
+            xs = normXs,
+            ys = normYs,
+            keyCentersX = keyCentersX,
+            keyCentersY = keyCentersY,
+            keyWidthNorm = (sumKeyW / letterCount).coerceAtLeast(0.02f),
+            keyHeightNorm = (sumKeyH / letterCount).coerceAtLeast(0.02f),
+            layoutId = layout.id,
+        )
+    }
+
     /**
      * Nearest key index for a pointer that left its original key during a slide
      * (used while a long-press popup is open, where the finger is below the

@@ -1544,6 +1544,8 @@ class SandboxController(
             longPressSymbols = snapshot.longPressSymbols,
             swipeDeleteEnabled = snapshot.swipeDeleteEnabled,
             cursorDragEnabled = snapshot.cursorDragEnabled,
+            glideTypingEnabled = snapshot.glideTypingEnabled,
+            glideTrailEnabled = snapshot.glideTrailEnabled,
             cursorGlideSpeed = snapshot.cursorGlideSpeed,
             feedback = FeedbackConfig(
                 hapticsEnabled = snapshot.hapticsEnabled,
