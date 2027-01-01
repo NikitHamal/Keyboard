@@ -933,6 +933,8 @@ private let SAK_RE = compileRegex("^सक(ेको|ेका|्यो|िय�
 private let PAR_TAIL_RE = compileRegex("(्न|ान|उन)$")
 private let PARA_RE = compileRegex("^paraa?$")
 private let NORM_RUN_RE = compileRegex("([a-zA-Z])\\1{2,}")
+private let NORM_NON_TRAIL_RUN_RE = compileRegex("([a-zA-Z])\\1{2,}(?!\\1)[a-zA-Z]")
+private let TRAIL_VV_RE = compileRegex("([aeiou])\\1$")
 private let ALT_YE_RE = compileRegex("^ye(?=[a-z]{2})")
 private let ALT_TE_RE = compileRegex("^te(?=[sht])")
 private let ALT_IRAKHE_RE = compileRegex("irakhe")
@@ -1113,6 +1115,14 @@ private func isEnglishComp2(_ rl: String) -> Bool {
     EN_COMP2_SUFFIXES.contains(where: { rl.hasSuffix($0) })
 }
 
+public func normRoman2(_ w: String) -> String {
+    regexReplace(NORM_RUN_RE, w, "$1$1")
+}
+
+private func hasNonTrailingRun3(_ w: String) -> Bool {
+    regexContains(NORM_NON_TRAIL_RUN_RE, w)
+}
+
 public func altRoman(_ w: String) -> String {
     if regexMatchesWhole(NEPALI_NUM_WORD_RE, w), let first = w.utf8.first, let stem = NEPALI_NUM_WORDS[first] {
         let rawSuf = String(w.dropFirst()).lowercased()
@@ -1131,6 +1141,9 @@ public func altRoman(_ w: String) -> String {
         a = regexReplace(ALT_SIX_RE, a, "chh")
         a = regexReplace(ALT_SIX_N_RE, a, "chha")
         a = regexReplace(ALT_SIX_TRAIL_RE, a, "$1chha")
+    }
+    if a.scalarCount >= 3 && regexContains(TRAIL_VV_RE, a) {
+        a = String(a.dropLast())
     }
     if a.scalarCount >= 4 {
         let s1 = regexReplace(ALT_YE_RE, a, "ya")
@@ -1563,7 +1576,20 @@ public final class HybridEngine {
     }
 
     public func rankWord(_ roman: String, topn: Int = 5, lang: String = "ne", sent: Bool = false, deep: Bool = true) throws -> TlmRanked {
-        let w = normRoman(roman.lowercased())
+        let rl = roman.lowercased()
+        let w1 = normRoman(rl)
+        let w2 = normRoman2(rl)
+        var w = w1
+        var elongAlt: String? = nil
+        if w2 != w1 && lang == "ne" {
+            if (direct[w2] != nil && direct[w1] == nil) || (direct[w1] == nil && hasNonTrailingRun3(rl)) {
+                w = w2
+                elongAlt = w1
+            } else {
+                w = w1
+                elongAlt = w2
+            }
+        }
         if lang == "ne", let (digits, suf) = splitNepaliNumSuf(w) {
             let devaDigits: [Character] = ["०", "१", "२", "३", "४", "५", "६", "७", "८", "९"]
             var prefix = ""
@@ -1589,22 +1615,23 @@ public final class HybridEngine {
                 return try rankWord(a, topn: topn, lang: lang, sent: sent, deep: deep)
             }
         }
-        let ck = cacheKey(lang: lang, sent: sent, w: w) + "|s"
+        let baseCk = cacheKey(lang: lang, sent: sent, w: w)
+        let ck = (elongAlt != nil ? "\(baseCk)|\(elongAlt!)" : baseCk) + "|s"
         if let hit = cache.get(ck) {
             return Array(hit.prefix(topn))
         }
-        let precomputed: TlmRanked? = (lang == "ne" && keepStemSplit(w) == nil) ? prefixes?.lookup(key: w, sent: sent) : nil
+        let precomputed: TlmRanked? = (lang == "ne" && elongAlt == nil && keepStemSplit(w) == nil) ? prefixes?.lookup(key: w, sent: sent) : nil
         let res: TlmRanked
         if let pre = precomputed {
             res = pre
         } else {
-            res = try rank(w: w, lang: lang, sent: sent, nn: neural)
+            res = try rank(w: w, lang: lang, sent: sent, nn: neural, elongAlt: elongAlt)
         }
         cache.set(ck, value: res)
         return Array(res.prefix(topn))
     }
 
-    private func rank(w: String, lang: String, sent: Bool, nn: TlmNeuralProtocol) throws -> TlmRanked {
+    private func rank(w: String, lang: String, sent: Bool, nn: TlmNeuralProtocol, elongAlt: String? = nil) throws -> TlmRanked {
         let e = try nn.encode(word: w, lang: lang)
         var pool = OrderedMap<String, PoolEntry>()
         if lang == "ne" {
@@ -1630,18 +1657,28 @@ public final class HybridEngine {
             }
         }
 
-        var alt: String? = nil
-        var ea: Any? = nil
+        var altViews: [String] = []
         if lang == "ne" {
+            if let eaW = elongAlt, eaW != w {
+                altViews.append(eaW)
+            }
             let a = altRoman(w)
-            if a != w {
-                alt = a
-                ea = try nn.encode(word: a, lang: lang)
+            let isDirectTrailVv = direct[w] != nil && w.scalarCount >= 3 && regexContains(TRAIL_VV_RE, w) && a == String(w.dropLast())
+            if a != w && !isDirectTrailVv && !altViews.contains(a) {
+                altViews.append(a)
             }
         }
-        if let alt = alt, let ea = ea {
-            for (n, kf) in lexCands(alt) where !pool.contains(n) {
-                pool[n] = PoolEntry(kind: kf.0, f: kf.1, lp: kf.0 == "keep_comp" ? 0.0 : nil)
+        var activeAlts: [(String, Any)] = []
+        if !altViews.isEmpty {
+            for av in altViews {
+                for (n, kf) in lexCands(av) where !pool.contains(n) {
+                    pool[n] = PoolEntry(kind: kf.0, f: kf.1, lp: kf.0 == "keep_comp" ? 0.0 : nil)
+                }
+                if let dirs = direct[av] {
+                    for (pos, n) in dirs.enumerated() where !pool.contains(n) {
+                        pool[n] = PoolEntry(kind: "direct", f: pos, lp: nil)
+                    }
+                }
             }
             let nul = pool.keys.filter { pool[$0]!.lp == nil }
             if !nul.isEmpty {
@@ -1650,12 +1687,22 @@ public final class HybridEngine {
                     pool[nul[i]]!.lp = Double(s)
                 }
             }
-            let all = pool.keys.filter { pool[$0]!.kind != "keep_comp" }
-            if !all.isEmpty {
-                let scores = try nn.score(enc: ea, cands: all)
-                for (i, s) in scores.enumerated() {
-                    let v = pool[all[i]]!
-                    v.lp = max(v.lp ?? -1e9, Double(s) - p.altPen)
+            var mxAlt = -1e9
+            for v in pool.values {
+                mxAlt = max(mxAlt, v.lp ?? -1e9)
+            }
+            for av in altViews {
+                if pool.isEmpty || mxAlt < -p.altPen || direct[av] != nil {
+                    let ea = try nn.encode(word: av, lang: lang)
+                    activeAlts.append((av, ea))
+                    let all = pool.keys.filter { pool[$0]!.kind != "keep_comp" }
+                    if !all.isEmpty {
+                        let scores = try nn.score(enc: ea, cands: all)
+                        for (i, s) in scores.enumerated() {
+                            let v = pool[all[i]]!
+                            v.lp = max(v.lp ?? -1e9, Double(s) - p.altPen)
+                        }
+                    }
                 }
             }
         }
@@ -1685,13 +1732,13 @@ public final class HybridEngine {
             var addW: [String] = []
             for (n, lp) in try nn.beam(enc: e, k: p.k) {
                 if let x = pool[n] {
-                    x.lp = (alt != nil) ? max(x.lp ?? -1e9, Double(lp)) : Double(lp)
+                    x.lp = (!activeAlts.isEmpty) ? max(x.lp ?? -1e9, Double(lp)) : Double(lp)
                 } else if fsmOk(n) {
                     pool[n] = PoolEntry(kind: "beam", f: 0, lp: Double(lp))
                     addW.append(n)
                 }
             }
-            if let ea = ea {
+            for (_, ea) in activeAlts {
                 var addA: [String] = []
                 for (n, lp) in try nn.beam(enc: ea, k: p.k) {
                     if let x = pool[n] {
@@ -2435,12 +2482,23 @@ public final class HybridEngine {
         return TlmSuggestion(words: words, joins: joins, pending: false)
     }
 
+    private func inKeepNorm(_ k: String) -> Bool {
+        if k.isEmpty { return false }
+        if activeKeep.contains(k) { return true }
+        let n1 = normRoman(k)
+        if n1 != k {
+            if activeKeep.contains(n1) { return true }
+            let n2 = normRoman2(k)
+            if n2 != n1 && activeKeep.contains(n2) { return true }
+        }
+        return false
+    }
+
     public func keepsLatin(_ t: String) -> Bool {
         let k = normalizeKeepKey(t)
-        if activeKeep.contains(k) { return true }
+        if inKeepNorm(k) { return true }
         if k.contains("-") {
-            let stripped = k.replacingOccurrences(of: "-", with: "")
-            if !stripped.isEmpty && activeKeep.contains(stripped) { return true }
+            if inKeepNorm(k.replacingOccurrences(of: "-", with: "")) { return true }
         }
         if k.contains("'") && regexMatchesWhole(EN_CONTRACTION_RE, k) { return true }
         if t.scalarCount >= 2 && t == t.uppercased() && t.unicodeScalars.contains(where: { $0.value >= 0x41 && $0.value <= 0x5A }) {

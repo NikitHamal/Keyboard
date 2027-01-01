@@ -765,5 +765,68 @@ class SlangAndTieredKeepTest {
             assertEquals("Formal mode $rom -> $want", want, engine.transliterate(rom))
         }
     }
+
+    @Test
+    fun nonDestructiveElongationAndNormalizedKeepsLatin() {
+        val (engine, _) = buildEngine()
+
+        // 1. normRoman2 and trailing doubled-vowel altRoman
+        assertEquals("aako", np.com.nepalikeyboard.tlm.normRoman2("aaako"))
+        assertEquals("pakka", np.com.nepalikeyboard.tlm.normRoman2("pakkka"))
+        assertEquals("paako", np.com.nepalikeyboard.tlm.normRoman2("paaako"))
+        assertEquals("chha", np.com.nepalikeyboard.tlm.normRoman2("chhhha"))
+        assertEquals("meroo", np.com.nepalikeyboard.tlm.normRoman2("merooo"))
+        assertEquals("phool", np.com.nepalikeyboard.tlm.normRoman2("phool"))
+
+        assertEquals("ho", np.com.nepalikeyboard.tlm.altRoman("hoo"))
+        assertEquals("yo", np.com.nepalikeyboard.tlm.altRoman("yoo"))
+        assertEquals("kasto", np.com.nepalikeyboard.tlm.altRoman("kastoo"))
+        assertEquals("esto", np.com.nepalikeyboard.tlm.altRoman("estoo"))
+        assertEquals("chaiyo", np.com.nepalikeyboard.tlm.altRoman("chaiyoo"))
+        assertEquals("hai", np.com.nepalikeyboard.tlm.altRoman("haii"))
+        assertEquals("yei", np.com.nepalikeyboard.tlm.altRoman("yeii"))
+        assertEquals("bhayena", np.com.nepalikeyboard.tlm.altRoman("vayenaa"))
+        assertEquals("laagxa", np.com.nepalikeyboard.tlm.altRoman("laagxaa"))
+        assertEquals("hunna", np.com.nepalikeyboard.tlm.altRoman("hunnaa"))
+        assertEquals("aa", np.com.nepalikeyboard.tlm.altRoman("aa"))
+
+        // 2. Normalized keepsLatin checks (1-char, 2-char, hyphenated, chatKeep toggle)
+        for (tok in listOf("plzzz", "Plzzz", "thanksss", "zoooom", "goooogle", "whats-apppp", "brooo", "loool", "yallll")) {
+            assertTrue("Expected $tok to stay Latin when chatKeepEnabled=true", engine.keepsLatin(tok))
+            assertEquals(tok, engine.transliterate(tok))
+        }
+        engine.chatKeepEnabled = false
+        for (tok in listOf("plzzz", "thanksss", "zoooom", "goooogle", "whats-apppp")) {
+            assertTrue("Expected base keep token $tok to stay Latin when chatKeepEnabled=false", engine.keepsLatin(tok))
+        }
+        for (tok in listOf("brooo", "loool", "yallll")) {
+            assertFalse("Expected chat keep token $tok to transliterate when chatKeepEnabled=false", engine.keepsLatin(tok))
+        }
+        engine.chatKeepEnabled = true
+
+        // 3. Direct lookup on alt views & 3+ digraph preservation in candidates
+        for ((rom, want) in listOf(
+            "hoo" to "हो",
+            "yoo" to "यो",
+            "kastoo" to "कस्तो",
+            "estoo" to "यस्तो",
+            "haii" to "है",
+            "yeii" to "यही",
+            "vayenaa" to "भएन",
+            "hunnaa" to "हुन्न",
+            "aaako" to "आएको",
+            "pakkka" to "पक्का",
+            "chhhha" to "छ",
+            "merooo" to "मेरो",
+            "paani" to "पानी",
+            "phool" to "फूल",
+            "kuraa" to "कुरा",
+            "maa" to "मा",
+            "laai" to "लाई",
+        )) {
+            val cands = engine.candidates(rom, n = 5)
+            assertTrue("Expected $want in candidates for $rom, got $cands", want in cands)
+        }
+    }
 }
 

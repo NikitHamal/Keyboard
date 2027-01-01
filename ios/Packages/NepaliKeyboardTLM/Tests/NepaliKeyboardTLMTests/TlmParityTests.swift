@@ -2638,4 +2638,62 @@ final class TlmParityTests: XCTestCase {
             XCTAssertEqual(try engine.transliterate(rom), want, "Formal mode \(rom) -> \(want)")
         }
     }
+
+    func testNonDestructiveElongationAndNormalizedKeepsLatin() async throws {
+        XCTAssertEqual(normRoman2("aaako"), "aako")
+        XCTAssertEqual(normRoman2("pakkka"), "pakka")
+        XCTAssertEqual(normRoman2("paaako"), "paako")
+        XCTAssertEqual(normRoman2("chhhha"), "chha")
+        XCTAssertEqual(normRoman2("merooo"), "meroo")
+        XCTAssertEqual(normRoman2("phool"), "phool")
+
+        XCTAssertEqual(altRoman("hoo"), "ho")
+        XCTAssertEqual(altRoman("yoo"), "yo")
+        XCTAssertEqual(altRoman("kastoo"), "kasto")
+        XCTAssertEqual(altRoman("estoo"), "esto")
+        XCTAssertEqual(altRoman("chaiyoo"), "chaiyo")
+        XCTAssertEqual(altRoman("haii"), "hai")
+        XCTAssertEqual(altRoman("yeii"), "yei")
+        XCTAssertEqual(altRoman("vayenaa"), "bhayena")
+        XCTAssertEqual(altRoman("laagxaa"), "laagxa")
+        XCTAssertEqual(altRoman("hunnaa"), "hunna")
+        XCTAssertEqual(altRoman("aa"), "aa")
+
+        let engine = try await TlmLoader.load(from: Self.assetsDirURL(), usePrefixes: false).engine
+        for tok in ["plzzz", "Plzzz", "thanksss", "zoooom", "goooogle", "whats-apppp", "brooo", "loool", "yallll"] {
+            XCTAssertTrue(engine.keepsLatin(tok), "Expected \(tok) to stay Latin when chatKeepEnabled=true")
+            XCTAssertEqual(try engine.transliterate(tok), tok)
+        }
+        engine.chatKeepEnabled = false
+        for tok in ["plzzz", "thanksss", "zoooom", "goooogle", "whats-apppp"] {
+            XCTAssertTrue(engine.keepsLatin(tok), "Expected base keep token \(tok) to stay Latin when chatKeepEnabled=false")
+        }
+        for tok in ["brooo", "loool", "yallll"] {
+            XCTAssertFalse(engine.keepsLatin(tok), "Expected chat keep token \(tok) to transliterate when chatKeepEnabled=false")
+        }
+        engine.chatKeepEnabled = true
+
+        for (rom, want) in [
+            ("hoo", "हो"),
+            ("yoo", "यो"),
+            ("kastoo", "कस्तो"),
+            ("estoo", "यस्तो"),
+            ("haii", "है"),
+            ("yeii", "यही"),
+            ("vayenaa", "भएन"),
+            ("laagxaa", "लाग्छ"),
+            ("hunnaa", "हुन्न"),
+            ("pakkka", "पक्का"),
+            ("chhhha", "छ"),
+            ("merooo", "मेरो"),
+            ("paani", "पानी"),
+            ("phool", "फूल"),
+            ("pakka", "पक्का"),
+            ("kuraa", "कुरा"),
+            ("maa", "मा"),
+            ("laai", "लाई"),
+        ] {
+            XCTAssertEqual(try engine.transliterate(rom), want, "Expected \(rom) -> \(want)")
+        }
+    }
 }
