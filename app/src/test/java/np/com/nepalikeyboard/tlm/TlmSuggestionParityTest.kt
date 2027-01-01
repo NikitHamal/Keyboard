@@ -24,7 +24,7 @@ class TlmSuggestionParityTest {
         return candidates.first { it.exists() }
     }
 
-    private fun loadRealEngine(usePrefixes: Boolean = true): HybridEngine {
+    private fun loadRealEngine(usePrefixes: Boolean = true, useCtx: Boolean = false): HybridEngine {
         val cfg = Json.parseToJsonElement(assetFile("config.json").readText(Charsets.UTF_8)).jsonObject
         val vocab = Json.parseToJsonElement(assetFile("vocab.json").readText(Charsets.UTF_8)).jsonObject
         val m = cfg["cfg"]!!.jsonObject
@@ -67,6 +67,13 @@ class TlmSuggestionParityTest {
         }.orEmpty()
         val suffixes = cfg["suffixes"]?.jsonObject?.map { (k, v) -> k to v.jsonPrimitive.content }.orEmpty()
         val join = cfg["join"]?.jsonArray?.map { it.jsonPrimitive.content }?.toSet().orEmpty()
+        val ctx: CtxScorer? = if (useCtx && cfg["ctx"]?.jsonPrimitive?.content == "true") {
+            val ctxHeads = cfg["ctx_heads"]?.jsonPrimitive?.int ?: 4
+            val ctxWords = assetFile("ctx_vocab.txt").readText(Charsets.UTF_8).lines().dropLastWhile { it.isEmpty() }
+            KtCtx(assetFile("ctx.q8_0.gguf").readBytes(), ctxWords, ctxHeads)
+        } else {
+            null
+        }
         val engine = HybridEngine(
             neural = neural,
             lex = lex,
@@ -75,7 +82,7 @@ class TlmSuggestionParityTest {
             suffixes = suffixes,
             join = join,
             p = Params(),
-            ctx = null,
+            ctx = ctx,
             keepTiers = keepTiers,
         )
         engine.definitive = definitive
@@ -317,6 +324,27 @@ class TlmSuggestionParityTest {
             assertEquals("Single-word mismatch for '$roman'", expected, engine.transliterate(roman))
             val sentTop = engine.rankWord(roman, 5, sent = true).first().first
             assertEquals("Sentence-mode mismatch for '$roman'", expected, sentTop)
+        }
+    }
+
+    @Test
+    fun layer3MaAndKiDisambiguation() {
+        val engine = loadRealEngine(usePrefixes = false, useCtx = true)
+        val cases = listOf(
+            "thau haru ma gaye" to "ठाउँहरूमा गए",
+            "kura haru ma dhyan deu" to "कुराहरूमा ध्यान देऊ",
+            "2100 samma ma PM huna saknu hunchha" to "२१०० सम्म मा PM हुन सक्नुहुन्छ",
+            "QR ma ki Cash ma?" to "QR मा कि क्यासमा?",
+            "chiya ki coffee?" to "चिया कि कफी?",
+            "aaja ki bholi?" to "आज कि भोलि?",
+            "ramro ki naramro?" to "राम्रो कि नराम्रो?",
+            "ram ki aama" to "रामकी आमा",
+            "16 barsa ki thiin" to "१६ वर्षकी थिइन्",
+            "uslai ma bhanchhu" to "उसलाई म भन्छु",
+            "sathi haru ma lai" to "साथीहरू मलाई",
+        )
+        for ((roman, expected) in cases) {
+            assertEquals("Unexpected transliteration for '$roman'", expected, engine.transliterate(roman))
         }
     }
 }
