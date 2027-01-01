@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -52,10 +53,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -536,7 +534,7 @@ fun VoicePanel(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             if (voice.status == VoiceStatus.DOWNLOADING_MODEL) {
-                Spacer(Modifier.size(42.dp))
+                Spacer(Modifier.size(MinAccessibleTouchTarget))
             } else {
                 VoiceCircleButton(
                     icon = Icons.Filled.Close,
@@ -677,24 +675,18 @@ private fun VoicePrimaryMicButton(
     }
     val enabled = status != VoiceStatus.PROCESSING
 
-    Box(
-        modifier = Modifier
-            .height(44.dp)
-            .clip(RoundedCornerShape(22.dp))
-            .background(
-                if (isListening || status == VoiceStatus.PROCESSING) {
-                    tokens.suggestionChipSelected.copy(alpha = 0.92f)
-                } else {
-                    tokens.suggestionChipSelected
-                },
-            )
-            .clickable(enabled = enabled, onClick = onClick)
-            .semantics {
-                role = Role.Button
-                contentDescription = label
-            }
-            .padding(horizontal = 20.dp),
-        contentAlignment = Alignment.Center,
+    AccessiblePanelKeyCell(
+        contentDescription = label,
+        onClick = onClick,
+        enabled = enabled,
+        containerColor = if (isListening || status == VoiceStatus.PROCESSING) {
+            tokens.suggestionChipSelected.copy(alpha = 0.92f)
+        } else {
+            tokens.suggestionChipSelected
+        },
+        shape = RoundedCornerShape(22.dp),
+        visualHeight = 44.dp,
+        contentPadding = PaddingValues(horizontal = 20.dp),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -719,6 +711,7 @@ private fun VoicePrimaryMicButton(
                 style = latinStyle(13.sp, FontWeight.SemiBold),
                 color = tokens.suggestionChipSelectedText,
                 maxLines = 1,
+                modifier = Modifier.clearAndSetSemantics {},
             )
             if (isListening) {
                 Spacer(Modifier.width(2.dp))
@@ -755,26 +748,19 @@ private fun VoiceCircleButton(
     tokens: KeyboardTokens,
     onClick: () -> Unit,
 ) {
-    Box(
-        modifier = Modifier
-            .size(42.dp)
-            .clip(CircleShape)
-            .background(if (primary) tokens.suggestionChipSelected else tokens.functionKeyBackground)
-            .clickable(onClick = onClick)
-            .semantics {
-                role = Role.Button
-                contentDescription = description
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = if (primary) tokens.suggestionChipSelectedText else tokens.functionKeyLabel,
-            modifier = Modifier.size(20.dp),
-        )
-    }
+    AccessiblePanelIconButton(
+        icon = icon,
+        contentDescription = description,
+        tint = if (primary) tokens.suggestionChipSelectedText else tokens.functionKeyLabel,
+        onClick = onClick,
+        containerColor = if (primary) tokens.suggestionChipSelected else tokens.functionKeyBackground,
+        shape = CircleShape,
+        visualWidth = 42.dp,
+        visualHeight = 42.dp,
+        iconSize = 20.dp,
+    )
 }
+
 @Composable
 private fun VoiceQuickPunctuationStrip(
     tokens: KeyboardTokens,
@@ -788,7 +774,7 @@ private fun VoiceQuickPunctuationStrip(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 2.dp),
+            .padding(horizontal = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -831,17 +817,14 @@ private fun VoicePunctuationKey(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    Box(
-        modifier = modifier
-            .height(34.dp)
-            .clip(RoundedCornerShape(tokens.functionCornerRadius))
-            .background(tokens.functionKeyBackground)
-            .clickable(onClick = onClick)
-            .semantics {
-                role = Role.Button
-                contentDescription = description
-            },
-        contentAlignment = Alignment.Center,
+    AccessiblePanelKeyCell(
+        contentDescription = description,
+        onClick = onClick,
+        modifier = modifier,
+        containerColor = tokens.functionKeyBackground,
+        shape = RoundedCornerShape(tokens.functionCornerRadius),
+        visualHeight = 34.dp,
+        fillVisualWidth = true,
     ) {
         Text(
             text = label,
@@ -849,6 +832,7 @@ private fun VoicePunctuationKey(
             color = tokens.functionKeyLabel,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.clearAndSetSemantics {},
         )
     }
 }
