@@ -1155,7 +1155,8 @@ class CandidateEngine(
 
         /**
          * Inserts up to [MAX_EMOJI_CANDIDATES] deduplicated [emojis] right after the primary
-         * literal and transliteration candidates without exceeding [maxCandidates].
+         * literal and transliteration (or active autocorrect) candidates without exceeding
+         * [maxCandidates].
          */
         internal fun mergeEmojiCandidates(
             base: List<Candidate>,
@@ -1166,7 +1167,7 @@ class CandidateEngine(
             val insertAt = when {
                 base.size >= 2 &&
                     base[0].kind == CandidateKind.LITERAL &&
-                    base[1].kind == CandidateKind.TRANSLITERATION -> 2
+                    (base[1].kind == CandidateKind.TRANSLITERATION || base[1].autoCorrect) -> 2
                 base.isNotEmpty() &&
                     (base[0].kind == CandidateKind.LITERAL || base[0].kind == CandidateKind.TRANSLITERATION) -> 1
                 else -> 0
