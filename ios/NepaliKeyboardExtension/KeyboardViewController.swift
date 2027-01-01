@@ -314,12 +314,16 @@ final class KeyboardExtensionViewModel: ObservableObject {
     private let inference: TlmInferenceActor
     private let englishChecker = EnglishTextCheckerEngine()
     private let preferences: KeyboardPreferences
+    private let personalDictionary: PersonalDictionaryStore
     private let dictationStore = DictationHandoffStore()
     private let haptics: KeyboardHaptics
+    private var supplementaryLexicon: SupplementaryLexiconIndex = .empty
+    private var textReplacementUndo = TextReplacementUndoTracker()
     private var trackpadStepper = TrackpadCursorStepper(pointsPerCharacter: 10.0)
     private var clipboardGate = ClipboardChipGate()
     private let activeTask: TaskBox
     private let loadTask: TaskBox
+    private let lexiconTask = TaskBox()
     private let backspaceRepeatTask = TaskBox()
     private let editingRepeatTask = TaskBox()
     private let clipboardRefreshTask = TaskBox()
@@ -327,8 +331,14 @@ final class KeyboardExtensionViewModel: ObservableObject {
     private var englishGeneration: UInt64 = 0
     private var clipboardRefreshGeneration: UInt64 = 0
     private var activeEnglishWord: String? = nil
+    private var activeEnglishShortcutToken: String? = nil
+    private var activeEnglishShortcutExpansion: String? = nil
     private let lifecycle = KeyboardLifecycleCoordinator()
     private var didBackspaceRepeat = false
+
+    private var allowsPersonalizationAndLexicon: Bool {
+        !isSecureTextEntry && ergonomics.fieldProfile.allowsEnglishPredictions
+    }
     private var ignoreNextTextChange: Bool {
         get { lifecycle.ignoreNextTextChange }
         set {
@@ -355,6 +365,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         let resolvedErgonomics = InputErgonomicsController(preferredLanguageMode: resolvedPreferences.defaultLanguageMode)
         self.controller = controller
         self.preferences = resolvedPreferences
+        self.personalDictionary = PersonalDictionaryStore(hasFullAccess: controller.hasFullAccess)
         self.ergonomics = resolvedErgonomics
         self.haptics = KeyboardHaptics(isEnabled: resolvedPreferences.hapticsEnabled)
         self.activeTask = activeTask
@@ -377,9 +388,34 @@ final class KeyboardExtensionViewModel: ObservableObject {
     deinit {
         activeTask.cancel()
         loadTask.cancel()
+        lexiconTask.cancel()
         backspaceRepeatTask.cancel()
         editingRepeatTask.cancel()
         clipboardRefreshTask.cancel()
+        personalDictionary.flushSync()
+    }
+
+    func indexSupplementaryLexicon(entries: [SupplementaryLexiconEntry]) {
+        let task = Task.detached(priority: .utility) { [weak self] in
+            let index = SupplementaryLexiconIndex(entries: entries)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self = self, !Task.isCancelled else { return }
+                self.setSupplementaryLexicon(index)
+            }
+        }
+        lexiconTask.replace(with: task)
+    }
+
+    func setSupplementaryLexicon(_ index: SupplementaryLexiconIndex) {
+        guard supplementaryLexicon != index else { return }
+        supplementaryLexicon = index
+        guard allowsPersonalizationAndLexicon else { return }
+        if languageMode == .romanizedNepali && composer.isComposing {
+            scheduleSuggestion()
+        } else if languageMode == .english {
+            scheduleEnglishPrediction()
+        }
     }
 
     func retryLoadEngine() {
@@ -755,6 +791,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
     }
 
     private func flushCompositionForEditing() {
+        textReplacementUndo.clear()
         ergonomics.resetSpaceTracking()
         if composer.isComposing {
             commitCurrent(trailing: "")
@@ -788,6 +825,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
     func reloadPreferences(hasFullAccess: Bool? = nil) {
         let effectiveFullAccess = hasFullAccess ?? controller?.hasFullAccess ?? false
         preferences.reload(hasFullAccess: effectiveFullAccess)
+        personalDictionary.reload(hasFullAccess: effectiveFullAccess)
         if theme != preferences.theme {
             theme = preferences.theme
         }
@@ -953,6 +991,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
 
     func beginTrackpadMode() {
         guard controller != nil else { return }
+        textReplacementUndo.clear()
         ergonomics.resetSpaceTracking()
         ergonomics.resetShiftTracking()
         if composer.isComposing {
@@ -1062,6 +1101,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         }
 
         guard let proxy = controller?.textDocumentProxy else { return }
+        textReplacementUndo.clear()
         ergonomics.resetSpaceTracking()
         ergonomics.resetShiftTracking()
         if composer.isComposing {
@@ -1084,6 +1124,11 @@ final class KeyboardExtensionViewModel: ObservableObject {
 
     func handleKey(_ action: KeyAction) {
         guard controller != nil else { return }
+        if case .backspace = action {
+            // Preserve pending Text Replacement undo for immediate Backspace tap.
+        } else {
+            textReplacementUndo.clear()
+        }
         switch action {
         case .character(let ch):
             ergonomics.resetSpaceTracking()
@@ -1137,6 +1182,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
 
     func selectChip(_ chip: CandidateChip) {
         guard !isSecureTextEntry else { return }
+        textReplacementUndo.clear()
         if chip.isUtility {
             ergonomics.resetSpaceTracking()
             ergonomics.resetShiftTracking()
@@ -1168,14 +1214,29 @@ final class KeyboardExtensionViewModel: ObservableObject {
             ergonomics.resetSpaceTracking()
             ergonomics.resetShiftTracking()
             let expectedWord = activeEnglishWord
+            let shortcutToken = activeEnglishShortcutToken
+            let shortcutExpansion = activeEnglishShortcutExpansion
+            let isShortcutTap = shortcutToken != nil && shortcutExpansion == chip.text
             clearEnglishPredictions()
             ignoreNextTextChange = true
-            _ = EnglishWordPredictor.replaceActiveWord(
-                with: chip.text,
-                expectedWord: expectedWord,
-                appendSpace: true,
-                in: proxySink
-            )
+            if isShortcutTap, let token = shortcutToken {
+                _ = EnglishWordPredictor.replaceTrailingToken(
+                    token,
+                    with: chip.text,
+                    appendSpace: true,
+                    in: proxySink
+                )
+            } else {
+                _ = EnglishWordPredictor.replaceActiveWord(
+                    with: chip.text,
+                    expectedWord: expectedWord,
+                    appendSpace: true,
+                    in: proxySink
+                )
+                if allowsPersonalizationAndLexicon {
+                    personalDictionary.recordWord(chip.text)
+                }
+            }
             if proxySink.documentContextBeforeInput != nil {
                 refreshEnglishAutoCapShift(preserveCapsLock: true)
             } else if shift == .shifted {
@@ -1186,9 +1247,20 @@ final class KeyboardExtensionViewModel: ObservableObject {
             ergonomics.resetSpaceTracking()
             ergonomics.resetShiftTracking()
             activeTask.cancel()
+            let roman = composer.romanBuffer
+            let wasShortcut = composer.activeShortcutExpansion == chip.text
             ignoreNextTextChange = true
             composer.commitChip(chip, appendSpace: true, in: proxySink)
             chips = []
+            if allowsPersonalizationAndLexicon && !wasShortcut && !roman.isEmpty {
+                if chip.isLiteral {
+                    personalDictionary.recordLatinSelection(roman)
+                } else {
+                    personalDictionary.demoteLatinSelection(roman)
+                    personalDictionary.recordRomanPick(roman: roman, word: chip.text)
+                    personalDictionary.recordWord(chip.text, roman: roman)
+                }
+            }
             if shift == .shifted { shift = .lower }
         }
     }
@@ -1254,9 +1326,59 @@ final class KeyboardExtensionViewModel: ObservableObject {
     }
 
     private func handleSpace() {
+        textReplacementUndo.clear()
         if composer.isComposing {
+            if allowsPersonalizationAndLexicon, composer.activeShortcutExpansion != nil {
+                let result = commitCurrent(trailing: " ")
+                ergonomics.resetSpaceTracking()
+                if result.wasShortcutExpansion {
+                    textReplacementUndo.recordExpansion(
+                        originalShortcut: result.romanBuffer,
+                        expandedText: result.committedText,
+                        trailing: " "
+                    )
+                }
+                if shift == .shifted { shift = .lower }
+                return
+            }
             commitCurrent(trailing: "")
         } else if languageMode == .english {
+            if allowsPersonalizationAndLexicon {
+                let contextBefore = proxySink.documentContextBeforeInput
+                let shortcutMatch: (shortcut: String, expansion: String)? = {
+                    if let matched = supplementaryLexicon.matchingShortcutBeforeCursor(in: contextBefore) {
+                        return matched
+                    }
+                    if contextBefore == nil,
+                       let token = activeEnglishShortcutToken,
+                       let expansion = activeEnglishShortcutExpansion {
+                        return (shortcut: token, expansion: expansion)
+                    }
+                    return nil
+                }()
+                if let match = shortcutMatch {
+                    clearEnglishPredictions()
+                    ergonomics.resetSpaceTracking()
+                    ignoreNextTextChange = true
+                    if EnglishWordPredictor.replaceTrailingToken(
+                        match.shortcut,
+                        with: match.expansion,
+                        appendSpace: true,
+                        in: proxySink
+                    ) {
+                        textReplacementUndo.recordExpansion(
+                            originalShortcut: match.shortcut,
+                            expandedText: match.expansion,
+                            trailing: " "
+                        )
+                        refreshEnglishAutoCapShift(preserveCapsLock: true)
+                        return
+                    }
+                }
+                if let committedWord = activeEnglishWord ?? EnglishWordPredictor.activeWord(beforeInput: contextBefore) {
+                    personalDictionary.recordWord(committedWord)
+                }
+            }
             clearEnglishPredictions()
         }
         ignoreNextTextChange = true
@@ -1272,6 +1394,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
     }
 
     private func handleCharacter(_ ch: String) {
+        textReplacementUndo.clear()
         let isAsciiLetter = ch.unicodeScalars.count == 1 && {
             let v = ch.unicodeScalars.first!.value
             return (v >= 0x41 && v <= 0x5A) || (v >= 0x61 && v <= 0x7A)
@@ -1296,7 +1419,10 @@ final class KeyboardExtensionViewModel: ObservableObject {
                 chips = isSecureTextEntry ? [] : currentUtilityChips()
             case .english:
                 refreshEnglishAutoCapShift(preserveCapsLock: true)
-                if ergonomics.fieldProfile.allowsEnglishPredictions && EnglishWordPredictor.isWordCharacter(ch) {
+                let isNonWhitespace = !ch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                if ergonomics.fieldProfile.allowsEnglishPredictions
+                    && (EnglishWordPredictor.isWordCharacter(ch)
+                        || (allowsPersonalizationAndLexicon && supplementaryLexicon.shortcutCount > 0 && isNonWhitespace)) {
                     scheduleEnglishPrediction()
                 } else {
                     clearEnglishPredictions()
@@ -1311,6 +1437,16 @@ final class KeyboardExtensionViewModel: ObservableObject {
     private func handleBackspace() {
         ergonomics.resetSpaceTracking()
         ergonomics.resetShiftTracking()
+        if textReplacementUndo.undoIfApplicable(in: proxySink) != nil {
+            ignoreNextTextChange = true
+            clearEnglishPredictions()
+            composer.resetState()
+            chips = []
+            if languageMode == .english {
+                refreshEnglishAutoCapShift(preserveCapsLock: true)
+            }
+            return
+        }
         switch languageMode {
         case .traditionalDevanagari:
             ignoreNextTextChange = true
@@ -1376,19 +1512,29 @@ final class KeyboardExtensionViewModel: ObservableObject {
         }
     }
 
-    private func commitCurrent(trailing: String) {
+    @discardableResult
+    private func commitCurrent(trailing: String) -> RomanCommitResult {
         activeTask.cancel()
         englishGeneration &+= 1
         activeEnglishWord = nil
+        activeEnglishShortcutToken = nil
+        activeEnglishShortcutExpansion = nil
         ignoreNextTextChange = true
-        composer.commitPrimary(trailing: trailing, in: proxySink)
+        let result = composer.commitPrimary(trailing: trailing, in: proxySink)
         chips = []
+        if allowsPersonalizationAndLexicon && !result.wasShortcutExpansion && !result.committedText.isEmpty {
+            personalDictionary.recordWord(result.committedText, roman: result.romanBuffer)
+        }
+        return result
     }
 
     private func cancelAndResetComposition() {
         activeTask.cancel()
         englishGeneration &+= 1
         activeEnglishWord = nil
+        activeEnglishShortcutToken = nil
+        activeEnglishShortcutExpansion = nil
+        textReplacementUndo.clear()
         composer.resetState()
         chips = []
     }
@@ -1434,6 +1580,8 @@ final class KeyboardExtensionViewModel: ObservableObject {
         activeTask.cancel()
         englishGeneration &+= 1
         activeEnglishWord = nil
+        activeEnglishShortcutToken = nil
+        activeEnglishShortcutExpansion = nil
         if languageMode != .romanizedNepali {
             chips = []
         }
@@ -1459,25 +1607,61 @@ final class KeyboardExtensionViewModel: ObservableObject {
             clearEnglishPredictions()
             return
         }
-        guard let word = EnglishWordPredictor.activeWord(beforeInput: proxySink.documentContextBeforeInput) else {
-            clearEnglishPredictions()
-            if !isSecureTextEntry {
-                chips = currentUtilityChips()
+        let contextBefore = proxySink.documentContextBeforeInput
+        let lexicon = allowsPersonalizationAndLexicon ? supplementaryLexicon : .empty
+        guard let word = EnglishWordPredictor.activeWord(beforeInput: contextBefore) else {
+            if allowsPersonalizationAndLexicon,
+               let shortcutMatch = lexicon.matchingShortcutBeforeCursor(in: contextBefore) {
+                activeTask.cancel()
+                englishGeneration &+= 1
+                activeEnglishWord = nil
+                activeEnglishShortcutToken = shortcutMatch.shortcut
+                activeEnglishShortcutExpansion = shortcutMatch.expansion
+                let shortcutChips = EnglishWordPredictor.buildChips(
+                    for: shortcutMatch.shortcut,
+                    completions: [],
+                    guesses: [],
+                    maxChips: EnglishWordPredictor.defaultMaxChips,
+                    shortcutExpansion: shortcutMatch.expansion
+                )
+                let utilities = isSecureTextEntry ? [] : currentUtilityChips()
+                chips = UtilityEngine.mergeUtilityChips(base: shortcutChips, utilities: utilities)
+            } else {
+                clearEnglishPredictions()
+                if !isSecureTextEntry {
+                    chips = currentUtilityChips()
+                }
             }
             return
         }
         activeEnglishWord = word
+        let matchedShortcutExpansion = allowsPersonalizationAndLexicon ? lexicon.shortcutExpansion(for: word) : nil
+        activeEnglishShortcutToken = matchedShortcutExpansion != nil ? word : nil
+        activeEnglishShortcutExpansion = matchedShortcutExpansion
         englishGeneration &+= 1
         let generation = englishGeneration
+        let allowPersonal = allowsPersonalizationAndLexicon
+        let store = personalDictionary
         let task = Task(priority: .userInitiated) { [weak self, englishChecker] in
             let result = await englishChecker.predict(for: word)
             guard !Task.isCancelled else { return }
-            let newChips = EnglishWordPredictor.buildChips(
-                for: word,
-                completions: result.completions,
-                guesses: result.guesses,
-                maxChips: EnglishWordPredictor.defaultMaxChips
-            )
+            let newChips: [CandidateChip]
+            if allowPersonal {
+                newChips = store.rankEnglishCandidates(
+                    for: word,
+                    completions: result.completions,
+                    guesses: result.guesses,
+                    lexicon: lexicon,
+                    maxChips: EnglishWordPredictor.defaultMaxChips
+                )
+            } else {
+                newChips = EnglishWordPredictor.buildChips(
+                    for: word,
+                    completions: result.completions,
+                    guesses: result.guesses,
+                    maxChips: EnglishWordPredictor.defaultMaxChips
+                )
+            }
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard let self = self,
@@ -1489,6 +1673,8 @@ final class KeyboardExtensionViewModel: ObservableObject {
                 let currentWord = EnglishWordPredictor.activeWord(beforeInput: self.proxySink.documentContextBeforeInput)
                 guard currentWord == word else { return }
                 self.activeEnglishWord = word
+                self.activeEnglishShortcutToken = matchedShortcutExpansion != nil ? word : nil
+                self.activeEnglishShortcutExpansion = matchedShortcutExpansion
                 let utilities = self.isSecureTextEntry ? [] : self.currentUtilityChips()
                 self.chips = UtilityEngine.mergeUtilityChips(base: newChips, utilities: utilities)
             }
@@ -1540,16 +1726,42 @@ final class KeyboardExtensionViewModel: ObservableObject {
         }
         let left = composer.leftContext(from: proxySink)
         let generation = inference.beginKeystrokeGeneration()
+        let allowPersonal = allowsPersonalizationAndLexicon
+        let lexicon = allowPersonal ? supplementaryLexicon : .empty
+        let store = personalDictionary
         let task = Task { [weak self, inference] in
             do {
-                guard let suggestion = try await inference.suggest(
+                let rawSuggestion = try await inference.suggest(
                     left: left,
                     roman: roman,
                     generation: generation,
                     limit: 6,
                     byakaran: true
-                ) else { return }
-                let keepsLatin = await inference.keepsLatin(roman)
+                )
+                let baseKeepsLatin = await inference.keepsLatin(roman)
+                let finalSuggestion: TlmSuggestion
+                let finalKeepsLatin: Bool
+                let finalShortcut: String?
+                if allowPersonal {
+                    let boosted = store.applyBoosts(
+                        to: rawSuggestion ?? TlmSuggestion(words: [], joins: []),
+                        forRoman: roman,
+                        baseKeepsLatin: baseKeepsLatin,
+                        lexicon: lexicon,
+                        limit: 6
+                    )
+                    if rawSuggestion == nil && boosted.shortcutExpansion == nil && boosted.suggestion.words.isEmpty {
+                        return
+                    }
+                    finalSuggestion = boosted.suggestion
+                    finalKeepsLatin = boosted.keepsLatin
+                    finalShortcut = boosted.shortcutExpansion
+                } else {
+                    guard let rawSuggestion else { return }
+                    finalSuggestion = rawSuggestion
+                    finalKeepsLatin = baseKeepsLatin
+                    finalShortcut = nil
+                }
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
                     guard let self = self,
@@ -1558,7 +1770,13 @@ final class KeyboardExtensionViewModel: ObservableObject {
                           self.isRomanizedNepali,
                           !Task.isCancelled else { return }
                     self.ignoreNextTextChange = true
-                    self.composer.applySuggestion(suggestion, keepsLatin: keepsLatin, forBuffer: roman, in: self.proxySink)
+                    self.composer.applySuggestion(
+                        finalSuggestion,
+                        keepsLatin: finalKeepsLatin,
+                        shortcutExpansion: finalShortcut,
+                        forBuffer: roman,
+                        in: self.proxySink
+                    )
                     self.chips = UtilityEngine.mergeUtilityChips(
                         base: self.composer.chips,
                         utilities: self.currentUtilityChips()
@@ -1595,6 +1813,7 @@ public final class KeyboardViewController: UIInputViewController {
         viewModel.refreshPendingDictation()
         viewModel.refreshSelectionState()
         viewModel.refreshClipboardState()
+        refreshSupplementaryLexicon()
 
         let rootView = KeyboardRootView(viewModel: viewModel)
         let host = UIHostingController(rootView: rootView)
@@ -1621,6 +1840,20 @@ public final class KeyboardViewController: UIInputViewController {
             profile: InputFieldProfile(traits: textDocumentProxy)
         )
         viewModel?.prepareHaptics()
+        refreshSupplementaryLexicon()
+    }
+
+    private func refreshSupplementaryLexicon() {
+        // Offline UILexicon lookup works without Full Access and includes iOS Text Replacement
+        // shortcuts plus Contact names. Indexing runs off the main thread.
+        requestSupplementaryLexicon { [weak self] lexicon in
+            let entries = lexicon.entries.map {
+                SupplementaryLexiconEntry(userInput: $0.userInput, documentText: $0.documentText)
+            }
+            Task { @MainActor [weak self] in
+                self?.viewModel?.indexSupplementaryLexicon(entries: entries)
+            }
+        }
     }
 
     public override func viewWillDisappear(_ animated: Bool) {
