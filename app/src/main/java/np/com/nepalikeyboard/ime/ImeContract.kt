@@ -5,6 +5,7 @@ import np.com.nepalikeyboard.data.ClipboardEntry
 import np.com.nepalikeyboard.data.OneHandedSide
 import np.com.nepalikeyboard.data.SettingsSnapshot
 import np.com.nepalikeyboard.engine.Candidate
+import np.com.nepalikeyboard.engine.GlidePath
 import np.com.nepalikeyboard.handwriting.InkStroke
 import np.com.nepalikeyboard.keyboard.FeedbackConfig
 import np.com.nepalikeyboard.keyboard.KeyDef
@@ -180,6 +181,9 @@ enum class UndoKind {
 
     /** Automatic spelling correction applied on Space or punctuation commit. */
     AUTOCORRECT,
+
+    /** Whole word (and optional auto-inserted leading space) committed by glide typing. */
+    GLIDE_COMMIT,
 }
 
 /**
@@ -252,6 +256,8 @@ data class ImeUiState(
     val longPressSymbols: Boolean = true,
     val cursorDragEnabled: Boolean = true,
     val swipeDeleteEnabled: Boolean = true,
+    val glideTypingEnabled: Boolean = true,
+    val glideTrailEnabled: Boolean = true,
     val cursorGlideSpeed: Float = 1f,
     val feedback: FeedbackConfig = FeedbackConfig.Off,
 
@@ -325,6 +331,9 @@ interface ImeKeySink {
 
     /** User finished a temporary `?123` press-and-slide gesture; return to the letter layer. */
     fun onSymbolsSlideEnded() = Unit
+
+    /** Completed multi-key glide path ready for offline spatial decoding. */
+    fun onGlidePathCommitted(path: GlidePath) = Unit
 
     /** Gesture finished (used to settle preview state). */
     fun onGestureFinished()

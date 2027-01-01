@@ -47,6 +47,8 @@ class CandidateEngine(
     /** Implemented by the IME controller; always invoked on the main thread. */
     interface Callback {
         fun onCandidatesReady(generation: Long, candidates: List<Candidate>, predictionOnly: Boolean, isFinal: Boolean)
+
+        fun onGlideCandidatesReady(generation: Long, candidates: List<Candidate>, topRomanKey: String? = null) = Unit
     }
 
     private sealed interface Request {
@@ -81,6 +83,17 @@ class CandidateEngine(
             val emojiSuggestionsEnabled: Boolean = true,
             val englishMode: Boolean = false,
         ) : Request
+
+        data class Glide(
+            val generation: Long,
+            val path: GlidePath,
+            val englishMode: Boolean,
+            val autoTransliterate: Boolean,
+            val devanagariDigits: Boolean,
+            val previousWord: String?,
+            val leftContext: String = "",
+            val shiftMode: Int = GLIDE_SHIFT_OFF,
+        ) : Request
     }
 
     private val requests = Channel<Request>(Channel.CONFLATED)
@@ -111,6 +124,7 @@ class CandidateEngine(
                         is Request.Prediction -> if (latestGeneration.get() == request.generation) {
                             post(request.generation, handlePrediction(request), predictionOnly = true, isFinal = true)
                         }
+                        is Request.Glide -> processGlide(request)
                     }
                 } catch (error: kotlinx.coroutines.CancellationException) {
                     throw error
@@ -244,6 +258,173 @@ class CandidateEngine(
                 autoCorrectEnabled = autoCorrectEnabled,
             ),
         )
+    }
+
+    /** Queues offline spatial glide decoding on [WorkerThreads.inference]. Never blocks. */
+    fun submitGlide(
+        generation: Long,
+        path: GlidePath,
+        englishMode: Boolean,
+        autoTransliterate: Boolean = true,
+        devanagariDigits: Boolean = false,
+        previousWord: String? = null,
+        leftContext: String = "",
+        shiftMode: Int = GLIDE_SHIFT_OFF,
+    ) {
+        latestGeneration.set(generation)
+        np.com.nepalikeyboard.tlm.TlmTuning.setGeneration(generation)
+        requests.trySend(
+            Request.Glide(
+                generation = generation,
+                path = path,
+                englishMode = englishMode,
+                autoTransliterate = autoTransliterate,
+                devanagariDigits = devanagariDigits,
+                previousWord = previousWord,
+                leftContext = leftContext,
+                shiftMode = shiftMode,
+            ),
+        )
+    }
+
+    private fun processGlide(request: Request.Glide) {
+        if (latestGeneration.get() != request.generation) return
+        val result = handleGlide(request)
+        if (latestGeneration.get() != request.generation) return
+        postGlide(request.generation, result.candidates, result.topRomanKey)
+    }
+
+    private fun postGlide(generation: Long, candidates: List<Candidate>, topRomanKey: String?) {
+        val deliver = { callback.onGlideCandidatesReady(generation, candidates, topRomanKey) }
+        val customPoster = postToMain
+        if (customPoster != null) {
+            customPoster(deliver)
+        } else {
+            mainHandler.post(deliver)
+        }
+    }
+
+    private data class GlideDecodeResult(
+        val candidates: List<Candidate>,
+        val topRomanKey: String?,
+    )
+
+    private fun handleGlide(request: Request.Glide): GlideDecodeResult {
+        if (request.englishMode) {
+            val matches = SpatialGlideDecoder.decodeEnglish(
+                path = request.path,
+                englishLexicon = englishLexiconProvider(),
+                limit = MAX_CANDIDATES,
+            )
+            if (matches.isEmpty()) return GlideDecodeResult(emptyList(), null)
+            val result = ArrayList<Candidate>(matches.size)
+            val seen = HashSet<String>(matches.size * 2)
+            for (index in matches.indices) {
+                val match = matches[index]
+                val cased = applyGlideShiftCase(match.word, request.shiftMode)
+                if (!seen.add(cased.lowercase())) continue
+                val score = (match.score * 1_000f).toInt() +
+                    englishBigramScore(learning, request.previousWord, cased, match.word)
+                result += Candidate(
+                    text = cased,
+                    kind = CandidateKind.LEXICAL,
+                    score = if (index == 0) Int.MAX_VALUE - 1 else score,
+                )
+            }
+            return GlideDecodeResult(result, matches[0].key)
+        }
+
+        val matches = SpatialGlideDecoder.decodeRoman(
+            path = request.path,
+            lexicon = lexiconProvider(),
+            limit = MAX_CANDIDATES,
+        )
+        if (matches.isEmpty()) return GlideDecodeResult(emptyList(), null)
+        val topRoman = matches[0].key
+
+        if (!request.autoTransliterate) {
+            val literalList = ArrayList<Candidate>(matches.size)
+            val seen = HashSet<String>(matches.size * 2)
+            for (index in matches.indices) {
+                val key = matches[index].key
+                if (!seen.add(key)) continue
+                literalList += Candidate(
+                    text = key,
+                    kind = CandidateKind.LITERAL,
+                    score = Int.MAX_VALUE - index,
+                )
+            }
+            return GlideDecodeResult(literalList, topRoman)
+        }
+
+        val result = ArrayList<Candidate>(MAX_CANDIDATES)
+        val seen = HashSet<String>(MAX_CANDIDATES * 2)
+        val tlm = tlmProvider()
+        val keepLatin = (tlm?.keepsLatin(topRoman) == true) || learning.keepsLatin(topRoman)
+
+        if (!keepLatin && tlm != null && isTlmWord(topRoman)) {
+            try {
+                val suggestion = tlm.suggest(
+                    request.leftContext,
+                    topRoman,
+                    3,
+                    stale = { latestGeneration.get() != request.generation },
+                    cancelFlagPtr = np.com.nepalikeyboard.tlm.TlmTuning.cancelFlagPtr,
+                    expectedGen = request.generation,
+                )
+                for (i in suggestion.words.indices) {
+                    val word = suggestion.words[i]
+                    if (word.isEmpty() || !seen.add(word)) continue
+                    val join = i < suggestion.joins.size && suggestion.joins[i]
+                    result += Candidate(
+                        text = word,
+                        hint = topRoman,
+                        kind = if (result.isEmpty()) CandidateKind.TRANSLITERATION else CandidateKind.LEXICAL,
+                        score = Int.MAX_VALUE - 1 - result.size,
+                        joinPrev = join,
+                    )
+                    if (result.size >= MAX_CANDIDATES - 1) break
+                }
+            } catch (error: TlmStale) {
+                throw error
+            } catch (error: Throwable) {
+                np.com.nepalikeyboard.util.KeyboardLog.e("TinyLM glide suggest failed", error)
+            }
+        }
+
+        if (keepLatin && seen.add(topRoman)) {
+            result += Candidate(
+                text = topRoman,
+                kind = CandidateKind.LITERAL,
+                score = Int.MAX_VALUE - 1,
+            )
+        }
+
+        for (index in matches.indices) {
+            if (result.size >= MAX_CANDIDATES - 1) break
+            val match = matches[index]
+            val devanagari = match.word.ifEmpty {
+                PhoneticEngine.transliterate(match.key, request.devanagariDigits)
+            }
+            if (devanagari.isEmpty() || !seen.add(devanagari)) continue
+            result += Candidate(
+                text = devanagari,
+                hint = match.key,
+                kind = if (result.isEmpty()) CandidateKind.TRANSLITERATION else CandidateKind.LEXICAL,
+                score = if (result.isEmpty()) Int.MAX_VALUE - 1 else (match.score * 1_000f).toInt(),
+            )
+        }
+
+        // Offer the Romanized Latin key as an alternate chip in SuggestionStrip.
+        if (result.size < MAX_CANDIDATES && seen.add(topRoman)) {
+            result += Candidate(
+                text = topRoman,
+                kind = CandidateKind.LITERAL,
+                score = 0,
+            )
+        }
+
+        return GlideDecodeResult(result, topRoman)
     }
 
     /** Queues next-word prediction work for an empty composition. */
@@ -662,6 +843,9 @@ class CandidateEngine(
 
     companion object {
         const val MAX_CANDIDATES = 8
+        const val GLIDE_SHIFT_OFF = 0
+        const val GLIDE_SHIFT_TITLE = 1
+        const val GLIDE_SHIFT_LOCKED = 2
         private const val LIMIT = 8
         private const val COLD_START_LIMIT = 6
         private const val FREQUENCY_SCALE = 1_000.0
@@ -675,6 +859,18 @@ class CandidateEngine(
         private const val ENGLISH_CORRECTION_BASE_BONUS = 15_000
         internal const val MAX_EMOJI_CANDIDATES = 2
         private const val EMOJI_BASE_SCORE = 5_000
+
+        internal fun applyGlideShiftCase(word: String, shiftMode: Int): String {
+            if (word.isEmpty()) return word
+            return when (shiftMode) {
+                GLIDE_SHIFT_LOCKED -> word.uppercase(java.util.Locale.US)
+                GLIDE_SHIFT_TITLE -> {
+                    val first = word[0]
+                    if (first in 'a'..'z') (first - 32) + word.substring(1) else word
+                }
+                else -> word
+            }
+        }
 
         private val BY_SCORE_DESCENDING = Comparator<Candidate> { a, b -> b.score.compareTo(a.score) }
 
