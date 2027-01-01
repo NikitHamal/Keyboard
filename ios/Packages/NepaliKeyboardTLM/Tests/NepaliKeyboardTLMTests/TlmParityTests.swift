@@ -2389,6 +2389,200 @@ final class TlmParityTests: XCTestCase {
         XCTAssertEqual(sugg.joins.first, false)
     }
 
+    private final class StubNeural: TlmNeuralProtocol {
+        var stale: (() -> Bool)? = nil
+        func encode(word: String, lang: String) throws -> Any { word }
+        func score(enc: Any, cands: [String]) throws -> [Float] { Array(repeating: 0, count: cands.count) }
+        func beam(enc: Any, k: Int) throws -> [(String, Float)] { [] }
+    }
+
+    func testFsmOkRejectsDuplicateIndependentVowelFamilies() {
+        let badWords = [
+            // उ/ऊ duplicates
+            "आउउँछु", "आउउँछौ", "आउउँछ", "गाउउँछु", "पाउउँछु",
+            "आउउछु", "आउउउँछु", "आउऊँछु", "आउँउछु", "आउंउछु",
+            // इ/ई duplicates
+            "आइइरहेको", "आइइरहेछ", "खाइइरहेछु", "इइ", "इई", "ईइ", "ईई", "इँइ", "इंई",
+            // ए/ऐ duplicates
+            "आएएको", "ल्याएएको", "एए", "एऐ", "ऐए", "ऐऐ", "एँए",
+            // अ, ऋ, ओ/औ duplicates
+            "अअ", "अंअ", "ऋऋ", "ओओ", "ओऔ", "औओ", "औऔ", "ओंओ",
+            // आ nasalized duplicate or triple आ
+            "आँआफ्नो", "आंआफ्नो", "आआआफ्नो", "आँआ", "आंआ", "आआआ",
+        ]
+        for bad in badWords {
+            XCTAssertFalse(fsmOk(bad), "fsmOk should reject duplicate independent vowel in \(bad)")
+        }
+        let goodWords = [
+            "आउँछु", "आउँछौ", "आउँछ", "आउँछन्", "आउँछिन्", "आउछु",
+            "गाउँछु", "पाउँछु", "खाउँछु", "लाउँछु",
+            "आआफ्नो", "आआफ्ना", "आआफ्नै",
+            "आइरहेको", "आएको", "ल्याएको", "खाइए", "बनाइएका", "आए",
+            "एउटा", "ओइरो", "ठाउँअनुसार", "गर्\u{200D}यो", "पर्\u{200D}यो", "उनी",
+        ]
+        for good in goodWords {
+            XCTAssertTrue(fsmOk(good), "fsmOk should accept valid \(good)")
+        }
+    }
+
+    func testCanonUnchhVariantsNormalizeWithoutDuplicatingU() {
+        let lex = TlmLexicon(text: [
+            "आउँछु\t400", "आउँछ\t2115", "आउँछौ\t200", "आउँछन्\t725", "आउँछिन्\t100",
+            "आउँछस्\t50", "आउँछौं\t100", "आउँछौँ\t100",
+            "पाउँछु\t400", "पाउँछ\t403", "खाउँछु\t100", "लाउँछु\t100", "गाउँछु\t100",
+            "बनाउँछ\t1613", "धुन्छु\t50", "हुन्छ\t5000",
+        ].joined(separator: "\n") + "\n")
+        let engine = HybridEngine(
+            neural: StubNeural(),
+            lexicon: lex,
+            direct: [:],
+            keep: [],
+            suffixes: [],
+            join: []
+        )
+        let cases: [(String, String)] = [
+            ("आउन्छ", "आउँछ"),
+            ("आउन्छु", "आउँछु"),
+            ("आउन्छौ", "आउँछौ"),
+            ("आउन्छन्", "आउँछन्"),
+            ("आउन्छिन्", "आउँछिन्"),
+            ("आउन्छस्", "आउँछस्"),
+            ("आउन्छौं", "आउँछौं"),
+            ("आउन्छौँ", "आउँछौँ"),
+            ("पाउन्छु", "पाउँछु"),
+            ("पाउन्छ", "पाउँछ"),
+            ("खाउन्छु", "खाउँछु"),
+            ("लाउन्छु", "लाउँछु"),
+            ("गाउन्छु", "गाउँछु"),
+            ("बनाउन्छ", "बनाउँछ"),
+            // Matra ु (not independent उ) must stay unchanged
+            ("धुन्छु", "धुन्छु"),
+            ("हुन्छ", "हुन्छ"),
+        ]
+        for (input, expected) in cases {
+            XCTAssertEqual(engine.canon(input, "beam", "auxu"), expected, "canon(\(input)) should normalize cleanly")
+        }
+    }
+
+    func testComp2CandsGuardsConcatenationsWithFsmOk() {
+        let lex = TlmLexicon(text: "आइ\t200\nइरहेको\t200\nराम्रो\t500\nमान्छे\t500\n")
+        let engine = HybridEngine(
+            neural: StubNeural(),
+            lexicon: lex,
+            direct: [:],
+            keep: [],
+            suffixes: [],
+            join: []
+        )
+        XCTAssertFalse(engine.comp2Cands("aaiiraheko").contains("आइइरहेको"), "comp2Cands should reject orthotactically invalid आइइरहेको")
+        XCTAssertTrue(engine.comp2Cands("ramromanchhe").contains("राम्रोमान्छे"), "comp2Cands should accept valid राम्रोमान्छे")
+    }
+
+    func testLexCandsPreventsDoubledCompoundSuffixesWhilePreservingRepeatedSyllables() {
+        let lex = TlmLexicon(text: [
+            "हेरिरहेको\t6", "लागिरहेको\t50", "बसिरहेको\t40", "सोचिरहेको\t30",
+            "टाउको\t300", "अमेरिका\t500", "सीमा\t400", "गाउँले\t200",
+            "तिनीहरू\t400", "उनीहरू\t800", "उनीहरु\t200",
+        ].joined(separator: "\n") + "\n")
+        let direct: [String: [String]] = [
+            "herira": ["हेरिरहेको"],
+            "lagira": ["लागिरा", "लागिरहेको"],
+            "basira": ["बसिरा", "बसिरहेको"],
+            "sochira": ["सोचिरा", "सोचिरहेको"],
+            "tinaru": ["तिनीहरू"],
+            "unaru": ["उनीहरू"],
+        ]
+        let suffixes: [(String, String)] = [
+            ("harulai", "हरूलाई"),
+            ("haru", "हरू"),
+            ("ko", "को"),
+            ("ka", "का"),
+            ("ma", "मा"),
+            ("le", "ले"),
+        ]
+        let engine = HybridEngine(
+            neural: StubNeural(),
+            lexicon: lex,
+            direct: direct,
+            keep: [],
+            suffixes: suffixes,
+            join: []
+        )
+
+        // Clipped direct stems that already end in को must not get को appended again
+        XCTAssertFalse(engine.lexCands("herirako").contains("हेरिरहेकोको"))
+        XCTAssertFalse(engine.lexCands("lagirako").contains("लागिरहेकोको"))
+        XCTAssertFalse(engine.lexCands("basirako").contains("बसिरहेकोको"))
+        XCTAssertFalse(engine.lexCands("sochirako").contains("सोचिरहेकोको"))
+
+        // Plural stems must not get हरू* appended again
+        XCTAssertFalse(engine.lexCands("tinaruharu").contains("तिनीहरूहरू"))
+        XCTAssertFalse(engine.lexCands("unaruharu").contains("उनीहरूहरू"))
+        XCTAssertFalse(engine.lexCands("uniharuharu").contains("उनीहरूहरू"))
+        XCTAssertFalse(engine.lexCands("uniharuharu").contains("उनीहरुहरू"))
+        XCTAssertFalse(engine.lexCands("uniharuharulai").contains("उनीहरूहरूलाई"))
+
+        // Genuine noun stems ending in the same syllable where Roman also has it must be preserved
+        XCTAssertTrue(engine.lexCands("taukoko").contains("टाउकोको"))
+        XCTAssertTrue(engine.lexCands("amerikaka").contains("अमेरिकाका"))
+        XCTAssertTrue(engine.lexCands("simama").contains("सीमामा"))
+        XCTAssertTrue(engine.lexCands("gaunlele").contains("गाउँलेले"))
+    }
+
+    func testAuxuAndAuVerbFormsNoDuplicateVowelsOrDoubledSuffixes() async throws {
+        let dir = Self.assetsDirURL()
+        let engine = try await TlmLoader.load(from: dir).engine
+        let dupVowel = try NSRegularExpression(pattern: "([अइईउऊऋएऐओऔ])[ंँ]?\\1|[इई][ंँ]?[इई]|[उऊ][ंँ]?[उऊ]|[एऐ][ंँ]?[एऐ]|[ओऔ][ंँ]?[ओऔ]|आ[ंँ]आ|आआआ")
+        let cases: [(String, String)] = [
+            ("auxu", "आउँछु"),
+            ("aauxu", "आउँछु"),
+            ("auchhu", "आउँछु"),
+            ("aunchhu", "आउँछु"),
+            ("auxa", "आउँछ"),
+            ("auxan", "आउँछन्"),
+            ("auxau", "आउँछौ"),
+            ("auxin", "आउँछिन्"),
+            ("pauxu", "पाउँछु"),
+            ("khauxu", "खाउँछु"),
+            ("lauxu", "लाउँछु"),
+            ("gauxu", "गाउँछु"),
+            ("gauxau", "गाउँछौ"),
+            ("hauxu", "हाउँछु"),
+        ]
+        for (roman, expected) in cases {
+            let cands = try engine.candidates(roman, n: 5)
+            XCTAssertEqual(cands.first, expected, "Expected first choice \(expected) for \(roman), got \(cands)")
+            for cand in cands {
+                let ns = cand as NSString
+                let hasDup = dupVowel.firstMatch(in: cand, options: [], range: NSRange(location: 0, length: ns.length)) != nil
+                XCTAssertFalse(hasDup, "Candidate \(cand) for \(roman) contains duplicate independent vowel")
+            }
+        }
+        for roman in ["aayeko", "lyaayeko", "aaiiraheko", "khaiirahexu"] {
+            let cands = try engine.candidates(roman, n: 5)
+            for cand in cands {
+                let ns = cand as NSString
+                let hasDup = dupVowel.firstMatch(in: cand, options: [], range: NSRange(location: 0, length: ns.length)) != nil
+                XCTAssertFalse(hasDup, "Candidate \(cand) for \(roman) contains duplicate independent vowel")
+            }
+        }
+        for roman in ["herirako", "lagirako", "basirako", "sochirako"] {
+            let cands = try engine.candidates(roman, n: 5)
+            for cand in cands {
+                XCTAssertFalse(cand.hasSuffix("कोको"), "Candidate \(cand) for \(roman) has doubled कोको suffix")
+            }
+        }
+        XCTAssertEqual(try engine.candidates("herirako", n: 5).first, "हेरिरहेको")
+        XCTAssertEqual(try engine.candidates("taukoko", n: 5).first, "टाउकोको")
+        XCTAssertEqual(try engine.candidates("amerikaka", n: 5).first, "अमेरिकाका")
+        XCTAssertEqual(try engine.candidates("simama", n: 5).first, "सीमामा")
+        XCTAssertEqual(try engine.candidates("gaunlele", n: 5).first, "गाउँलेले")
+
+        XCTAssertEqual(try engine.transliterate("ma bholi auxu"), "म भोलि आउँछु")
+        XCTAssertEqual(try engine.transliterate("timi kahile auxau"), "तिमी कहिले आउँछौ")
+        XCTAssertEqual(try engine.transliterate("timi geet gauxau"), "तिमी गीत गाउँछौ")
+    }
+
     func testUnifiedKeepPolicyChatTermsDirectStemPrecedenceAndOovGuards() async throws {
         // altRoman v -> bh guard
         for enV in ["live", "service", "active", "device", "server", "delivery", "level", "positive"] {
