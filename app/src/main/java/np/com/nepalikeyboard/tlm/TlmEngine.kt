@@ -1112,9 +1112,7 @@ class HybridEngine(
                 for (av in altViews) {
                     for ((n, kf) in lexCands(av)) if (n !in pool) pool[n] = E(kf.first, kf.second, if (kf.first == "keep_comp") 0.0 else null)
                     (direct[av] ?: emptyList()).forEachIndexed { pos, n ->
-                        val x = pool[n]
-                        if (x == null) pool[n] = E("direct", pos, null)
-                        else if (pos == 0 && x.kind != "direct") { x.kind = "direct"; x.f = pos }
+                        if (n !in pool) pool[n] = E("direct", pos, null)
                     }
                 }
                 val nul = pool.keys.filter { pool[it]!!.lp == null }
