@@ -1777,4 +1777,211 @@ final class TlmParityTests: XCTestCase {
         }
         XCTAssertEqual(try engine.transliterate("2026"), "२०२६")
     }
+
+    private static func legacyRkeyReference(_ r: String) -> String {
+        let rcl: [(String, String)] = [
+            ("kshy", "C"), ("ksh", "C"), ("chh", "C"), ("ch", "C"), ("gny", "J"), ("gy", "J"), ("jny", "J"), ("jn", "J"),
+            ("sh", "s"), ("kh", "K"), ("gh", "G"), ("th", "T"), ("dh", "D"), ("ph", "P"), ("bh", "B"), ("jh", "Z"),
+            ("ee", "i"), ("ii", "i"), ("oo", "u"), ("uu", "u"), ("ks", "C"),
+        ]
+        let rsg: [UInt8: UInt8] = [
+            UInt8(ascii: "x"): UInt8(ascii: "C"),
+            UInt8(ascii: "6"): UInt8(ascii: "C"),
+            UInt8(ascii: "f"): UInt8(ascii: "P"),
+            UInt8(ascii: "w"): UInt8(ascii: "b"),
+            UInt8(ascii: "v"): UInt8(ascii: "b"),
+            UInt8(ascii: "z"): UInt8(ascii: "j"),
+            UInt8(ascii: "q"): UInt8(ascii: "k"),
+            UInt8(ascii: "c"): UInt8(ascii: "C"),
+        ]
+        let hasLetter = r.utf8.contains {
+            ($0 >= UInt8(ascii: "a") && $0 <= UInt8(ascii: "z")) ||
+                ($0 >= UInt8(ascii: "A") && $0 <= UInt8(ascii: "Z"))
+        }
+        guard hasLetter else { return "" }
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(r.utf8.count)
+        var runByte: UInt8 = 0
+        var runLen = 0
+        for raw in r.utf8 {
+            let b: UInt8
+            if raw >= UInt8(ascii: "a") && raw <= UInt8(ascii: "z") {
+                b = raw
+            } else if raw >= UInt8(ascii: "A") && raw <= UInt8(ascii: "Z") {
+                b = raw &+ 32
+            } else if raw == UInt8(ascii: "6") {
+                b = raw
+            } else {
+                continue
+            }
+            if b >= UInt8(ascii: "a") && b <= UInt8(ascii: "z") {
+                if b == runByte {
+                    runLen += 1
+                    if runLen == 3 {
+                        bytes.removeLast()
+                    } else if runLen < 3 {
+                        bytes.append(b)
+                    }
+                } else {
+                    runByte = b
+                    runLen = 1
+                    bytes.append(b)
+                }
+            } else {
+                runByte = 0
+                runLen = 0
+                bytes.append(b)
+            }
+        }
+        var s = String(decoding: bytes, as: UTF8.self)
+        for (a, b) in rcl {
+            s = s.scalarReplacing(a, with: b)
+        }
+        var mapped: [UInt8] = []
+        mapped.reserveCapacity(s.utf8.count)
+        for b in s.utf8 {
+            mapped.append(rsg[b] ?? b)
+        }
+        guard !mapped.isEmpty else { return "" }
+        var out: [UInt8] = []
+        out.reserveCapacity(mapped.count)
+        out.append(mapped[0])
+        for i in 1..<mapped.count {
+            let c = mapped[i]
+            if c == UInt8(ascii: "a") { continue }
+            if out.last != c { out.append(c) }
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+
+    func testRkeySinglePassClustersMappingsAndEdgeCases() {
+        // All 21 multi-byte phonetic clusters
+        let clusterCases: [(String, String)] = [
+            ("kshy", "C"), ("kshya", "C"),
+            ("ksh", "C"), ("ksha", "C"),
+            ("chh", "C"), ("chha", "C"),
+            ("ch", "C"), ("cha", "C"),
+            ("gny", "J"), ("gnya", "J"),
+            ("gy", "J"), ("gyan", "Jn"),
+            ("jny", "J"), ("jnya", "J"),
+            ("jn", "J"), ("jnan", "Jn"),
+            ("sh", "s"), ("shree", "sri"),
+            ("kh", "K"), ("khana", "Kn"),
+            ("gh", "G"), ("ghar", "Gr"),
+            ("th", "T"), ("thiyo", "Tiyo"),
+            ("dh", "D"), ("dhan", "Dn"),
+            ("ph", "P"), ("phool", "Pul"),
+            ("bh", "B"), ("bhat", "Bt"),
+            ("jh", "Z"), ("jhanda", "Znd"),
+            ("ee", "i"), ("geet", "git"),
+            ("ii", "i"), ("diin", "din"),
+            ("oo", "u"), ("fool", "Pul"),
+            ("uu", "u"), ("duur", "dur"),
+            ("ks", "C"), ("aksa", "aC"),
+        ]
+        for (inp, want) in clusterCases {
+            XCTAssertEqual(TlmKeys.rkey(inp), want, "cluster rkey(\(inp))")
+            XCTAssertEqual(TlmKeys.rkey(inp), Self.legacyRkeyReference(inp), "cluster parity rkey(\(inp))")
+        }
+
+        // All single-byte mappings (x, c, 6 -> C; f -> P; w, v -> b; z -> j; q -> k)
+        let singleByteCases: [(String, String)] = [
+            ("x", "C"), ("xa", "C"),
+            ("c", "C"), ("ca", "C"),
+            ("hun6", "hunC"), ("6n", "Cn"), ("a666", "aC"), ("666a", "C"),
+            ("f", "P"), ("fal", "Pl"),
+            ("w", "b"), ("wata", "bt"),
+            ("v", "b"), ("vat", "bt"),
+            ("z", "j"), ("zindagi", "jindgi"),
+            ("q", "k"), ("quran", "kurn"),
+        ]
+        for (inp, want) in singleByteCases {
+            XCTAssertEqual(TlmKeys.rkey(inp), want, "single-byte rkey(\(inp))")
+            XCTAssertEqual(TlmKeys.rkey(inp), Self.legacyRkeyReference(inp), "single-byte parity rkey(\(inp))")
+        }
+
+        // 3+ letter run collapse vs 2-letter preservation, leading 'a', uppercase, empty, digits-only, non-ASCII
+        let edgeCases: [(String, String)] = [
+            ("", ""),
+            ("   ", ""),
+            ("12345", ""),
+            ("6", ""),
+            ("666", ""),
+            ("!@#$%", ""),
+            ("नमस्ते", ""),
+            ("नमस्तेghar", "Gr"),
+            ("café", "CP"),
+            ("İ", ""),
+            ("a", "a"),
+            ("aa", "a"),
+            ("aaa", "a"),
+            ("ab", "ab"),
+            ("aba", "ab"),
+            ("ka", "k"),
+            ("aka", "ak"),
+            ("eee", "e"),
+            ("ooo", "o"),
+            ("iii", "i"),
+            ("uuu", "u"),
+            ("KSHY", "C"),
+            ("ChhA", "C"),
+            ("Nepal", "nepl"),
+            ("HUN6", "hunC"),
+            ("PhOoL", "Pul"),
+        ]
+        for (inp, want) in edgeCases {
+            XCTAssertEqual(TlmKeys.rkey(inp), want, "edge rkey(\(inp))")
+            XCTAssertEqual(TlmKeys.rkey(inp), Self.legacyRkeyReference(inp), "edge parity rkey(\(inp))")
+        }
+    }
+
+    func testRkeyMatchesLegacyAcrossConfigKeepWordsAndOverlappingClusters() throws {
+        let configURL = Self.rawAssetsDirURL().appendingPathComponent("config.json")
+        let data = try Data(contentsOf: configURL)
+        guard let cfg = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            XCTFail("Failed to parse config.json")
+            return
+        }
+        let keepWords = cfg["keep"] as? [String] ?? []
+        let keepTiers = cfg["keep_tiers"] as? [String: [String]] ?? [:]
+        let chatKeepWords = keepTiers["chat"] ?? (cfg["chat_keep"] as? [String] ?? [])
+
+        XCTAssertFalse(keepWords.isEmpty, "Expected non-empty keep list in config.json")
+        XCTAssertFalse(chatKeepWords.isEmpty, "Expected non-empty keep_tiers.chat list in config.json")
+
+        let overlappingClusters = [
+            "kshy", "ksh", "kssh", "kshh", "kksh", "ks", "sh", "shh", "ssh",
+            "chh", "ch", "cch", "chhh", "gny", "gy", "gnyh", "ggy",
+            "jny", "jn", "jnyh", "jnh", "eei", "iee", "eeii", "oou", "uoo", "oouu",
+            "kshychh", "ksshgny", "eeioou", "a666chh", "KSHY666", "kshya6",
+        ]
+
+        XCTAssertEqual(TlmKeys.rkey("kssh"), "Cs")
+        XCTAssertEqual(TlmKeys.rkey("eei"), "i")
+        XCTAssertEqual(TlmKeys.rkey("oou"), "u")
+
+        let allInputs = keepWords + chatKeepWords + overlappingClusters
+        for word in allInputs {
+            let actual = TlmKeys.rkey(word)
+            let expected = Self.legacyRkeyReference(word)
+            XCTAssertEqual(actual, expected, "Mismatch for \(word): got \(actual), expected \(expected)")
+        }
+    }
+
+    func testRkeyPerformance() {
+        let samples = [
+            "namaste", "kathmandu", "kshyatrapati", "chhaitra", "gnyanendra",
+            "dhanyabaadddd", "hun6", "merooo", "shree", "phool",
+            "kssh", "eei", "oou", "onlinekhabar", "Nepal", "parneeeee",
+            "666", "12345", "नमस्तेghar", "jhanda",
+        ]
+        let batchCount = 10_000
+        measure {
+            var totalBytes = 0
+            for idx in 0..<batchCount {
+                totalBytes &+= TlmKeys.rkey(samples[idx % samples.count]).utf8.count
+            }
+            XCTAssertGreaterThan(totalBytes, 0)
+        }
+    }
 }

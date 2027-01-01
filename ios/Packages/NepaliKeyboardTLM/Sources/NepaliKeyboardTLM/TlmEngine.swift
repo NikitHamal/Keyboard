@@ -19,21 +19,6 @@ public enum TlmKeys {
         ("\u{0958}", "क"), ("\u{0959}", "ख"), ("\u{095A}", "ग"),
         ("\u{095B}", "ज"), ("\u{095C}", "ड"), ("\u{095D}", "ढ"), ("\u{095E}", "फ"),
     ]
-    private static let rcl: [(String, String)] = [
-        ("kshy", "C"), ("ksh", "C"), ("chh", "C"), ("ch", "C"), ("gny", "J"), ("gy", "J"), ("jny", "J"), ("jn", "J"),
-        ("sh", "s"), ("kh", "K"), ("gh", "G"), ("th", "T"), ("dh", "D"), ("ph", "P"), ("bh", "B"), ("jh", "Z"),
-        ("ee", "i"), ("ii", "i"), ("oo", "u"), ("uu", "u"), ("ks", "C"),
-    ]
-    private static let rsg: [UInt8: UInt8] = [
-        UInt8(ascii: "x"): UInt8(ascii: "C"),
-        UInt8(ascii: "6"): UInt8(ascii: "C"),
-        UInt8(ascii: "f"): UInt8(ascii: "P"),
-        UInt8(ascii: "w"): UInt8(ascii: "b"),
-        UInt8(ascii: "v"): UInt8(ascii: "b"),
-        UInt8(ascii: "z"): UInt8(ascii: "j"),
-        UInt8(ascii: "q"): UInt8(ascii: "k"),
-        UInt8(ascii: "c"): UInt8(ascii: "C"),
-    ]
 
     private static func nfc(_ s: String) -> String {
         s.precomposedStringWithCanonicalMapping
@@ -95,43 +80,136 @@ public enum TlmKeys {
     }
 
     public static func rkey(_ r: String) -> String {
-        let lower = r.lowercased()
-        let hasLetter = lower.utf8.contains { $0 >= UInt8(ascii: "a") && $0 <= UInt8(ascii: "z") }
+        let utf8 = r.utf8
+        if utf8.isEmpty { return "" }
+        var hasLetter = false
+        for b in utf8 {
+            if (b >= UInt8(ascii: "a") && b <= UInt8(ascii: "z")) ||
+                (b >= UInt8(ascii: "A") && b <= UInt8(ascii: "Z")) {
+                hasLetter = true
+                break
+            }
+        }
         guard hasLetter else { return "" }
-        var bytes: [UInt8] = []
-        bytes.reserveCapacity(lower.utf8.count)
+
+        // Filter to lowercase ASCII letters (plus '6' since hasLetter is true)
+        // and collapse runs of 3+ identical lowercase ASCII letters to one byte.
+        var clean: [UInt8] = []
+        clean.reserveCapacity(utf8.count)
         var runByte: UInt8 = 0
         var runLen = 0
-        for b in lower.utf8 where (b >= UInt8(ascii: "a") && b <= UInt8(ascii: "z")) || b == UInt8(ascii: "6") {
+        for raw in utf8 {
+            let b: UInt8
+            if raw >= UInt8(ascii: "a") && raw <= UInt8(ascii: "z") {
+                b = raw
+            } else if raw >= UInt8(ascii: "A") && raw <= UInt8(ascii: "Z") {
+                b = raw &+ 32
+            } else if raw == UInt8(ascii: "6") {
+                b = raw
+            } else {
+                continue
+            }
             if b >= UInt8(ascii: "a") && b <= UInt8(ascii: "z") {
                 if b == runByte {
                     runLen += 1
                     if runLen == 3 {
-                        bytes.removeLast()
+                        clean.removeLast()
                     } else if runLen < 3 {
-                        bytes.append(b)
+                        clean.append(b)
                     }
                 } else {
                     runByte = b
                     runLen = 1
-                    bytes.append(b)
+                    clean.append(b)
                 }
             } else {
                 runByte = 0
                 runLen = 0
-                bytes.append(b)
+                clean.append(b)
             }
         }
-        var s = String(decoding: bytes, as: UTF8.self)
-        for (a, b) in rcl {
-            s = s.scalarReplacing(a, with: b)
+        let n = clean.count
+        if n == 0 { return "" }
+
+        var out: [UInt8] = []
+        out.reserveCapacity(n)
+        func emit(_ byte: UInt8) {
+            if out.isEmpty {
+                out.append(byte)
+            } else if byte != UInt8(ascii: "a") && out[out.count - 1] != byte {
+                out.append(byte)
+            }
         }
-        var mapped: [UInt8] = []
-        mapped.reserveCapacity(s.utf8.count)
-        for b in s.utf8 {
-            mapped.append(rsg[b] ?? b)
+
+        var i = 0
+        while i < n {
+            let c0 = clean[i]
+            let c1: UInt8 = (i + 1 < n) ? clean[i + 1] : 0
+            let c2: UInt8 = (i + 2 < n) ? clean[i + 2] : 0
+            let c3: UInt8 = (i + 3 < n) ? clean[i + 3] : 0
+            if c0 == UInt8(ascii: "k") && c1 == UInt8(ascii: "s") && c2 == UInt8(ascii: "h") && c3 == UInt8(ascii: "y") {
+                emit(UInt8(ascii: "C")); i += 4
+            } else if c0 == UInt8(ascii: "k") && c1 == UInt8(ascii: "s") && c2 == UInt8(ascii: "h") {
+                emit(UInt8(ascii: "C")); i += 3
+            } else if c0 == UInt8(ascii: "c") && c1 == UInt8(ascii: "h") && c2 == UInt8(ascii: "h") {
+                emit(UInt8(ascii: "C")); i += 3
+            } else if c0 == UInt8(ascii: "c") && c1 == UInt8(ascii: "h") {
+                emit(UInt8(ascii: "C")); i += 2
+            } else if c0 == UInt8(ascii: "g") && c1 == UInt8(ascii: "n") && c2 == UInt8(ascii: "y") {
+                emit(UInt8(ascii: "J")); i += 3
+            } else if c0 == UInt8(ascii: "g") && c1 == UInt8(ascii: "y") {
+                emit(UInt8(ascii: "J")); i += 2
+            } else if c0 == UInt8(ascii: "j") && c1 == UInt8(ascii: "n") && c2 == UInt8(ascii: "y") {
+                emit(UInt8(ascii: "J")); i += 3
+            } else if c0 == UInt8(ascii: "j") && c1 == UInt8(ascii: "n") {
+                emit(UInt8(ascii: "J")); i += 2
+            } else if c0 == UInt8(ascii: "s") && c1 == UInt8(ascii: "h") {
+                emit(UInt8(ascii: "s")); i += 2
+            } else if c0 == UInt8(ascii: "k") && c1 == UInt8(ascii: "h") {
+                emit(UInt8(ascii: "K")); i += 2
+            } else if c0 == UInt8(ascii: "g") && c1 == UInt8(ascii: "h") {
+                emit(UInt8(ascii: "G")); i += 2
+            } else if c0 == UInt8(ascii: "t") && c1 == UInt8(ascii: "h") {
+                emit(UInt8(ascii: "T")); i += 2
+            } else if c0 == UInt8(ascii: "d") && c1 == UInt8(ascii: "h") {
+                emit(UInt8(ascii: "D")); i += 2
+            } else if c0 == UInt8(ascii: "p") && c1 == UInt8(ascii: "h") {
+                emit(UInt8(ascii: "P")); i += 2
+            } else if c0 == UInt8(ascii: "b") && c1 == UInt8(ascii: "h") {
+                emit(UInt8(ascii: "B")); i += 2
+            } else if c0 == UInt8(ascii: "j") && c1 == UInt8(ascii: "h") {
+                emit(UInt8(ascii: "Z")); i += 2
+            } else if c0 == UInt8(ascii: "e") && c1 == UInt8(ascii: "e") {
+                emit(UInt8(ascii: "i")); i += 2
+            } else if c0 == UInt8(ascii: "i") && c1 == UInt8(ascii: "i") {
+                emit(UInt8(ascii: "i")); i += 2
+            } else if c0 == UInt8(ascii: "o") && c1 == UInt8(ascii: "o") {
+                emit(UInt8(ascii: "u")); i += 2
+            } else if c0 == UInt8(ascii: "u") && c1 == UInt8(ascii: "u") {
+                emit(UInt8(ascii: "u")); i += 2
+            } else if c0 == UInt8(ascii: "k") && c1 == UInt8(ascii: "s") {
+                emit(UInt8(ascii: "C")); i += 2
+            } else {
+                let mapped: UInt8
+                switch c0 {
+                case UInt8(ascii: "x"), UInt8(ascii: "c"), UInt8(ascii: "6"):
+                    mapped = UInt8(ascii: "C")
+                case UInt8(ascii: "f"):
+                    mapped = UInt8(ascii: "P")
+                case UInt8(ascii: "w"), UInt8(ascii: "v"):
+                    mapped = UInt8(ascii: "b")
+                case UInt8(ascii: "z"):
+                    mapped = UInt8(ascii: "j")
+                case UInt8(ascii: "q"):
+                    mapped = UInt8(ascii: "k")
+                default:
+                    mapped = c0
+                }
+                emit(mapped)
+                i += 1
+            }
         }
-        return finish(String(decoding: mapped, as: UTF8.self))
+        return String(decoding: out, as: UTF8.self)
     }
 
     public static func nokey(_ k: String) -> String {
