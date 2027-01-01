@@ -330,9 +330,20 @@ class NepaliImeService : InputMethodService(), ImeHost {
     }
 
     override fun openSettings() {
+        launchSettingsActivity(initialDetail = null)
+    }
+
+    override fun openVoiceSettings() {
+        launchSettingsActivity(initialDetail = SettingsActivity.DETAIL_VOICE)
+    }
+
+    private fun launchSettingsActivity(initialDetail: String?) {
         try {
             val intent = Intent(this, SettingsActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                if (initialDetail != null) {
+                    putExtra(SettingsActivity.EXTRA_INITIAL_DETAIL, initialDetail)
+                }
             }
             startActivity(intent)
         } catch (error: RuntimeException) {

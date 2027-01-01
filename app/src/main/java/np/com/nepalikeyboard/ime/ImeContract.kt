@@ -132,6 +132,7 @@ data class VoiceTypingState(
     val downloadedMb: Int = 0,
     val totalMb: Int = 30,
     val waitingForWifi: Boolean = false,
+    val waitingForNetwork: Boolean = false,
     val aedRescorerReady: Boolean = false,
     val keepEnglishEnabled: Boolean = true,
     val lastEnglishRevert: VoiceEnglishRevert? = null,
@@ -349,6 +350,9 @@ interface ImeKeySink {
 interface KeyboardActionSink : ImeKeySink {
 
     fun onOpenSettings()
+
+    /** Opens the settings activity directly to Voice Settings. */
+    fun onOpenVoiceSettings() = onOpenSettings()
 
     fun onHideKeyboard()
 
