@@ -1,13 +1,30 @@
 package np.com.nepalikeyboard
 
 import android.view.inputmethod.InputConnection
+import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
+import java.io.StringReader
 import java.lang.reflect.Proxy
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import java.util.zip.CRC32
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import np.com.nepalikeyboard.data.LearningRepository
+import np.com.nepalikeyboard.data.PersonalWord
+import np.com.nepalikeyboard.engine.Candidate
+import np.com.nepalikeyboard.engine.CandidateEngine
+import np.com.nepalikeyboard.engine.CandidateKind
+import np.com.nepalikeyboard.engine.EnglishLexicon
 import np.com.nepalikeyboard.ime.CompositionController
 import np.com.nepalikeyboard.ime.EditorDescriptor
 import np.com.nepalikeyboard.ime.ImeHost
+import np.com.nepalikeyboard.keyboard.isRemovableCandidate
 import np.com.nepalikeyboard.tlm.Keys
 import np.com.nepalikeyboard.tlm.TlmPrefixTable
 import np.com.nepalikeyboard.tlm.normRoman
@@ -290,5 +307,110 @@ class ProactiveAuditRegressionTest {
 
         assertEquals("रामको", committed.toString())
         assertFalse(composer.hasSelection(ic))
+    }
+
+    // -----------------------------------------------------------------------
+    // 4. Suppressed words are filtered from CandidateEngine while keeping LITERAL chips
+    // -----------------------------------------------------------------------
+
+    @Test
+    fun candidateEngineFiltersSuppressedWordsAcrossRomanEnglishAndPredictionsKeepingLiteral() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val learning = LearningRepository(storage = null, scope = scope)
+            learning.addPersonalWord("नमस्ते", "namaste")
+            learning.addPersonalWord("नेपाल", "nepal")
+            learning.recordBigram("मेरो", "नमस्ते")
+            learning.recordBigram("मेरो", "नेपाल")
+            learning.recordBigram("hello", "world")
+            learning.recordBigram("hello", "there")
+            learning.flush()
+
+            // Suppress one Nepali word and one English word.
+            learning.forgetWord("नमस्ते")
+            learning.forgetWord("teh")
+            learning.forgetWord("the")
+            learning.forgetWord("world")
+            learning.flush()
+
+            // 1. TLM candidate builder skips suppressed words & overrides, keeps LITERAL.
+            val tlmCandidates = CandidateEngine.buildTlmCandidates(
+                buffer = "namaste",
+                words = listOf("नमस्ते", "नमस्कार"),
+                joins = booleanArrayOf(false, false),
+                keepLatin = false,
+                personalWords = listOf(PersonalWord(word = "नमस्ते", roman = "namaste")),
+                preferredOverride = "नमस्ते",
+                isSuppressed = learning::isSuppressed,
+            )
+            assertEquals(CandidateKind.LITERAL, tlmCandidates.first().kind)
+            assertEquals("namaste", tlmCandidates.first().text)
+            assertFalse(tlmCandidates.any { it.text == "नमस्ते" })
+            assertTrue(tlmCandidates.any { it.text == "नमस्कार" })
+
+            // 2. English candidate builder skips suppressed autocorrect targets and completions, keeps LITERAL.
+            val englishLexicon = EnglishLexicon.parseTsv(
+                BufferedReader(StringReader("the\t50000\nten\t10000\ntea\t9000\nworld\t8000\nthere\t7000\n")),
+            )
+            val englishResult = CandidateEngine.buildEnglishCandidateResult(
+                buffer = "teh",
+                previousWord = null,
+                lexicon = englishLexicon,
+                learning = learning,
+                autoCorrectEnabled = true,
+            )
+            assertEquals(CandidateKind.LITERAL, englishResult.candidates.first().kind)
+            assertEquals("teh", englishResult.candidates.first().text)
+            assertFalse(englishResult.candidates.any { it.text.equals("the", ignoreCase = true) })
+            assertFalse(englishResult.autoCorrection.equals("the", ignoreCase = true))
+
+            // 3. Prediction pipeline skips suppressed learned bigrams while keeping non-suppressed ones.
+            val delivered = AtomicReference<List<Candidate>>(emptyList())
+            val latch = CountDownLatch(1)
+            val engine = CandidateEngine(
+                scope = scope,
+                learning = learning,
+                lexiconProvider = { null },
+                englishLexiconProvider = { englishLexicon },
+                callback = object : CandidateEngine.Callback {
+                    override fun onCandidatesReady(
+                        generation: Long,
+                        candidates: List<Candidate>,
+                        predictionOnly: Boolean,
+                        isFinal: Boolean,
+                    ) {
+                        delivered.set(candidates)
+                        latch.countDown()
+                    }
+                },
+                postToMain = { it() },
+            )
+            engine.submitPrediction(
+                generation = 1L,
+                previousWord = "मेरो",
+                devanagariPrefix = null,
+                smartUtilitiesEnabled = false,
+                emojiSuggestionsEnabled = false,
+            )
+            assertTrue("Timed out waiting for predictions", latch.await(3, TimeUnit.SECONDS))
+            val predictions = delivered.get()
+            assertFalse(predictions.any { it.text == "नमस्ते" })
+            assertTrue(predictions.any { it.text == "नेपाल" })
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun isRemovableCandidateAllowsOnlyRemovableSuggestionKinds() {
+        assertTrue(isRemovableCandidate(Candidate(text = "a", kind = CandidateKind.PERSONAL)))
+        assertTrue(isRemovableCandidate(Candidate(text = "a", kind = CandidateKind.PREDICTION)))
+        assertTrue(isRemovableCandidate(Candidate(text = "a", kind = CandidateKind.LEXICAL)))
+        assertTrue(isRemovableCandidate(Candidate(text = "a", kind = CandidateKind.TRANSLITERATION)))
+
+        assertFalse(isRemovableCandidate(Candidate(text = "a", kind = CandidateKind.LITERAL)))
+        assertFalse(isRemovableCandidate(Candidate(text = "a", kind = CandidateKind.UTILITY)))
+        assertFalse(isRemovableCandidate(Candidate(text = "😀", kind = CandidateKind.EMOJI)))
+        assertFalse(isRemovableCandidate(Candidate(text = "क", kind = CandidateKind.HANDWRITING)))
     }
 }

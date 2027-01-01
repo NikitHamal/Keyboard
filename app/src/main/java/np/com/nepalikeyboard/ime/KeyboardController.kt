@@ -1346,6 +1346,16 @@ internal class KeyboardController(
         refreshCandidates()
     }
 
+    override fun onCandidateRemoved(candidate: Candidate) {
+        if (!np.com.nepalikeyboard.keyboard.isRemovableCandidate(candidate)) return
+        if (!host.editorDescriptor.sensitive) {
+            runtime.learning.forgetWord(candidate.text)
+        }
+        candidates = candidates.filterNot { it == candidate }
+        publish()
+        refreshCandidates()
+    }
+
     // -----------------------------------------------------------------------
     // Script modes, shift and layers
     // -----------------------------------------------------------------------
@@ -1521,7 +1531,7 @@ internal class KeyboardController(
         if (mode == KeyboardMode.ROMAN) {
             val shown = if (snapshot.autoTransliterate) preview else roman
             val keepLat = keepsLatin(roman)
-            if (!keepLat && shown.isNotEmpty() && shown != roman) {
+            if (!keepLat && shown.isNotEmpty() && shown != roman && !runtime.learning.isSuppressed(shown)) {
                 list += Candidate(
                     text = shown,
                     hint = roman,
