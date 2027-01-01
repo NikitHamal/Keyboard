@@ -2343,4 +2343,70 @@ final class TlmParityTests: XCTestCase {
         XCTAssertEqual(sugg.words.first, "कि")
         XCTAssertEqual(sugg.joins.first, false)
     }
+
+    func testFsmOkRejectsDuplicateIndependentUVowels() {
+        let badWords = [
+            "आउउँछु", "आउउँछौ", "आउउँछ", "गाउउँछु", "पाउउँछु",
+            "आउउछु", "आउउउँछु", "आउऊँछु", "आउँउछु",
+        ]
+        for bad in badWords {
+            XCTAssertFalse(fsmOk(bad), "fsmOk should reject duplicate उ/ऊ in \(bad)")
+        }
+        let goodWords = [
+            "आउँछु", "आउँछौ", "आउँछ", "आउँछन्", "आउँछिन्", "आउछु",
+            "गाउँछु", "पाउँछु", "खाउँछु", "लाउँछु", "आआफ्नो", "खाइए", "उनी",
+        ]
+        for good in goodWords {
+            XCTAssertTrue(fsmOk(good), "fsmOk should accept valid \(good)")
+        }
+    }
+
+    func testCanonUnchhuDoesNotDuplicateU() async throws {
+        let dir = Self.assetsDirURL()
+        let engine = try await TlmLoader.load(from: dir).engine
+        let cases: [(String, String)] = [
+            ("आउन्छु", "आउँछु"),
+            ("पाउन्छु", "पाउँछु"),
+            ("खाउन्छु", "खाउँछु"),
+            ("लाउन्छु", "लाउँछु"),
+            ("गाउन्छु", "गाउँछु"),
+        ]
+        for (input, expected) in cases {
+            XCTAssertEqual(engine.canon(input, "beam", "auxu"), expected, "canon(\(input)) should not duplicate उ")
+        }
+    }
+
+    func testAuxuAndAuVerbFormsNoDuplicateU() async throws {
+        let dir = Self.assetsDirURL()
+        let engine = try await TlmLoader.load(from: dir).engine
+        let dupU = try NSRegularExpression(pattern: "[उऊ][ंँ]?[उऊ]")
+        let cases: [(String, String)] = [
+            ("auxu", "आउँछु"),
+            ("aauxu", "आउँछु"),
+            ("auchhu", "आउँछु"),
+            ("aunchhu", "आउँछु"),
+            ("auxa", "आउँछ"),
+            ("auxan", "आउँछन्"),
+            ("auxau", "आउँछौ"),
+            ("auxin", "आउँछिन्"),
+            ("pauxu", "पाउँछु"),
+            ("khauxu", "खाउँछु"),
+            ("lauxu", "लाउँछु"),
+            ("gauxu", "गाउँछु"),
+            ("gauxau", "गाउँछौ"),
+            ("hauxu", "हाउँछु"),
+        ]
+        for (roman, expected) in cases {
+            let cands = try engine.candidates(roman, n: 5)
+            XCTAssertEqual(cands.first, expected, "Expected first choice \(expected) for \(roman), got \(cands)")
+            for cand in cands {
+                let ns = cand as NSString
+                let hasDup = dupU.firstMatch(in: cand, options: [], range: NSRange(location: 0, length: ns.length)) != nil
+                XCTAssertFalse(hasDup, "Candidate \(cand) for \(roman) contains duplicate independent उ/ऊ")
+            }
+        }
+        XCTAssertEqual(try engine.transliterate("ma bholi auxu"), "म भोलि आउँछु")
+        XCTAssertEqual(try engine.transliterate("timi kahile auxau"), "तिमी कहिले आउँछौ")
+        XCTAssertEqual(try engine.transliterate("timi geet gauxau"), "तिमी गीत गाउँछौ")
+    }
 }

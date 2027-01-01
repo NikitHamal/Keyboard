@@ -710,8 +710,9 @@ private const val FSM_M = "ािीुूृेैोौॉ"
 private val FSM_OK = mapOf('^' to "CV", 'C' to "CMHNXZV", 'V' to "CNXV", 'M' to "CNXV", 'H' to "CJ", 'J' to "C", 'N' to "CV", 'X' to "CV", 'Z' to "CMHN", 'O' to "CVO")
 
 /** Devanagari orthotactic FSM - beam candidates must be well-formed. */
-private fun fsmOk(w: String): Boolean {
+internal fun fsmOk(w: String): Boolean {
     var p = '^'
+    var prevU = false
     for (c in w) {
         val k = when {
             FSM_CONS.indexOf(c) >= 0 -> 'C'
@@ -725,6 +726,12 @@ private fun fsmOk(w: String): Boolean {
             else -> 'O'
         }
         if (FSM_OK[p]!!.indexOf(k) < 0) return false
+        if (c == 'उ' || c == 'ऊ') {
+            if (prevU) return false
+            prevU = true
+        } else if (k != 'N') {
+            prevU = false
+        }
         p = k
     }
     return p != '^'
@@ -871,14 +878,14 @@ class HybridEngine(
         return out
     }
 
-    private fun canon(n0: String, kind: String, w: String = "", lp: Double = -99.0): String {
+    internal fun canon(n0: String, kind: String, w: String = "", lp: Double = -99.0): String {
         if (kind == "keep_comp" || kind == "direct") return n0 // s21: Pragya chandrabindu forms are canonical
         if (n0 == "गरो") return "गाह्रो"
         val mr = IRAHE_RE.find(n0)
         if (mr != null && IRAHE_ROMAN.containsMatchIn(w)) return mr.groupValues[1] + "को " + mr.groupValues[2] // s14: lagirahechha -> लागिरहेको छ
         val wl = w.lowercase()
         if (wl == "sorry" && n0 == "सोरी") return "सरी"
-        var n = if (n0.endsWith("उन्छु")) n0.dropLast(4) + "उँछु" else n0
+        var n = if (n0.endsWith("उन्छु")) n0.dropLast(5) + "उँछु" else n0
         if (n.startsWith("तपाईँ")) return "तपाईं" + n.substring(5)
         if (n.startsWith("तपाई") && !n.startsWith("तपाईं") && !n.startsWith("तपाईँ")) return "तपाईं" + n.substring(4)
         val mye = MYE_RE.find(n)

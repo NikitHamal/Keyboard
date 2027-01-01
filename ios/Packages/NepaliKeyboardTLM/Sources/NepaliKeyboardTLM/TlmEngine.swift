@@ -1104,6 +1104,7 @@ private let FSM_OK: [UInt8: Set<UInt8>] = [
 
 public func fsmOk(_ w: String) -> Bool {
     var p = UInt8(ascii: "^")
+    var prevU = false
     for c in w.unicodeScalars {
         let k: UInt8
         if FSM_CONS.contains(c) { k = UInt8(ascii: "C") }
@@ -1116,6 +1117,12 @@ public func fsmOk(_ w: String) -> Bool {
         else if c == "़" { k = UInt8(ascii: "Z") }
         else { k = UInt8(ascii: "O") }
         guard let allowed = FSM_OK[p], allowed.contains(k) else { return false }
+        if c == "उ" || c == "ऊ" {
+            if prevU { return false }
+            prevU = true
+        } else if k != UInt8(ascii: "N") {
+            prevU = false
+        }
         p = k
     }
     return p != UInt8(ascii: "^")
@@ -1337,7 +1344,7 @@ public final class HybridEngine {
         return out
     }
 
-    private func canon(_ n0: String, _ kind: String, _ w: String = "", _ lp: Double = -99.0) -> String {
+    internal func canon(_ n0: String, _ kind: String, _ w: String = "", _ lp: Double = -99.0) -> String {
         if kind == "keep_comp" || kind == "direct" { return n0 }
         if n0 == "गरो" { return "गाह्रो" }
         let ns0 = n0 as NSString
@@ -1347,7 +1354,7 @@ public final class HybridEngine {
         }
         let wl = w.lowercased()
         if wl == "sorry" && n0 == "सोरी" { return "सरी" }
-        var n = n0.scalarEnds(with: "उन्छु") ? n0.dropLastScalars(4) + "उँछु" : n0
+        var n = n0.scalarEnds(with: "उन्छु") ? n0.dropLastScalars(5) + "उँछु" : n0
         if n.scalarStarts(with: "तपाईँ") { return "तपाईं" + n.scalarSubstring(from: 5) }
         if n.scalarStarts(with: "तपाई") && !n.scalarStarts(with: "तपाईं") && !n.scalarStarts(with: "तपाईँ") {
             return "तपाईं" + n.scalarSubstring(from: 4)

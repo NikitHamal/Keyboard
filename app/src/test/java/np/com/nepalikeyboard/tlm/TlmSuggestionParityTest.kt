@@ -377,4 +377,84 @@ class TlmSuggestionParityTest {
         assertEquals("कि", sugg.words.firstOrNull())
         assertFalse("Expected 'ki' after 'छस् ' not to join", sugg.joins.firstOrNull() ?: true)
     }
+
+    @Test
+    fun fsmOk_rejectsDuplicateIndependentUVowels() {
+        val badWords = listOf(
+            "आउउँछु", "आउउँछौ", "आउउँछ", "गाउउँछु", "पाउउँछु",
+            "आउउछु", "आउउउँछु", "आउऊँछु", "आउँउछु",
+        )
+        for (bad in badWords) {
+            assertFalse("fsmOk should reject duplicate उ/ऊ in '$bad'", fsmOk(bad))
+        }
+        val goodWords = listOf(
+            "आउँछु", "आउँछौ", "आउँछ", "आउँछन्", "आउँछिन्", "आउछु",
+            "गाउँछु", "पाउँछु", "खाउँछु", "लाउँछु", "आआफ्नो", "खाइए", "उनी",
+        )
+        for (good in goodWords) {
+            assertTrue("fsmOk should accept valid '$good'", fsmOk(good))
+        }
+    }
+
+    @Test
+    fun canon_unchhuDoesNotDuplicateU() {
+        val neural = object : Neural {
+            override fun encode(word: String, lang: String): Any = word
+            override fun score(enc: Any, cands: List<String>): FloatArray = FloatArray(cands.size)
+            override fun beam(enc: Any, k: Int): List<Pair<String, Float>> = emptyList()
+        }
+        val lex = TlmLexicon("आउँछु\t400\nपाउँछु\t400\nखाउँछु\t100\nलाउँछु\t100\nगाउँछु\t100\n")
+        val engine = HybridEngine(
+            neural = neural,
+            lex = lex,
+            direct = emptyMap(),
+            keep = emptySet(),
+            suffixes = emptyList(),
+            join = emptySet(),
+            p = Params(),
+            ctx = null,
+        )
+        val cases = listOf(
+            "आउन्छु" to "आउँछु",
+            "पाउन्छु" to "पाउँछु",
+            "खाउन्छु" to "खाउँछु",
+            "लाउन्छु" to "लाउँछु",
+            "गाउन्छु" to "गाउँछु",
+        )
+        for ((input, expected) in cases) {
+            assertEquals("canon('$input') should not duplicate उ", expected, engine.canon(input, "beam", "auxu"))
+        }
+    }
+
+    @Test
+    fun auxuAndAuVerbForms_noDuplicateU() {
+        val engine = loadRealEngine(usePrefixes = true)
+        val dupU = Regex("[उऊ][ंँ]?[उऊ]")
+        val cases = listOf(
+            "auxu" to "आउँछु",
+            "aauxu" to "आउँछु",
+            "auchhu" to "आउँछु",
+            "aunchhu" to "आउँछु",
+            "auxa" to "आउँछ",
+            "auxan" to "आउँछन्",
+            "auxau" to "आउँछौ",
+            "auxin" to "आउँछिन्",
+            "pauxu" to "पाउँछु",
+            "khauxu" to "खाउँछु",
+            "lauxu" to "लाउँछु",
+            "gauxu" to "गाउँछु",
+            "gauxau" to "गाउँछौ",
+            "hauxu" to "हाउँछु",
+        )
+        for ((roman, expected) in cases) {
+            val cands = engine.candidates(roman, n = 5)
+            assertEquals("Expected first choice '$expected' for '$roman', got $cands", expected, cands.firstOrNull())
+            for (cand in cands) {
+                assertFalse("Candidate '$cand' for '$roman' contains duplicate independent उ/ऊ", dupU.containsMatchIn(cand))
+            }
+        }
+        assertEquals("म भोलि आउँछु", engine.transliterate("ma bholi auxu"))
+        assertEquals("तिमी कहिले आउँछौ", engine.transliterate("timi kahile auxau"))
+        assertEquals("तिमी गीत गाउँछौ", engine.transliterate("timi geet gauxau"))
+    }
 }
