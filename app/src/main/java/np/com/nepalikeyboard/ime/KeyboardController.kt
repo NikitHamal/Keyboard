@@ -202,6 +202,30 @@ internal class KeyboardController(
     private var submittedRoman: String = ""
     private var submittedGeneration = 0L
 
+    // Phase 4: primitive 2D tap coordinate buffer for Romanized QWERTY spatial correction
+    // (declared before init {} per AGENTS.md).
+    private val romanTapXs = FloatArray(64)
+    private val romanTapYs = FloatArray(64)
+    private var romanTapCount = 0
+
+    // Phase 4: 1-word retrospective homograph disambiguation state (auto-commits only; never
+    // overwrites explicit user candidate chip picks).
+    private var lastAutoCommitWord: String? = null
+    private var lastAutoCommitRoman: String? = null
+    private var lastAutoCommitLeftWords: List<String> = emptyList()
+    private var lastAutoCommitExplicit = false
+
+    private fun clearRomanTaps() {
+        romanTapCount = 0
+    }
+
+    private fun clearLastAutoCommit() {
+        lastAutoCommitWord = null
+        lastAutoCommitRoman = null
+        lastAutoCommitLeftWords = emptyList()
+        lastAutoCommitExplicit = false
+    }
+
     // Space and English punctuation commits never block the UI thread. When the worker is still
     // running for an unseen word, the commit is parked here (the composing word stays on screen)
     // and completes the instant the final result arrives, or after SPACE_DEFER_MS, or when any
@@ -423,6 +447,8 @@ internal class KeyboardController(
         }
         textEditing.resetSelectionMode()
         composer.reset(host.inputConnection)
+        clearRomanTaps()
+        clearLastAutoCommit()
         clearUndo()
         suppressEnglishAutoCorrectForBuffer = null
         candidates = emptyList()
@@ -570,6 +596,10 @@ internal class KeyboardController(
     }
 
     override fun onKeyReleased(key: KeyDef) {
+        onKeyReleased(key, Float.NaN, Float.NaN)
+    }
+
+    override fun onKeyReleased(key: KeyDef, tapX: Float, tapY: Float) {
         val searchStep = EmojiSearchRouter.onKeyReleased(panel, emojiSearchActive, emojiQuery, key)
         if (searchStep.outcome != EmojiSearchRouter.Outcome.PASS_THROUGH) {
             applyEmojiSearchStep(searchStep)
@@ -580,7 +610,22 @@ internal class KeyboardController(
             lastShiftTapAtMs = NO_SHIFT_TAP_MS
         }
         when (key.kind) {
-            KeyKind.CHARACTER -> typeCharacter(key.output)
+            KeyKind.CHARACTER -> {
+                if (mode == KeyboardMode.ROMAN &&
+                    !showingSymbols &&
+                    key.output.length == 1 &&
+                    (key.output[0] in 'a'..'z' || key.output[0] in 'A'..'Z') &&
+                    romanTapCount == composer.romanLength &&
+                    romanTapCount < romanTapXs.size
+                ) {
+                    romanTapXs[romanTapCount] = tapX
+                    romanTapYs[romanTapCount] = tapY
+                    romanTapCount++
+                } else if (key.kind == KeyKind.CHARACTER) {
+                    clearRomanTaps()
+                }
+                typeCharacter(key.output)
+            }
             KeyKind.COMMA, KeyKind.PERIOD -> typePunctuation(key)
             KeyKind.SPACE -> handleSpace()
             KeyKind.ENTER -> handleEnter()
@@ -1002,6 +1047,12 @@ internal class KeyboardController(
         clearUndo()
         dismissRecentClipboardChip()
         justInsertedDanda = false
+        if (composer.hasRomanInput) {
+            if (romanTapCount > 0) romanTapCount = (romanTapCount - 1).coerceAtMost((composer.romanLength - 1).coerceAtLeast(0))
+        } else {
+            clearRomanTaps()
+            clearLastAutoCommit()
+        }
         val ic = host.inputConnection ?: return
         // 0. Active selection: replace the selected range with empty text.
         //    Android's deleteSurroundingText excludes the selection and getTextBeforeCursor
@@ -1189,13 +1240,54 @@ internal class KeyboardController(
                 ""
             },
         )
-        if (best?.joinPrev == true && snapshot.joinPadayog) {
+        val prevLeftWords = np.com.nepalikeyboard.tlm.ContextualReranker.extractLeftWords(leftContext(), maxWords = 4)
+        val joinedPrev = best?.joinPrev == true && snapshot.joinPadayog
+        if (joinedPrev) {
             composer.commitJoined(ic, payload)
             if (addSpaceAfter) {
                 composer.commitText(ic, " ", addSpaceAfter = false, devanagariDigits = false)
             }
         } else {
             composer.commitComposition(ic, payload, addSpaceAfter = addSpaceAfter)
+        }
+        clearRomanTaps()
+        // Phase 4: 1-word retrospective homograph disambiguation on the previously auto-committed
+        // word when strongly disambiguated by [payload]. Explicit user picks are NEVER overwritten.
+        val prevAutoWord = lastAutoCommitWord
+        val prevAutoRoman = lastAutoCommitRoman
+        val prevAutoLeft = lastAutoCommitLeftWords
+        val prevWasExplicit = lastAutoCommitExplicit
+        if (!prevWasExplicit &&
+            !joinedPrev &&
+            !editor.sensitive &&
+            prevAutoWord != null &&
+            prevAutoRoman != null &&
+            snapshot.autoTransliterate
+        ) {
+            val disambiguated = runtime.tlm?.rerankPreviousWord(
+                prevCommitted = prevAutoWord,
+                prevRoman = prevAutoRoman,
+                prevLeftWords = prevAutoLeft,
+                nextWord = payload,
+            )
+            if (disambiguated != null && disambiguated != prevAutoWord) {
+                val trailing = " " + payload + (if (addSpaceAfter) " " else "")
+                composer.replaceWordBeforeCaret(
+                    ic = ic,
+                    oldWord = prevAutoWord,
+                    newWord = disambiguated,
+                    trailingText = trailing,
+                )
+            }
+        }
+        if (correctedWord == null && shouldTransliterate && !joinedPrev && !editor.sensitive) {
+            lastAutoCommitWord = payload
+            lastAutoCommitRoman = roman
+            lastAutoCommitLeftWords = prevLeftWords
+            lastAutoCommitExplicit = false
+        } else {
+            clearLastAutoCommit()
+            lastAutoCommitExplicit = true
         }
         val previous = lastCommittedWord
         learnWord(payload, roman)
@@ -1390,6 +1482,9 @@ internal class KeyboardController(
 
     override fun onCandidateSelected(candidate: Candidate) {
         flushPendingCommit()
+        clearRomanTaps()
+        clearLastAutoCommit()
+        lastAutoCommitExplicit = true
         val glideWord = lastGlideCommitWord
         val glideRoman = lastGlideRomanKey
         clearUndo()
@@ -1784,6 +1879,7 @@ internal class KeyboardController(
                         suppressEnglishAutoCorrectForBuffer != roman,
                 )
             } else {
+                val hasTaps = romanTapCount == roman.length && romanTapCount > 0
                 engine.submitRoman(
                     generation = request,
                     buffer = roman,
@@ -1792,6 +1888,8 @@ internal class KeyboardController(
                     leftContext = leftContext(),
                     smartUtilitiesEnabled = utilitiesEnabled,
                     emojiSuggestionsEnabled = emojiEnabled,
+                    tapXs = if (hasTaps) romanTapXs.copyOf(romanTapCount) else null,
+                    tapYs = if (hasTaps) romanTapYs.copyOf(romanTapCount) else null,
                 )
             }
             publish()

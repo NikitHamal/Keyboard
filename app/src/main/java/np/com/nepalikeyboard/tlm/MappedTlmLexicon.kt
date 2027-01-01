@@ -26,6 +26,15 @@ interface TlmLexiconLookup {
      * materializing all 147K words onto the heap.
      */
     fun forEachHighFreq(minFreq: Int, action: (word: String, freq: Int) -> Unit)
+    fun forEachTopWords(limit: Int, action: (word: String, freq: Int) -> Unit) {
+        var seen = 0
+        forEachHighFreq(0) { w, f ->
+            if (seen < limit) {
+                seen++
+                action(w, f)
+            }
+        }
+    }
 }
 
 /**
@@ -701,6 +710,13 @@ class MappedTlmLexicon(buffer: ByteBuffer) : TlmLexiconLookup {
             val f = entryFreq(eid)
             if (f < minFreq) break
             action(wordAt(eid), f)
+        }
+    }
+
+    override fun forEachTopWords(limit: Int, action: (word: String, freq: Int) -> Unit) {
+        val cap = minOf(limit.coerceAtLeast(0), wordCount)
+        for (eid in 0 until cap) {
+            action(wordAt(eid), entryFreq(eid))
         }
     }
 

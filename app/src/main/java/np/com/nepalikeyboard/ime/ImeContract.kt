@@ -315,6 +315,9 @@ interface ImeKeySink {
     /** Finger up on [key] (may differ from the pressed key when sliding). */
     fun onKeyReleased(key: KeyDef)
 
+    /** Finger up on [key] with normalized QWERTY letter-grid coordinates `(tapX, tapY)` in `[0..1]`, or `Float.NaN` when unavailable. */
+    fun onKeyReleased(key: KeyDef, tapX: Float, tapY: Float) = onKeyReleased(key)
+
     /** Long-press fired for [key]; [option] is the chosen popup character, if any. */
     fun onKeyLongPressed(key: KeyDef, option: String?)
 

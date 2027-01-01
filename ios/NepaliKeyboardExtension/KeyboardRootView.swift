@@ -234,6 +234,7 @@ struct KeyboardRootView: View {
 
     @State private var pressedKeyID: String?
     @State private var pressedRowID: String?
+    @State private var glideTrailPoints: [CGPoint] = []
 
     private var metrics: KeyboardMetrics {
         KeyboardMetrics(
@@ -979,143 +980,211 @@ struct KeyboardRootView: View {
             let totalWidth = geo.size.width
             let unitKeyWidth = max(0, (totalWidth - 9 * metrics.keySpacing) / 10)
             let halfKeyInset = (unitKeyWidth + metrics.keySpacing) / 2
+            let letterGridHeight = 3 * metrics.keyHeight + 2 * metrics.rowSpacing
+            let isRomanQwerty = viewModel.page == .qwerty
+                && viewModel.isRomanizedNepali
+                && !viewModel.isSecureTextEntry
+                && !viewModel.isTrackpadMode
 
-            VStack(spacing: metrics.rowSpacing) {
-                ForEach(rows) { row in
-                    let horizontalInset: CGFloat = row.hasHalfKeyInset ? halfKeyInset : 0
-                    let rowWidth = max(0, totalWidth - horizontalInset * 2)
-                    let totalWeight = row.keys.reduce(CGFloat(0)) { $0 + $1.weight }
-                    let totalSpacing = metrics.keySpacing * CGFloat(max(0, row.keys.count - 1))
-                    let usableWidth = max(0, rowWidth - totalSpacing)
-                    let positionedKeys = Self.layoutRowKeys(
-                        row.keys,
-                        horizontalInset: horizontalInset,
-                        usableWidth: usableWidth,
-                        totalWeight: totalWeight,
-                        keySpacing: metrics.keySpacing
-                    )
+            ZStack(alignment: .topLeading) {
+                VStack(spacing: metrics.rowSpacing) {
+                    ForEach(Array(rows.enumerated()), id: \.element.id) { rowIndex, row in
+                        let horizontalInset: CGFloat = row.hasHalfKeyInset ? halfKeyInset : 0
+                        let rowWidth = max(0, totalWidth - horizontalInset * 2)
+                        let totalWeight = row.keys.reduce(CGFloat(0)) { $0 + $1.weight }
+                        let totalSpacing = metrics.keySpacing * CGFloat(max(0, row.keys.count - 1))
+                        let usableWidth = max(0, rowWidth - totalSpacing)
+                        let positionedKeys = Self.layoutRowKeys(
+                            row.keys,
+                            horizontalInset: horizontalInset,
+                            usableWidth: usableWidth,
+                            totalWeight: totalWeight,
+                            keySpacing: metrics.keySpacing
+                        )
+                        let rowMinY = CGFloat(rowIndex) * (metrics.keyHeight + metrics.rowSpacing)
 
-                    HStack(spacing: metrics.keySpacing) {
-                        ForEach(positionedKeys, id: \.key.id) { item in
-                            let key = item.key
-                            let keyWidth = item.width
-                            if key.action == .nextKeyboard {
-                                GlobeKeyView(
-                                    palette: palette,
-                                    iconSize: metrics.keySymbolFontSize,
-                                    cornerRadius: metrics.keyCornerRadius,
-                                    onPressDown: {
-                                        viewModel.triggerKeyPressHaptic()
-                                    },
-                                    attachTarget: { button in
-                                        viewModel.attachGlobeKeyTarget(to: button)
-                                    }
-                                )
-                                .frame(width: keyWidth, height: metrics.keyHeight)
-                            } else if key.action == .space {
-                                SpacebarKeyView(
-                                    key: key,
-                                    palette: palette,
-                                    metrics: metrics,
-                                    width: keyWidth,
-                                    height: metrics.keyHeight,
-                                    isTrackpadMode: viewModel.isTrackpadMode,
-                                    onPressDown: {
-                                        viewModel.triggerKeyPressHaptic()
-                                    },
-                                    onTap: {
-                                        viewModel.handleKey(.space)
-                                    },
-                                    onTrackpadBegin: {
-                                        viewModel.beginTrackpadMode()
-                                    },
-                                    onTrackpadDrag: { deltaX in
-                                        viewModel.updateTrackpadDrag(deltaX: deltaX)
-                                    },
-                                    onTrackpadEnd: {
-                                        viewModel.endTrackpadMode()
-                                    }
-                                )
-                            } else if key.action == .backspace {
-                                BackspaceKeyView(
-                                    key: key,
-                                    palette: palette,
-                                    metrics: metrics,
-                                    width: keyWidth,
-                                    height: metrics.keyHeight,
-                                    swipeDeleteEnabled: viewModel.swipeDeleteEnabled,
-                                    cancelToken: viewModel.transientCancelToken,
-                                    onPressDown: {
-                                        viewModel.triggerKeyPressHaptic()
-                                    },
-                                    onTap: {
-                                        viewModel.performBackspaceTap()
-                                    },
-                                    onRepeatBegin: {
-                                        viewModel.beginBackspaceRepeat()
-                                    },
-                                    onRepeatEnd: {
-                                        viewModel.endBackspaceRepeat()
-                                    },
-                                    onSwipeDeleteBegin: {
-                                        viewModel.beginSwipeDelete()
-                                    },
-                                    onSwipeDeleteDrag: { deltaX in
-                                        viewModel.updateSwipeDeleteDrag(deltaX: deltaX)
-                                    },
-                                    onSwipeDeleteEnd: {
-                                        viewModel.endSwipeDelete()
-                                    }
-                                )
-                            } else {
-                                let calloutAlignment = Self.calloutAlignment(
-                                    forIndex: item.index,
-                                    count: row.keys.count,
-                                    hasInset: row.hasHalfKeyInset
-                                )
-                                KeyCapView(
-                                    key: key,
-                                    palette: palette,
-                                    metrics: metrics,
-                                    width: keyWidth,
-                                    height: metrics.keyHeight,
-                                    keyMinX: item.minX,
-                                    containerWidth: totalWidth,
-                                    calloutAlignment: calloutAlignment,
-                                    cancelToken: viewModel.transientCancelToken,
-                                    onPressChange: { pressed in
-                                        if pressed {
-                                            pressedKeyID = key.id
-                                            pressedRowID = row.id
-                                        } else if pressedKeyID == key.id {
-                                            pressedKeyID = nil
-                                            pressedRowID = nil
+                        HStack(spacing: metrics.keySpacing) {
+                            ForEach(positionedKeys, id: \.key.id) { item in
+                                let key = item.key
+                                let keyWidth = item.width
+                                if key.action == .nextKeyboard {
+                                    GlobeKeyView(
+                                        palette: palette,
+                                        iconSize: metrics.keySymbolFontSize,
+                                        cornerRadius: metrics.keyCornerRadius,
+                                        onPressDown: {
+                                            viewModel.triggerKeyPressHaptic()
+                                        },
+                                        attachTarget: { button in
+                                            viewModel.attachGlobeKeyTarget(to: button)
                                         }
-                                    },
-                                    onPressDown: {
-                                        viewModel.triggerKeyPressHaptic()
-                                    },
-                                    onPressEnd: {},
-                                    onTrigger: {
-                                        viewModel.handleKey(key.action)
-                                    },
-                                    onAlternateTrayOpen: {
-                                        viewModel.triggerAlternateTrayHaptic()
-                                    },
-                                    onAlternateSelectionChange: {
-                                        viewModel.triggerAlternateSelectionHaptic()
-                                    },
-                                    onSelectAlternate: { alternate in
-                                        viewModel.handleKey(.character(alternate))
-                                    }
-                                )
-                                .zIndex(pressedKeyID == key.id ? 100 : 0)
+                                    )
+                                    .frame(width: keyWidth, height: metrics.keyHeight)
+                                } else if key.action == .space {
+                                    SpacebarKeyView(
+                                        key: key,
+                                        palette: palette,
+                                        metrics: metrics,
+                                        width: keyWidth,
+                                        height: metrics.keyHeight,
+                                        isTrackpadMode: viewModel.isTrackpadMode,
+                                        onPressDown: {
+                                            viewModel.triggerKeyPressHaptic()
+                                        },
+                                        onTap: {
+                                            viewModel.handleKey(.space)
+                                        },
+                                        onTrackpadBegin: {
+                                            viewModel.beginTrackpadMode()
+                                        },
+                                        onTrackpadDrag: { deltaX in
+                                            viewModel.updateTrackpadDrag(deltaX: deltaX)
+                                        },
+                                        onTrackpadEnd: {
+                                            viewModel.endTrackpadMode()
+                                        }
+                                    )
+                                } else if key.action == .backspace {
+                                    BackspaceKeyView(
+                                        key: key,
+                                        palette: palette,
+                                        metrics: metrics,
+                                        width: keyWidth,
+                                        height: metrics.keyHeight,
+                                        swipeDeleteEnabled: viewModel.swipeDeleteEnabled,
+                                        cancelToken: viewModel.transientCancelToken,
+                                        onPressDown: {
+                                            viewModel.triggerKeyPressHaptic()
+                                        },
+                                        onTap: {
+                                            viewModel.performBackspaceTap()
+                                        },
+                                        onRepeatBegin: {
+                                            viewModel.beginBackspaceRepeat()
+                                        },
+                                        onRepeatEnd: {
+                                            viewModel.endBackspaceRepeat()
+                                        },
+                                        onSwipeDeleteBegin: {
+                                            viewModel.beginSwipeDelete()
+                                        },
+                                        onSwipeDeleteDrag: { deltaX in
+                                            viewModel.updateSwipeDeleteDrag(deltaX: deltaX)
+                                        },
+                                        onSwipeDeleteEnd: {
+                                            viewModel.endSwipeDelete()
+                                        }
+                                    )
+                                } else {
+                                    let calloutAlignment = Self.calloutAlignment(
+                                        forIndex: item.index,
+                                        count: row.keys.count,
+                                        hasInset: row.hasHalfKeyInset
+                                    )
+                                    let isGlideEligible: Bool = {
+                                        guard isRomanQwerty, rowIndex < 3 else { return false }
+                                        if case .character(let ch) = key.action,
+                                           ch.unicodeScalars.count == 1,
+                                           let sc = ch.unicodeScalars.first {
+                                            return (sc.value >= 0x41 && sc.value <= 0x5A)
+                                                || (sc.value >= 0x61 && sc.value <= 0x7A)
+                                        }
+                                        return false
+                                    }()
+                                    KeyCapView(
+                                        key: key,
+                                        palette: palette,
+                                        metrics: metrics,
+                                        width: keyWidth,
+                                        height: metrics.keyHeight,
+                                        keyMinX: item.minX,
+                                        keyMinY: rowMinY,
+                                        containerWidth: totalWidth,
+                                        calloutAlignment: calloutAlignment,
+                                        cancelToken: viewModel.transientCancelToken,
+                                        onPressChange: { pressed in
+                                            if pressed {
+                                                pressedKeyID = key.id
+                                                pressedRowID = row.id
+                                            } else if pressedKeyID == key.id {
+                                                pressedKeyID = nil
+                                                pressedRowID = nil
+                                            }
+                                        },
+                                        onPressDown: {
+                                            viewModel.triggerKeyPressHaptic()
+                                        },
+                                        onPressEnd: {},
+                                        onTrigger: { localPoint in
+                                            if isGlideEligible, let pt = localPoint, totalWidth > 0, letterGridHeight > 0 {
+                                                let gx = item.minX + pt.x
+                                                let gy = rowMinY + pt.y
+                                                let nx = Double(min(max(gx / totalWidth, 0), 1))
+                                                let ny = Double(min(max(gy / letterGridHeight, 0), 1))
+                                                viewModel.handleKey(key.action, tapPoint: SpatialPoint(x: nx, y: ny))
+                                            } else {
+                                                viewModel.handleKey(key.action)
+                                            }
+                                        },
+                                        onAlternateTrayOpen: {
+                                            viewModel.triggerAlternateTrayHaptic()
+                                        },
+                                        onAlternateSelectionChange: {
+                                            viewModel.triggerAlternateSelectionHaptic()
+                                        },
+                                        onSelectAlternate: { alternate in
+                                            viewModel.handleKey(.character(alternate))
+                                        },
+                                        onGlideChanged: isGlideEligible ? { gridPt in
+                                            if let last = glideTrailPoints.last {
+                                                let dx = gridPt.x - last.x
+                                                let dy = gridPt.y - last.y
+                                                if dx * dx + dy * dy >= 9 && glideTrailPoints.count < 128 {
+                                                    glideTrailPoints.append(gridPt)
+                                                }
+                                            } else {
+                                                glideTrailPoints = [gridPt]
+                                            }
+                                        } : nil,
+                                        onGlideEnded: isGlideEligible ? {
+                                            let pts = glideTrailPoints
+                                            glideTrailPoints = []
+                                            guard pts.count >= 2, totalWidth > 0, letterGridHeight > 0 else { return }
+                                            let normalized = pts.map { pt in
+                                                SpatialPoint(
+                                                    x: Double(min(max(pt.x / totalWidth, 0), 1)),
+                                                    y: Double(min(max(pt.y / letterGridHeight, 0), 1))
+                                                )
+                                            }
+                                            viewModel.handleGlidePath(normalized)
+                                        } : nil,
+                                        onGlideCancelled: isGlideEligible ? {
+                                            glideTrailPoints = []
+                                        } : nil
+                                    )
+                                    .zIndex(pressedKeyID == key.id ? 100 : 0)
+                                }
                             }
                         }
+                        .padding(.horizontal, horizontalInset)
+                        .frame(width: totalWidth, height: metrics.keyHeight)
+                        .zIndex(pressedRowID == row.id ? 100 : 0)
                     }
-                    .padding(.horizontal, horizontalInset)
-                    .frame(width: totalWidth, height: metrics.keyHeight)
-                    .zIndex(pressedRowID == row.id ? 100 : 0)
+                }
+
+                if glideTrailPoints.count >= 2 {
+                    Path { path in
+                        path.move(to: glideTrailPoints[0])
+                        for pt in glideTrailPoints.dropFirst() {
+                            path.addLine(to: pt)
+                        }
+                    }
+                    .stroke(
+                        palette.primaryChipBackground.opacity(0.65),
+                        style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round)
+                    )
+                    .allowsHitTesting(false)
+                    .zIndex(200)
                 }
             }
         }
@@ -1169,19 +1238,24 @@ private struct KeyCapView: View {
     let width: CGFloat
     let height: CGFloat
     let keyMinX: CGFloat
+    let keyMinY: CGFloat
     let containerWidth: CGFloat
     let calloutAlignment: Alignment
     let cancelToken: UInt64
     let onPressChange: (Bool) -> Void
     let onPressDown: () -> Void
     let onPressEnd: () -> Void
-    let onTrigger: () -> Void
+    let onTrigger: (CGPoint?) -> Void
     let onAlternateTrayOpen: () -> Void
     let onAlternateSelectionChange: () -> Void
     let onSelectAlternate: (String) -> Void
+    let onGlideChanged: ((CGPoint) -> Void)?
+    let onGlideEnded: (() -> Void)?
+    let onGlideCancelled: (() -> Void)?
 
     @State private var isPressed = false
     @State private var didExitBounds = false
+    @State private var isGliding = false
     @State private var isTrayOpen = false
     @State private var selectedAlternateIndex = 0
     @State private var hasSlidInTray = false
@@ -1371,6 +1445,11 @@ private struct KeyCapView: View {
                         return
                     }
 
+                    if isGliding {
+                        onGlideChanged?(CGPoint(x: keyMinX + value.location.x, y: keyMinY + value.location.y))
+                        return
+                    }
+
                     let slop: CGFloat = 12
                     let isInside = value.location.x >= -slop
                         && value.location.x <= width + slop
@@ -1390,10 +1469,22 @@ private struct KeyCapView: View {
                         didExitBounds = true
                         onPressChange(false)
                         onPressEnd()
+                        if let onGlideChanged {
+                            isGliding = true
+                            onGlideChanged(CGPoint(x: keyMinX + value.startLocation.x, y: keyMinY + value.startLocation.y))
+                            onGlideChanged(CGPoint(x: keyMinX + value.location.x, y: keyMinY + value.location.y))
+                        }
                     }
                 }
-                .onEnded { _ in
+                .onEnded { value in
                     cancelHoldTimer()
+                    if isGliding {
+                        isGliding = false
+                        isPressed = false
+                        didExitBounds = false
+                        onGlideEnded?()
+                        return
+                    }
                     if isTrayOpen {
                         let committed: String? = key.alternates.isEmpty
                             ? nil
@@ -1420,7 +1511,7 @@ private struct KeyCapView: View {
                         onPressEnd()
                     }
                     if shouldTrigger {
-                        onTrigger()
+                        onTrigger(value.location)
                     }
                 }
         )
@@ -1439,7 +1530,7 @@ private struct KeyCapView: View {
         .accessibilityHintIfPresent(key.accessibilityHint)
         .accessibilityAddTraits(.isKeyboardKey)
         .accessibilityAction {
-            onTrigger()
+            onTrigger(nil)
         }
         .accessibilityActions {
             ForEach(key.alternates, id: \.self) { alternate in
@@ -1471,11 +1562,16 @@ private struct KeyCapView: View {
     private func cancelTransientState() {
         cancelHoldTimer()
         let wasActive = isPressed || isTrayOpen
+        let wasGliding = isGliding
         isTrayOpen = false
         isPressed = false
         didExitBounds = false
+        isGliding = false
         hasSlidInTray = false
         selectedAlternateIndex = 0
+        if wasGliding {
+            onGlideCancelled?()
+        }
         if wasActive {
             onPressChange(false)
             onPressEnd()

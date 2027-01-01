@@ -126,6 +126,29 @@ class KeyboardGeometry {
     fun centerY(index: Int): Float = if (index in 0 until keyCount) ys[index] + hs[index] * 0.5f else 0f
 
     /**
+     * Normalized horizontal coordinate in `[0..1]` over the keyboard width for 2D QWERTY spatial
+     * decoding, or `Float.NaN` if geometry is uninitialized. Allocation-free.
+     */
+    fun normalizedLetterX(px: Float): Float =
+        if (widthPx > 0) (px / widthPx.toFloat()).coerceIn(0f, 1f) else Float.NaN
+
+    /**
+     * Normalized vertical coordinate in `[0..1]` over the 3-row letter grid (`rows[0..2]` for
+     * 4-row layouts, `rows[1..3]` when a number row is present), or `Float.NaN` if unavailable.
+     * Allocation-free.
+     */
+    fun normalizedLetterY(py: Float): Float {
+        if (rowCount < 3 || heightPx <= 0) return Float.NaN
+        val firstLetterRow = if (rowCount >= 5) 1 else 0
+        val lastLetterRow = firstLetterRow + 2
+        if (lastLetterRow >= rowCount) return Float.NaN
+        val top = rowTops[firstLetterRow].toFloat()
+        val span = (rowBottoms[lastLetterRow] - rowTops[firstLetterRow]).toFloat()
+        if (span <= 1f) return Float.NaN
+        return ((py - top) / span).coerceIn(0f, 1f)
+    }
+
+    /**
      * Builds an isotropic normalized [np.com.nepalikeyboard.engine.GlidePath] from raw pixel
      * pointer samples and the current QWERTY letter key centers.
      *

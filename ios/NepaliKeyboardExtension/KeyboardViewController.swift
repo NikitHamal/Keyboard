@@ -342,6 +342,19 @@ final class KeyboardExtensionViewModel: ObservableObject {
     private let backspaceRepeatTask = TaskBox()
     private let editingRepeatTask = TaskBox()
     private let clipboardRefreshTask = TaskBox()
+    private let nextWordTask = TaskBox()
+    private let retroTask = TaskBox()
+    private let glideTask = TaskBox()
+
+    private struct AutoCommitRecord: Sendable {
+        let word: String
+        let roman: String
+        let leftWords: [String]
+        let explicitUserPick: Bool
+    }
+
+    private var romanTapPoints: [SpatialPoint] = []
+    private var lastAutoCommit: AutoCommitRecord? = nil
     private var loadGeneration: UInt64 = 0
     private var englishGeneration: UInt64 = 0
     private var clipboardRefreshGeneration: UInt64 = 0
@@ -417,6 +430,9 @@ final class KeyboardExtensionViewModel: ObservableObject {
         backspaceRepeatTask.cancel()
         editingRepeatTask.cancel()
         clipboardRefreshTask.cancel()
+        nextWordTask.cancel()
+        retroTask.cancel()
+        glideTask.cancel()
         personalDictionary.flushSync()
     }
 
@@ -1351,7 +1367,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         refreshClipboardState()
     }
 
-    func handleKey(_ action: KeyAction) {
+    func handleKey(_ action: KeyAction, tapPoint: SpatialPoint? = nil) {
         guard controller != nil else { return }
         if case .backspace = action {
             // Preserve pending Text Replacement undo for immediate Backspace tap.
@@ -1362,7 +1378,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         case .character(let ch):
             ergonomics.resetSpaceTracking()
             ergonomics.resetShiftTracking()
-            handleCharacter(ch)
+            handleCharacter(ch, tapPoint: tapPoint)
         case .shift:
             let nextShift = ergonomics.handleShiftTap(currentShift: shift.asAutoCapShift)
             shift = ShiftState(nextShift)
@@ -1508,12 +1524,18 @@ final class KeyboardExtensionViewModel: ObservableObject {
             ergonomics.resetSpaceTracking()
             ergonomics.resetShiftTracking()
             activeTask.cancel()
+            nextWordTask.cancel()
             let roman = composer.romanBuffer
+            let leftBefore = composer.isComposing
+                ? composer.leftContext(from: proxySink)
+                : (proxySink.documentContextBeforeInput ?? "")
+            let prevRecord = lastAutoCommit
             let wasShortcut = composer.activeShortcutExpansion == chip.text
+            romanTapPoints.removeAll()
             ignoreNextTextChange = true
             composer.commitChip(chip, appendSpace: true, in: proxySink)
             chips = []
-            if allowsPersonalizationAndLexicon && !wasShortcut && !roman.isEmpty {
+            if !chip.isPrediction && allowsPersonalizationAndLexicon && !wasShortcut && !roman.isEmpty {
                 if chip.isLiteral {
                     personalDictionary.recordLatinSelection(roman)
                 } else {
@@ -1522,7 +1544,18 @@ final class KeyboardExtensionViewModel: ObservableObject {
                     personalDictionary.recordWord(chip.text, roman: roman)
                 }
             }
+            // Explicit user chip tap MUST NEVER be overwritten by future retrospective re-ranking.
+            lastAutoCommit = AutoCommitRecord(
+                word: chip.text,
+                roman: roman,
+                leftWords: ContextualReranker.extractLeftWords(leftBefore, maxWords: 4),
+                explicitUserPick: true
+            )
+            if let prev = prevRecord, !prev.explicitUserPick, !prev.word.isEmpty, !prev.roman.isEmpty, !chip.text.isEmpty {
+                scheduleRetrospectiveRerank(prev: prev, nextWord: chip.text, trailingAfterNext: " ")
+            }
             if shift == .shifted { shift = .lower }
+            scheduleNextWordPredictions()
         }
     }
 
@@ -1683,16 +1716,24 @@ final class KeyboardExtensionViewModel: ObservableObject {
         chips = []
         page = ergonomics.activePage
         switch languageMode {
-        case .romanizedNepali, .traditionalDevanagari:
+        case .romanizedNepali:
+            if shift == .shifted { shift = .lower }
+            if !insertedPeriod {
+                scheduleNextWordPredictions()
+            } else {
+                lastAutoCommit = nil
+            }
+        case .traditionalDevanagari:
             if shift == .shifted { shift = .lower }
         case .english:
             refreshEnglishAutoCapShift(preserveCapsLock: true)
         }
     }
 
-    private func handleCharacter(_ ch: String) {
+    private func handleCharacter(_ ch: String, tapPoint: SpatialPoint? = nil) {
         textReplacementUndo.clear()
         clearUndo()
+        nextWordTask.cancel()
         let isAsciiLetter = ch.unicodeScalars.count == 1 && {
             let v = ch.unicodeScalars.first!.value
             return (v >= 0x41 && v <= 0x5A) || (v >= 0x61 && v <= 0x7A)
@@ -1701,6 +1742,11 @@ final class KeyboardExtensionViewModel: ObservableObject {
         if languageMode == .romanizedNepali && !isSecureTextEntry && page == .qwerty && isAsciiLetter {
             ignoreNextTextChange = true
             composer.typeRomanLetter(ch, into: proxySink)
+            if let tapPoint, romanTapPoints.count + 1 == composer.romanBuffer.count {
+                romanTapPoints.append(tapPoint)
+            } else {
+                romanTapPoints.removeAll()
+            }
             chips = UtilityEngine.mergeUtilityChips(base: composer.chips, utilities: currentUtilityChips())
             if shift == .shifted { shift = .lower }
             scheduleSuggestion()
@@ -1824,8 +1870,22 @@ final class KeyboardExtensionViewModel: ObservableObject {
                 }
             }
         case .romanizedNepali:
+            nextWordTask.cancel()
+            retroTask.cancel()
+            let wasComposing = composer.isComposing
             ignoreNextTextChange = true
             let needsRefresh = composer.handleBackspace(in: proxySink, allowReopen: !isSecureTextEntry)
+            if wasComposing {
+                if !romanTapPoints.isEmpty {
+                    romanTapPoints.removeLast()
+                }
+                if romanTapPoints.count != composer.romanBuffer.count {
+                    romanTapPoints.removeAll()
+                }
+            } else {
+                romanTapPoints.removeAll()
+                lastAutoCommit = nil
+            }
             chips = isSecureTextEntry
                 ? []
                 : UtilityEngine.mergeUtilityChips(base: composer.chips, utilities: currentUtilityChips())
@@ -1913,21 +1973,47 @@ final class KeyboardExtensionViewModel: ObservableObject {
     @discardableResult
     private func commitCurrent(trailing: String) -> RomanCommitResult {
         activeTask.cancel()
+        nextWordTask.cancel()
         englishGeneration &+= 1
         activeEnglishWord = nil
         activeEnglishShortcutToken = nil
         activeEnglishShortcutExpansion = nil
+        let leftBefore = composer.isComposing ? composer.leftContext(from: proxySink) : ""
+        let prevRecord = lastAutoCommit
+        romanTapPoints.removeAll()
         ignoreNextTextChange = true
         let result = composer.commitPrimary(trailing: trailing, in: proxySink)
         chips = []
         if allowsPersonalizationAndLexicon && !result.wasShortcutExpansion && !result.committedText.isEmpty {
             personalDictionary.recordWord(result.committedText, roman: result.romanBuffer)
         }
+        if isRomanizedNepali && !isSecureTextEntry && !result.committedText.isEmpty {
+            let currentLeftWords = ContextualReranker.extractLeftWords(leftBefore, maxWords: 4)
+            let isWordCommit = !result.wasShortcutExpansion && !result.wasLiteral
+            lastAutoCommit = isWordCommit
+                ? AutoCommitRecord(
+                    word: result.committedText,
+                    roman: result.romanBuffer,
+                    leftWords: currentLeftWords,
+                    explicitUserPick: false
+                )
+                : nil
+            if let prev = prevRecord, !prev.explicitUserPick, !prev.word.isEmpty, !prev.roman.isEmpty {
+                scheduleRetrospectiveRerank(prev: prev, nextWord: result.committedText, trailingAfterNext: trailing)
+            }
+        } else {
+            lastAutoCommit = nil
+        }
         return result
     }
 
     private func cancelAndResetComposition() {
         activeTask.cancel()
+        nextWordTask.cancel()
+        retroTask.cancel()
+        glideTask.cancel()
+        romanTapPoints.removeAll()
+        lastAutoCommit = nil
         englishGeneration &+= 1
         activeEnglishWord = nil
         lastEnglishPrediction = nil
@@ -2222,6 +2308,9 @@ final class KeyboardExtensionViewModel: ObservableObject {
             return
         }
         let left = composer.leftContext(from: proxySink)
+        let tapsSnapshot: [SpatialPoint]? = (romanTapPoints.count == roman.count && !romanTapPoints.isEmpty)
+            ? romanTapPoints
+            : nil
         let generation = inference.beginKeystrokeGeneration()
         let allowPersonal = allowsPersonalizationAndLexicon
         let lexicon = allowPersonal ? supplementaryLexicon : .empty
@@ -2233,7 +2322,8 @@ final class KeyboardExtensionViewModel: ObservableObject {
                     roman: roman,
                     generation: generation,
                     limit: 6,
-                    byakaran: true
+                    byakaran: true,
+                    taps: tapsSnapshot
                 )
                 let baseKeepsLatin = await inference.keepsLatin(roman)
                 let finalSuggestion: TlmSuggestion
@@ -2288,6 +2378,158 @@ final class KeyboardExtensionViewModel: ObservableObject {
             }
         }
         activeTask.replace(with: task)
+    }
+
+    // MARK: - Phase 4: Next-Word Predictions, Retrospective Disambiguation & Glide Typing
+
+    private func scheduleNextWordPredictions() {
+        guard controller != nil,
+              !isSecureTextEntry,
+              isRomanizedNepali,
+              !composer.isComposing,
+              engineState == .ready else {
+            return
+        }
+        let before = proxySink.documentContextBeforeInput ?? ""
+        guard before.hasSuffix(" ") else { return }
+        let leftWords = ContextualReranker.extractLeftWords(before, maxWords: 4)
+        guard !leftWords.isEmpty else { return }
+
+        let task = Task(priority: .userInitiated) { [weak self, inference] in
+            let predicted = await inference.predictNext(leftWords: leftWords, limit: 3)
+            guard !Task.isCancelled, !predicted.isEmpty else { return }
+            await MainActor.run {
+                guard let self = self,
+                      self.controller != nil,
+                      !self.isSecureTextEntry,
+                      self.isRomanizedNepali,
+                      !self.composer.isComposing,
+                      !Task.isCancelled else { return }
+                let predChips = predicted.map { word in
+                    CandidateChip(
+                        text: word,
+                        isLiteral: false,
+                        isPrimaryPick: false,
+                        joinPrev: false,
+                        isPrediction: true
+                    )
+                }
+                self.chips = UtilityEngine.mergeUtilityChips(
+                    base: predChips,
+                    utilities: self.currentUtilityChips()
+                )
+            }
+        }
+        nextWordTask.replace(with: task)
+    }
+
+    private func scheduleRetrospectiveRerank(
+        prev: AutoCommitRecord,
+        nextWord: String,
+        trailingAfterNext: String
+    ) {
+        guard !prev.explicitUserPick,
+              !prev.word.isEmpty,
+              !prev.roman.isEmpty,
+              !nextWord.isEmpty,
+              !isSecureTextEntry,
+              isRomanizedNepali else {
+            return
+        }
+        let task = Task(priority: .userInitiated) { [weak self, inference] in
+            guard let replacement = try? await inference.rerankPreviousWord(
+                prevCommitted: prev.word,
+                prevRoman: prev.roman,
+                prevLeftWords: prev.leftWords,
+                nextWord: nextWord
+            ),
+            replacement != prev.word,
+            !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self = self,
+                      self.controller != nil,
+                      !self.isSecureTextEntry,
+                      self.isRomanizedNepali,
+                      !self.composer.isComposing,
+                      !Task.isCancelled else { return }
+                let candidates = [
+                    " " + nextWord + trailingAfterNext + " ",
+                    " " + nextWord + trailingAfterNext,
+                    " " + nextWord + " ",
+                    " " + nextWord,
+                ]
+                for tail in candidates {
+                    if self.composer.replacePreviousWord(
+                        oldWord: prev.word,
+                        newWord: replacement,
+                        trailingText: tail,
+                        in: self.proxySink
+                    ) {
+                        self.ignoreNextTextChange = true
+                        break
+                    }
+                }
+            }
+        }
+        retroTask.replace(with: task)
+    }
+
+    func handleGlidePath(_ normalizedPoints: [SpatialPoint]) {
+        guard controller != nil,
+              isRomanizedNepali,
+              !isSecureTextEntry,
+              page == .qwerty,
+              normalizedPoints.count >= 2 else {
+            return
+        }
+        activeTask.cancel()
+        nextWordTask.cancel()
+        textReplacementUndo.clear()
+        clearUndo()
+        romanTapPoints.removeAll()
+        if composer.isComposing {
+            commitCurrent(trailing: " ")
+        }
+        let before = proxySink.documentContextBeforeInput ?? ""
+        let leftWords = ContextualReranker.extractLeftWords(before, maxWords: 4)
+        let prevRecord = lastAutoCommit
+        let task = Task(priority: .userInitiated) { [weak self, inference] in
+            let candidates = await inference.glideSuggest(
+                path: normalizedPoints,
+                leftWords: leftWords,
+                limit: 6,
+                normalized: true
+            )
+            guard !Task.isCancelled, let top = candidates.first, !top.isEmpty else { return }
+            await MainActor.run {
+                guard let self = self,
+                      self.controller != nil,
+                      !self.isSecureTextEntry,
+                      self.isRomanizedNepali,
+                      !self.composer.isComposing,
+                      !Task.isCancelled else { return }
+                self.haptics.keyPressed()
+                self.ignoreNextTextChange = true
+                self.composer.commitGlideWord(
+                    top,
+                    alternatives: candidates,
+                    appendSpace: true,
+                    in: self.proxySink
+                )
+                self.lastAutoCommit = AutoCommitRecord(
+                    word: top,
+                    roman: "",
+                    leftWords: leftWords,
+                    explicitUserPick: false
+                )
+                if let prev = prevRecord, !prev.explicitUserPick, !prev.word.isEmpty, !prev.roman.isEmpty {
+                    self.scheduleRetrospectiveRerank(prev: prev, nextWord: top, trailingAfterNext: " ")
+                }
+                if self.shift == .shifted { self.shift = .lower }
+                self.scheduleNextWordPredictions()
+            }
+        }
+        glideTask.replace(with: task)
     }
 }
 

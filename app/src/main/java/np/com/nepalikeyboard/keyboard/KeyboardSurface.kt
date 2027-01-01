@@ -1174,7 +1174,13 @@ private fun Modifier.keyboardGestures(
                     feedback = feedbackState.value
                     val nextKey = layout.keyAt(nextIndex)
                     if (nextKey != null) {
-                        if (!cancelled) sink.onKeyReleased(slideKey)
+                        if (!cancelled) {
+                            sink.onKeyReleased(
+                                slideKey,
+                                geometry.normalizedLetterX(lastPointerX),
+                                geometry.normalizedLetterY(geometry.centerY(slideIndex)),
+                            )
+                        }
                         interaction.clearAll()
 
                         activeId = newDown.id
@@ -1269,7 +1275,11 @@ private fun Modifier.keyboardGestures(
                             return@awaitEachGesture
                         }
 
-                        !gestureConsumed && !cancelled -> sink.onKeyReleased(slideKey)
+                        !gestureConsumed && !cancelled -> sink.onKeyReleased(
+                            slideKey,
+                            geometry.normalizedLetterX(change.position.x),
+                            geometry.normalizedLetterY(change.position.y),
+                        )
 
                         else -> sink.onGestureFinished()
                     }

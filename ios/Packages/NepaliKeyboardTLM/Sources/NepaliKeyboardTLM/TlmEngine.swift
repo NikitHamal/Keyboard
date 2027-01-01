@@ -263,6 +263,7 @@ public protocol TlmLexiconProtocol: AnyObject, Sendable {
     func nnWords(for key: String, limit: Int) -> [String]
     func snapWord(for key: String) -> String?
     func completions(key: String, n: Int) -> [String]
+    func forEachTopWords(limit: Int, _ body: (String, Int) -> Void)
 }
 
 public enum TlmLexiconError: Error, CustomStringConvertible, Equatable {
@@ -698,6 +699,23 @@ public final class TlmLexicon: TlmLexiconProtocol, @unchecked Sendable {
 
     public func snapWord(for key: String) -> String? {
         snap[key]
+    }
+
+    public func forEachTopWords(limit: Int, _ body: (String, Int) -> Void) {
+        guard limit > 0, !freq.isEmpty else { return }
+        var rows: [(String, Int)] = []
+        rows.reserveCapacity(freq.count)
+        for (w, f) in freq {
+            rows.append((w, f))
+        }
+        rows.sort { a, b in
+            if a.1 != b.1 { return a.1 > b.1 }
+            return a.0.utf16LessThan(b.0)
+        }
+        let take = min(limit, rows.count)
+        for i in 0..<take {
+            body(rows[i].0, rows[i].1)
+        }
     }
 
     public func completions(key: String, n: Int) -> [String] {
@@ -1251,6 +1269,14 @@ public final class HybridEngine {
     public var modelFingerprint: UInt64 = 0
     public var freqTab: TlmFreqTab?
     public var prefixes: TlmPrefixTable?
+    public var ctxTable: Ctx1Table?
+    public var bigramSource: BigramScoreSource?
+
+    private let suffixRomanSet: Set<String>
+    private let nwpLock = NSLock()
+    private var nextWordPredictor: NextWordPredictor?
+    private let glideLock = NSLock()
+    private var glideIndex: SpatialQwerty.GlideIndex?
 
     private let cache = LRUCache<String, TlmRanked>(capacity: 4000)
 
@@ -1320,6 +1346,7 @@ public final class HybridEngine {
         self.chatKeepEnabled = chatKeepEnabled
         self.activeKeep = chatKeepEnabled ? self.combinedKeep : self.baseKeep
         self.suffixes = suffixes
+        self.suffixRomanSet = Set(suffixes.map { $0.0 })
         self.join = join
         self.p = params
         self.ctx = ctx
@@ -2497,6 +2524,23 @@ public final class HybridEngine {
             if (sent || freqTab == nil) && ctx != nil && first.count >= 2 {
                 ctxPass(&segs, ranked: rk)
             }
+            let leftWords = ContextualReranker.extractLeftWords(left, maxWords: 4)
+            if !leftWords.isEmpty && first.count >= 2 {
+                let basePairs = first.map { ($0.word, $0.score) }
+                let reranked = ContextualReranker.rerankCandidates(
+                    basePairs,
+                    leftContext: leftWords,
+                    rightContext: nil,
+                    roman: roman,
+                    lm: bigramSource,
+                    ctxTable: ctxTable
+                )
+                if let top = reranked.first, top.0 != first[0].word {
+                    segs[i].out = top.0
+                    segs[i].alts = reranked.map { $0.0 }
+                    segs[i].low = lexicon.frequency(of: top.0) == nil
+                }
+            }
             agree(&segs)
         }
         let ranked = rk[i] ?? first
@@ -2554,5 +2598,333 @@ public final class HybridEngine {
 
     public func transliterate(_ text: String, byakaran: Bool = true) throws -> String {
         try analyze(text, byakaran: byakaran).map { $0.out }.joined()
+    }
+
+    // MARK: - Phase 4: Contextual Reranker, Next-Word Prediction, Spatial Touch & Glide Typing
+
+    private func getNextWordPredictor() -> NextWordPredictor {
+        nwpLock.lock()
+        if let existing = nextWordPredictor {
+            nwpLock.unlock()
+            return existing
+        }
+        let created = NextWordPredictor(lex: lexicon)
+        nextWordPredictor = created
+        nwpLock.unlock()
+        return created
+    }
+
+    private func getGlideIndex() -> SpatialQwerty.GlideIndex {
+        glideLock.lock()
+        if let existing = glideIndex {
+            glideLock.unlock()
+            return existing
+        }
+        glideLock.unlock()
+
+        let created = SpatialQwerty.GlideIndex.build(
+            lex: lexicon,
+            direct: direct,
+            layout: .standard,
+            maxLexWords: SpatialQwerty.glideMaxLexWords
+        )
+        glideLock.lock()
+        if let existing = glideIndex {
+            glideLock.unlock()
+            return existing
+        }
+        glideIndex = created
+        glideLock.unlock()
+        return created
+    }
+
+    /// Top-`topK` spacebar next-word predictions given committed left Devanagari words.
+    public func predictNext(leftWords: [String], topK: Int = 3) -> [String] {
+        getNextWordPredictor().predictNext(
+            leftContext: leftWords,
+            limit: topK,
+            lm: bigramSource,
+            ctxTable: ctxTable
+        )
+    }
+
+    /// 1-word retrospective disambiguation for an auto-committed previous word when `nextWord`
+    /// is committed. Returns the replacement word if strongly disambiguated, or `nil` otherwise.
+    ///
+    /// Callers MUST NOT invoke this when the previous word was explicitly chosen by the user.
+    public func rerankPreviousWord(
+        prevCommitted: String,
+        prevRoman: String,
+        prevLeftWords: [String],
+        nextWord: String
+    ) throws -> String? {
+        guard !prevCommitted.isEmpty,
+              !prevRoman.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !nextWord.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return nil
+        }
+        if keepsLatin(prevRoman) { return nil }
+        let base = try rankWord(prevRoman, topn: 8, lang: "ne", sent: !prevLeftWords.isEmpty, deep: true)
+        guard base.count >= 2 else { return nil }
+        return ContextualReranker.rerankPreviousWord(
+            prevCommitted: prevCommitted,
+            prevBaseCandidates: base.map { ($0.word, $0.score) },
+            prevLeftContext: prevLeftWords,
+            prevRoman: prevRoman,
+            nextWord: nextWord,
+            lm: bigramSource,
+            ctxTable: ctxTable
+        )
+    }
+
+    private func lexHitPrior(_ roman: String) -> (Bool, Double) {
+        let rl = roman.lowercased()
+        if direct[rl] != nil { return (true, 2.5) }
+        if keepsLatin(rl) { return (true, 1.5) }
+        let rk = TlmKeys.rkey(rl)
+        if rk.isEmpty { return (false, 0.0) }
+        if let f0 = lexicon.fullWords(for: rk, limit: 1).first {
+            let f = Double(lexicon.frequency(of: f0) ?? 1)
+            return (true, 0.20 * log1p(f))
+        }
+        let nk = TlmKeys.nokey(rk)
+        if let n0 = lexicon.nnWords(for: nk, limit: 1).first {
+            let f = Double(lexicon.frequency(of: n0) ?? 1)
+            return (true, 0.15 * log1p(f))
+        }
+        let chars = Array(rl)
+        let n = chars.count
+        if n >= 4 {
+            let start = max(2, n - 12)
+            for k in start..<(n - 1) {
+                let suf = String(chars[k...])
+                if suffixRomanSet.contains(suf) {
+                    let stemRk = TlmKeys.rkey(String(chars[0..<k]))
+                    if !stemRk.isEmpty, let s0 = lexicon.fullWords(for: stemRk, limit: 1).first {
+                        let f = Double(lexicon.frequency(of: s0) ?? 1)
+                        return (true, 0.12 * log1p(f))
+                    }
+                }
+            }
+        }
+        return (false, 0.0)
+    }
+
+    /// 2D QWERTY spatial touch Gaussian decoder mirroring `transliteration#135`.
+    ///
+    /// Clean-tap zero-regression guarantee: when all taps are within `eps <= 1e-4` of key centers,
+    /// spatial expansion is bypassed completely and standard `rankWord` + contextual reranking runs.
+    public func spatialDecode(
+        taps: [SpatialPoint],
+        leftWords: [String] = [],
+        rightContext: String? = nil,
+        limit: Int = 6,
+        normalized: Bool = true,
+        layout: SpatialQwerty.QwertyLayout = .standard,
+        sigmaX: Double = 0.55,
+        sigmaY: Double = 0.65
+    ) throws -> [(String, Double)] {
+        guard !taps.isEmpty else { return [] }
+        let kLim = max(1, limit)
+        let (isClean, s0) = layout.isCleanTapSequence(taps, normalized: normalized, eps: 1e-4)
+        guard !s0.isEmpty else { return [] }
+
+        let leftClean = leftWords.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let rightClean: String? = {
+            guard let r = rightContext?.trimmingCharacters(in: .whitespacesAndNewlines), !r.isEmpty else { return nil }
+            return r
+        }()
+        let hasCtx = !leftClean.isEmpty || rightClean != nil
+
+        if isClean {
+            if !isWord(s0) { return [(s0, 0.0)] }
+            let base = try rankWord(s0, topn: max(kLim, 8), lang: "ne", sent: hasCtx, deep: true).map { ($0.word, $0.score) }
+            if hasCtx && base.count >= 2 {
+                return Array(ContextualReranker.rerankCandidates(
+                    base,
+                    leftContext: leftClean,
+                    rightContext: rightClean,
+                    roman: s0,
+                    lm: bigramSource,
+                    ctxTable: ctxTable
+                ).prefix(kLim))
+            }
+            return Array(base.prefix(kLim))
+        }
+
+        let (_, maxD) = layout.nearestString(taps, normalized: normalized, sigmaX: sigmaX, sigmaY: sigmaY)
+        if !isWord(s0) && maxD <= 0.42 { return [(s0, 0.0)] }
+
+        let hyps = SpatialQwerty.spatialKeyHypotheses(
+            taps: taps,
+            layout: layout,
+            normalized: normalized,
+            sigmaX: sigmaX,
+            sigmaY: sigmaY,
+            maxKeysPerTap: 3,
+            maxDist: 1.65,
+            beamWidth: 32,
+            maxHypotheses: 28,
+            minRelLp: -6.5
+        )
+        guard !hyps.isEmpty else { return [] }
+
+        var selected: [(String, Double)] = [(s0, 0.0)]
+        selected.reserveCapacity(7)
+        var lexAlts: [(score: Double, str: String, lp: Double)] = []
+        for (hStr, hLp) in hyps {
+            if hStr == s0 { continue }
+            let (hit, prior) = lexHitPrior(hStr)
+            if hit { lexAlts.append((hLp + prior, hStr, hLp)) }
+        }
+        lexAlts.sort { a, b in
+            a.score != b.score ? a.score > b.score : a.str < b.str
+        }
+        for alt in lexAlts.prefix(6) {
+            selected.append((alt.str, alt.lp))
+        }
+
+        let spatialWeight = 1.8
+        var bestByWord: [String: (Double, String)] = [:]
+        for (hStr, hLp) in selected {
+            if !isWord(hStr) {
+                let sc = 6.0 + spatialWeight * hLp
+                if let old = bestByWord[hStr] {
+                    if sc > old.0 { bestByWord[hStr] = (sc, hStr) }
+                } else {
+                    bestByWord[hStr] = (sc, hStr)
+                }
+                continue
+            }
+            let ranked = try rankWord(hStr, topn: max(kLim, 6), lang: "ne", sent: hasCtx, deep: true)
+            for r in ranked {
+                let sc = r.score + spatialWeight * hLp
+                if let old = bestByWord[r.word] {
+                    if sc > old.0 { bestByWord[r.word] = (sc, hStr) }
+                } else {
+                    bestByWord[r.word] = (sc, hStr)
+                }
+            }
+        }
+
+        let merged = bestByWord.map { ($0.key, $0.value.0) }.sorted { a, b in
+            a.1 != b.1 ? a.1 > b.1 : a.0 < b.0
+        }
+        if merged.isEmpty { return [(s0, 0.0)] }
+
+        if hasCtx && merged.count >= 2 {
+            let topRoman = bestByWord[merged[0].0]?.1
+            return Array(ContextualReranker.rerankCandidates(
+                Array(merged.prefix(max(kLim, 8))),
+                leftContext: leftClean,
+                rightContext: rightClean,
+                roman: topRoman,
+                lm: bigramSource,
+                ctxTable: ctxTable
+            ).prefix(kLim))
+        }
+        return Array(merged.prefix(kLim))
+    }
+
+    /// Return up to `limit` Devanagari candidates for a 2D QWERTY tap sequence.
+    public func spatialSuggest(
+        taps: [SpatialPoint],
+        leftWords: [String] = [],
+        rightContext: String? = nil,
+        limit: Int = 6,
+        normalized: Bool = true,
+        layout: SpatialQwerty.QwertyLayout = .standard
+    ) throws -> [String] {
+        try spatialDecode(
+            taps: taps,
+            leftWords: leftWords,
+            rightContext: rightContext,
+            limit: limit,
+            normalized: normalized,
+            layout: layout
+        ).map { $0.0 }
+    }
+
+    /// Decode a 2D QWERTY glide/swipe polyline into ranked `(word, score)` Devanagari candidates.
+    public func glideDecode(
+        path: [SpatialPoint],
+        leftWords: [String] = [],
+        rightContext: String? = nil,
+        limit: Int = 6,
+        normalized: Bool = true
+    ) -> [(String, Double)] {
+        guard !path.isEmpty else { return [] }
+        let kLim = max(1, limit)
+        if path.count == 1 {
+            return (try? spatialDecode(
+                taps: path,
+                leftWords: leftWords,
+                rightContext: rightContext,
+                limit: kLim,
+                normalized: normalized
+            )) ?? []
+        }
+        let idx = getGlideIndex()
+        let raw = idx.decodePath(path, normalized: normalized, limit: max(kLim, 8))
+        guard !raw.isEmpty else { return [] }
+
+        let leftClean = leftWords.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let rightClean: String? = {
+            guard let r = rightContext?.trimmingCharacters(in: .whitespacesAndNewlines), !r.isEmpty else { return nil }
+            return r
+        }()
+        let hasCtx = !leftClean.isEmpty || rightClean != nil
+        if !hasCtx {
+            return raw.prefix(kLim).map { ($0.word, $0.score) }
+        }
+
+        var byWord: [String: Double] = [:]
+        byWord.reserveCapacity(raw.count * 2)
+        for hit in raw { byWord[hit.word] = hit.score }
+        let topRoman = raw[0].roman
+        for i in 0..<min(2, raw.count) {
+            let hit = raw[i]
+            let rk = TlmKeys.rkey(hit.roman)
+            if rk.isEmpty { continue }
+            let topF = max(lexicon.frequency(of: hit.word) ?? 1, 1)
+            for sib in lexicon.fullWords(for: rk, limit: 4) {
+                if byWord[sib] != nil { continue }
+                let sf = lexicon.frequency(of: sib) ?? 0
+                if sf >= max(topF / 40, 20) {
+                    let sibSc = hit.score - 0.35 + 0.15 * (log1p(Double(sf)) - log1p(Double(topF)))
+                    byWord[sib] = sibSc
+                }
+            }
+        }
+
+        let cands = byWord.map { ($0.key, $0.value) }.sorted { a, b in
+            a.1 != b.1 ? a.1 > b.1 : a.0 < b.0
+        }.prefix(max(kLim, 10))
+
+        return Array(ContextualReranker.rerankCandidates(
+            Array(cands),
+            leftContext: leftClean,
+            rightContext: rightClean,
+            roman: topRoman,
+            lm: bigramSource,
+            ctxTable: ctxTable
+        ).prefix(kLim))
+    }
+
+    /// Return up to `limit` Devanagari candidates for a 2D QWERTY glide/swipe polyline.
+    public func glideSuggest(
+        path: [SpatialPoint],
+        leftWords: [String] = [],
+        rightContext: String? = nil,
+        limit: Int = 6,
+        normalized: Bool = true
+    ) -> [String] {
+        glideDecode(
+            path: path,
+            leftWords: leftWords,
+            rightContext: rightContext,
+            limit: limit,
+            normalized: normalized
+        ).map { $0.0 }
     }
 }

@@ -97,27 +97,106 @@ public actor TlmInferenceActor {
         generationCounter.next()
     }
 
-    /// Runs context-aware suggestions for `(left, roman)` on the actor's executor.
+    /// Runs context-aware suggestions for `(left, roman)` on the actor's executor,
+    /// optionally incorporating 2D QWERTY normalized tap coordinates for spatial typo recovery.
     /// Aborts with `TlmStaleError` or `CancellationError` if superseded by a newer keystroke.
     public func suggest(
         left: String,
         roman: String,
         generation: UInt64,
         limit: Int = 6,
-        byakaran: Bool = true
+        byakaran: Bool = true,
+        taps: [SpatialPoint]? = nil
     ) throws -> TlmSuggestion? {
         if generationCounter.isStale(generation) || Task.isCancelled {
             throw TlmStaleError()
         }
         guard let engine = engine else { return nil }
         let counter = generationCounter
-        return try engine.suggest(
+        let base = try engine.suggest(
             left: left,
             roman: roman,
             n: limit,
             byakaran: byakaran,
             deep: true,
             stale: { counter.isStale(generation) || Task.isCancelled }
+        )
+        if let taps, taps.count == roman.count, roman.count >= 2, !engine.keepsLatin(roman) {
+            let layout = SpatialQwerty.QwertyLayout.standard
+            let (isClean, _) = layout.isCleanTapSequence(taps, normalized: true, eps: 1e-4)
+            if !isClean {
+                if generationCounter.isStale(generation) || Task.isCancelled {
+                    throw TlmStaleError()
+                }
+                let leftWords = ContextualReranker.extractLeftWords(left, maxWords: 4)
+                let spatial = try engine.spatialSuggest(
+                    taps: taps,
+                    leftWords: leftWords,
+                    limit: limit,
+                    normalized: true,
+                    layout: layout
+                )
+                if !spatial.isEmpty {
+                    var joinMap: [String: Bool] = [:]
+                    for (idx, w) in base.words.enumerated() {
+                        joinMap[w] = idx < base.joins.count ? base.joins[idx] : false
+                    }
+                    var mergedWords: [String] = []
+                    mergedWords.reserveCapacity(limit)
+                    var seen = Set<String>()
+                    for w in spatial where seen.insert(w).inserted {
+                        mergedWords.append(w)
+                        if mergedWords.count >= limit { break }
+                    }
+                    if mergedWords.count < limit {
+                        for w in base.words where seen.insert(w).inserted {
+                            mergedWords.append(w)
+                            if mergedWords.count >= limit { break }
+                        }
+                    }
+                    let mergedJoins = mergedWords.map { joinMap[$0] ?? false }
+                    return TlmSuggestion(words: mergedWords, joins: mergedJoins, pending: base.pending)
+                }
+            }
+        }
+        return base
+    }
+
+    /// Top-`limit` spacebar next-word predictions for committed left Devanagari words.
+    public func predictNext(leftWords: [String], limit: Int = 3) -> [String] {
+        guard let engine = engine else { return [] }
+        return engine.predictNext(leftWords: leftWords, topK: limit)
+    }
+
+    /// 1-word retrospective disambiguation for an auto-committed previous word when `nextWord` is committed.
+    public func rerankPreviousWord(
+        prevCommitted: String,
+        prevRoman: String,
+        prevLeftWords: [String],
+        nextWord: String
+    ) throws -> String? {
+        guard let engine = engine else { return nil }
+        return try engine.rerankPreviousWord(
+            prevCommitted: prevCommitted,
+            prevRoman: prevRoman,
+            prevLeftWords: prevLeftWords,
+            nextWord: nextWord
+        )
+    }
+
+    /// Decode a 2D QWERTY glide/swipe polyline into ranked Devanagari candidates.
+    public func glideSuggest(
+        path: [SpatialPoint],
+        leftWords: [String] = [],
+        limit: Int = 6,
+        normalized: Bool = true
+    ) -> [String] {
+        guard let engine = engine else { return [] }
+        return engine.glideSuggest(
+            path: path,
+            leftWords: leftWords,
+            limit: limit,
+            normalized: normalized
         )
     }
 

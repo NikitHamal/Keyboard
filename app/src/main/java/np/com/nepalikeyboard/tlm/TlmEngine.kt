@@ -876,6 +876,20 @@ class HybridEngine(
     /** Direct-table entries marked with '!' in direct_ne.tsv: Stage 2 never overrides them. */
     @Volatile var definitive: Set<String> = emptySet()
 
+    /** Optional skeleton-bigram LM source for Phase 4 contextual reranking & next-word prediction. */
+    @Volatile var bigramSource: BigramScoreSource? = null
+
+    /** Optional zero-copy CTX1 table for Phase 4 contextual reranking & next-word prediction. */
+    @Volatile var ctxTable: Ctx1Table? = null
+
+    @Volatile private var nextWordPredictor: NextWordPredictor? = null
+    @Volatile private var glideIndex: SpatialQwerty.GlideIndex? = null
+    private val nwpLock = Any()
+    private val glideLock = Any()
+    private val suffixRomanSet: Set<String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        suffixes.mapTo(HashSet(suffixes.size * 2)) { it.first }
+    }
+
     internal var modelFingerprint = 0L
     internal var prefixes: TlmPrefixTable? = null
 
@@ -1673,6 +1687,24 @@ class HybridEngine(
         val rk = HashMap<Int, TlmRanked>(); rk[i] = first
         if (byakaran) {
             if ((sent || freqTab == null) && ctx != null && (rk[i]?.size ?: 0) >= 2) ctxPass(segs, rk)
+            val leftWords = ContextualReranker.extractLeftWords(left, maxWords = 4)
+            if (leftWords.isNotEmpty() && first.size >= 2) {
+                val basePairs = first.map { it.first to it.second }
+                val reranked = ContextualReranker.rerankCandidates(
+                    cands = basePairs,
+                    leftContext = leftWords,
+                    rightContext = null,
+                    roman = roman,
+                    lm = bigramSource,
+                    ctxTable = ctxTable,
+                )
+                if (reranked.isNotEmpty() && reranked[0].first != first[0].first) {
+                    val topW = reranked[0].first
+                    segs[i].out = topW
+                    segs[i].alts = reranked.map { it.first }
+                    segs[i].low = lex.frequency(topW) == null
+                }
+            }
             agree(segs)
         }
         val ranked = rk[i] ?: first
@@ -1718,4 +1750,296 @@ class HybridEngine(
     }
 
     fun transliterate(text: String, byakaran: Boolean = true): String = analyze(text, byakaran).joinToString("") { it.out }
+
+    // ---- Phase 4: Contextual Reranker, Next-Word Prediction, Spatial Touch & Glide Typing -----------
+
+    private fun getNextWordPredictor(): NextWordPredictor {
+        nextWordPredictor?.let { return it }
+        synchronized(nwpLock) {
+            nextWordPredictor?.let { return it }
+            val created = NextWordPredictor(lex)
+            nextWordPredictor = created
+            return created
+        }
+    }
+
+    private fun getGlideIndex(): SpatialQwerty.GlideIndex {
+        glideIndex?.let { return it }
+        synchronized(glideLock) {
+            glideIndex?.let { return it }
+            val created = SpatialQwerty.GlideIndex.build(
+                lex = lex,
+                direct = direct,
+                layout = SpatialQwerty.QwertyLayout.standard(),
+                maxLexWords = SpatialQwerty.GLIDE_MAX_LEX_WORDS,
+            )
+            glideIndex = created
+            return created
+        }
+    }
+
+    /**
+     * Top-[topK] spacebar next-word predictions given committed left Devanagari words.
+     * Mirrors `transliteration#134` (`NextWordPredictor.predict_next`).
+     */
+    fun predictNext(leftWords: List<String>, topK: Int = 3): List<String> =
+        getNextWordPredictor().predictNext(leftWords, topK, bigramSource, ctxTable)
+
+    /**
+     * 1-word retrospective disambiguation for an auto-committed previous word when [nextWord]
+     * is committed. Returns the replacement word if strongly disambiguated, or `null` otherwise.
+     *
+     * Callers MUST NOT invoke this when the previous word was explicitly chosen by the user.
+     */
+    fun rerankPreviousWord(
+        prevCommitted: String,
+        prevRoman: String,
+        prevLeftWords: List<String>,
+        nextWord: String,
+    ): String? {
+        if (prevCommitted.isEmpty() || prevRoman.isBlank() || nextWord.isBlank()) return null
+        if (keepsLatin(prevRoman)) return null
+        val base = rankWord(prevRoman, 8, "ne", prevLeftWords.isNotEmpty())
+        if (base.size < 2) return null
+        return ContextualReranker.rerankPreviousWord(
+            prevCommitted = prevCommitted,
+            prevBaseCandidates = base.map { it.first to it.second },
+            prevLeftContext = prevLeftWords,
+            prevRoman = prevRoman,
+            nextWord = nextWord,
+            lm = bigramSource,
+            ctxTable = ctxTable,
+        )
+    }
+
+    private fun lexHitPrior(roman: String): Pair<Boolean, Double> {
+        val rl = roman.lowercase()
+        if (rl in direct) return true to 2.5
+        if (keepsLatin(rl)) return true to 1.5
+        val rk = Keys.rkey(rl)
+        if (rk.isEmpty()) return false to 0.0
+        val f0 = lex.fullWords(rk, 1).firstOrNull()
+        if (f0 != null) {
+            val f = (lex.frequency(f0) ?: 1).toDouble()
+            return true to (0.20 * ln1p(f))
+        }
+        val nk = Keys.nokey(rk)
+        val n0 = lex.nnWords(nk, 1).firstOrNull()
+        if (n0 != null) {
+            val f = (lex.frequency(n0) ?: 1).toDouble()
+            return true to (0.15 * ln1p(f))
+        }
+        val n = rl.length
+        if (n >= 4) {
+            val start = max(2, n - 12)
+            for (k in start until n - 1) {
+                val suf = rl.substring(k)
+                if (suf in suffixRomanSet) {
+                    val stemRk = Keys.rkey(rl.substring(0, k))
+                    if (stemRk.isNotEmpty()) {
+                        val s0 = lex.fullWords(stemRk, 1).firstOrNull()
+                        if (s0 != null) {
+                            val f = (lex.frequency(s0) ?: 1).toDouble()
+                            return true to (0.12 * ln1p(f))
+                        }
+                    }
+                }
+            }
+        }
+        return false to 0.0
+    }
+
+    /**
+     * 2D QWERTY spatial touch Gaussian decoder mirroring `transliteration#135`.
+     *
+     * Clean-tap zero-regression guarantee: when all taps are within `eps <= 1e-4` of key centers,
+     * spatial expansion is bypassed completely and standard `rankWord` + contextual reranking runs.
+     */
+    fun spatialDecode(
+        taps: List<Pair<Double, Double>>,
+        leftWords: List<String> = emptyList(),
+        rightContext: String? = null,
+        limit: Int = 6,
+        normalized: Boolean = true,
+        layout: SpatialQwerty.QwertyLayout = SpatialQwerty.QwertyLayout.standard(),
+        sigmaX: Double = 0.55,
+        sigmaY: Double = 0.65,
+    ): List<Pair<String, Double>> {
+        if (taps.isEmpty()) return emptyList()
+        val kLim = max(1, limit)
+        val (isClean, s0) = layout.isCleanTapSequence(taps, normalized, 1e-4)
+        if (s0.isEmpty()) return emptyList()
+
+        val leftClean = leftWords.map { it.trim() }.filter { it.isNotEmpty() }
+        val rightClean = rightContext?.trim()?.takeIf { it.isNotEmpty() }
+        val hasCtx = leftClean.isNotEmpty() || rightClean != null
+
+        if (isClean) {
+            if (!isWord(s0)) return listOf(s0 to 0.0)
+            val base = rankWord(s0, max(kLim, 8), "ne", hasCtx).map { it.first to it.second }
+            if (hasCtx && base.size >= 2) {
+                return ContextualReranker.rerankCandidates(
+                    cands = base,
+                    leftContext = leftClean,
+                    rightContext = rightClean,
+                    roman = s0,
+                    lm = bigramSource,
+                    ctxTable = ctxTable,
+                ).take(kLim)
+            }
+            return base.take(kLim)
+        }
+
+        val (_, maxD) = layout.nearestString(taps, normalized, sigmaX, sigmaY)
+        if (!isWord(s0) && maxD <= 0.42) return listOf(s0 to 0.0)
+
+        val hyps = SpatialQwerty.spatialKeyHypotheses(
+            taps = taps,
+            layout = layout,
+            normalized = normalized,
+            sigmaX = sigmaX,
+            sigmaY = sigmaY,
+            maxKeysPerTap = 3,
+            maxDist = 1.65,
+            beamWidth = 32,
+            maxHypotheses = 28,
+            minRelLp = -6.5,
+        )
+        if (hyps.isEmpty()) return emptyList()
+
+        val selected = ArrayList<Pair<String, Double>>(7)
+        selected.add(s0 to 0.0)
+        data class LexAlt(val score: Double, val str: String, val lp: Double)
+        val lexAlts = ArrayList<LexAlt>()
+        for ((hStr, hLp) in hyps) {
+            if (hStr == s0) continue
+            val (hit, prior) = lexHitPrior(hStr)
+            if (hit) lexAlts.add(LexAlt(hLp + prior, hStr, hLp))
+        }
+        lexAlts.sortWith(Comparator { a, b ->
+            val c = b.score.compareTo(a.score)
+            if (c != 0) c else a.str.compareTo(b.str)
+        })
+        for (i in 0 until minOf(6, lexAlts.size)) {
+            selected.add(lexAlts[i].str to lexAlts[i].lp)
+        }
+
+        val spatialWeight = 1.8
+        val bestByWord = HashMap<String, Pair<Double, String>>()
+        for ((hStr, hLp) in selected) {
+            if (!isWord(hStr)) {
+                val sc = 6.0 + spatialWeight * hLp
+                val old = bestByWord[hStr]
+                if (old == null || sc > old.first) bestByWord[hStr] = sc to hStr
+                continue
+            }
+            val ranked = rankWord(hStr, max(kLim, 6), "ne", hasCtx)
+            for (r in ranked) {
+                val sc = r.second + spatialWeight * hLp
+                val old = bestByWord[r.first]
+                if (old == null || sc > old.first) bestByWord[r.first] = sc to hStr
+            }
+        }
+
+        val merged = bestByWord.entries.map { it.key to it.value.first }
+            .sortedWith(Comparator { a, b ->
+                val c = b.second.compareTo(a.second)
+                if (c != 0) c else a.first.compareTo(b.first)
+            })
+        if (merged.isEmpty()) return listOf(s0 to 0.0)
+
+        if (hasCtx && merged.size >= 2) {
+            val topRoman = bestByWord[merged[0].first]?.second
+            return ContextualReranker.rerankCandidates(
+                cands = merged.take(max(kLim, 8)),
+                leftContext = leftClean,
+                rightContext = rightClean,
+                roman = topRoman,
+                lm = bigramSource,
+                ctxTable = ctxTable,
+            ).take(kLim)
+        }
+        return merged.take(kLim)
+    }
+
+    /** Return up to [limit] Devanagari candidates for a 2D QWERTY tap sequence. */
+    fun spatialSuggest(
+        taps: List<Pair<Double, Double>>,
+        leftWords: List<String> = emptyList(),
+        rightContext: String? = null,
+        limit: Int = 6,
+        normalized: Boolean = true,
+        layout: SpatialQwerty.QwertyLayout = SpatialQwerty.QwertyLayout.standard(),
+    ): List<String> = spatialDecode(taps, leftWords, rightContext, limit, normalized, layout).map { it.first }
+
+    /**
+     * Decode a 2D QWERTY glide/swipe polyline into ranked `(word, score)` Devanagari candidates.
+     * Mirrors `transliteration#135` (`Engine.glide_decode`).
+     */
+    fun glideDecode(
+        path: List<Pair<Double, Double>>,
+        leftWords: List<String> = emptyList(),
+        rightContext: String? = null,
+        limit: Int = 6,
+        normalized: Boolean = true,
+    ): List<Pair<String, Double>> {
+        if (path.isEmpty()) return emptyList()
+        val kLim = max(1, limit)
+        if (path.size == 1) {
+            return spatialDecode(path, leftWords, rightContext, kLim, normalized)
+        }
+        val idx = getGlideIndex()
+        val raw = idx.decodePath(path, normalized, max(kLim, 8))
+        if (raw.isEmpty()) return emptyList()
+
+        val leftClean = leftWords.map { it.trim() }.filter { it.isNotEmpty() }
+        val rightClean = rightContext?.trim()?.takeIf { it.isNotEmpty() }
+        val hasCtx = leftClean.isNotEmpty() || rightClean != null
+        if (!hasCtx) {
+            return raw.take(kLim).map { it.word to it.score }
+        }
+
+        // Expand homographs sharing the top-2 winning Roman rkeys for contextual disambiguation.
+        val byWord = HashMap<String, Double>(raw.size * 2)
+        for (hit in raw) byWord[hit.word] = hit.score
+        val topRoman = raw[0].roman
+        for (i in 0 until minOf(2, raw.size)) {
+            val hit = raw[i]
+            val rk = Keys.rkey(hit.roman)
+            if (rk.isEmpty()) continue
+            val topF = max(lex.frequency(hit.word) ?: 1, 1)
+            for (sib in lex.fullWords(rk, 4)) {
+                if (sib in byWord) continue
+                val sf = lex.frequency(sib) ?: 0
+                if (sf >= max(topF / 40, 20)) {
+                    val sibSc = hit.score - 0.35 + 0.15 * (ln1p(sf.toDouble()) - ln1p(topF.toDouble()))
+                    byWord[sib] = sibSc
+                }
+            }
+        }
+
+        val cands = byWord.entries.map { it.key to it.value }
+            .sortedWith(Comparator { a, b ->
+                val c = b.second.compareTo(a.second)
+                if (c != 0) c else a.first.compareTo(b.first)
+            })
+            .take(max(kLim, 10))
+        return ContextualReranker.rerankCandidates(
+            cands = cands,
+            leftContext = leftClean,
+            rightContext = rightClean,
+            roman = topRoman,
+            lm = bigramSource,
+            ctxTable = ctxTable,
+        ).take(kLim)
+    }
+
+    /** Return up to [limit] Devanagari candidates for a 2D QWERTY glide/swipe polyline. */
+    fun glideSuggest(
+        path: List<Pair<Double, Double>>,
+        leftWords: List<String> = emptyList(),
+        rightContext: String? = null,
+        limit: Int = 6,
+        normalized: Boolean = true,
+    ): List<String> = glideDecode(path, leftWords, rightContext, limit, normalized).map { it.first }
 }
