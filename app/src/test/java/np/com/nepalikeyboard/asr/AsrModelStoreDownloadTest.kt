@@ -1,5 +1,6 @@
 package np.com.nepalikeyboard.asr
 
+import np.com.nepalikeyboard.ime.VoiceErrorCode
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -7,6 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.io.BufferedReader
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
 import java.io.InputStreamReader
@@ -270,5 +272,137 @@ class AsrModelStoreDownloadTest {
         assertEquals(30_987_538L, AsrModelStore.parseContentRangeTotal("bytes 1024-30987537/30987538"))
         assertEquals(null, AsrModelStore.parseContentRangeTotal("bytes 0-100/*"))
         assertEquals(null, AsrModelStore.parseContentRangeTotal(null))
+    }
+
+    @Test
+    fun importModelFromStream_validPayloadVerifiesSha256AndWritesReadyMarker() {
+        val payload = ByteArray(192 * 1024) { i -> ((i * 29 + 11) and 0xFF).toByte() }
+        val expectedHash = sha256(payload)
+        val tempDir = Files.createTempDirectory("asr-import-model-ok").toFile()
+        try {
+            // Simulate a leftover partial download that should be cleaned up on verified import.
+            val stalePartial = File(tempDir, "${ShrotaAsrEngine.MODEL_FILE}.tmp")
+            stalePartial.writeBytes(ByteArray(1024) { 0x11 })
+
+            val progressEvents = mutableListOf<Pair<Long, Long>>()
+            val result = AsrModelStore.importModelFromStream(
+                dir = tempDir,
+                inputStream = ByteArrayInputStream(payload),
+                expectedSha256 = expectedHash,
+                expectedSizeBytes = payload.size.toLong(),
+                onProgress = { copied, total -> progressEvents.add(copied to total) },
+            )
+
+            assertEquals(File(tempDir, ShrotaAsrEngine.MODEL_FILE), result)
+            assertTrue(result.isFile)
+            assertArrayEquals(payload, result.readBytes())
+            val marker = File(tempDir, ".ready")
+            assertTrue(".ready marker must be written after verified import", marker.isFile)
+            assertEquals(AsrModelStore.MODEL_VERSION, marker.readText())
+            assertFalse("Import temp file must not remain after promotion", File(tempDir, "${ShrotaAsrEngine.MODEL_FILE}.import.tmp").exists())
+            assertFalse("Stale partial .tmp file must be removed after verified import", stalePartial.exists())
+            assertTrue("Expected progress callbacks during import", progressEvents.isNotEmpty())
+            assertEquals(payload.size.toLong() to payload.size.toLong(), progressEvents.last())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun importAedFromStream_validPayloadVerifiesSha256AndWritesAedReadyMarker() {
+        val payload = ByteArray(96 * 1024) { i -> ((i * 13 + 5) and 0xFF).toByte() }
+        val expectedHash = sha256(payload)
+        val tempDir = Files.createTempDirectory("asr-import-aed-ok").toFile()
+        try {
+            val result = AsrModelStore.importAedFromStream(
+                dir = tempDir,
+                inputStream = ByteArrayInputStream(payload),
+                expectedSha256 = expectedHash,
+                expectedSizeBytes = payload.size.toLong(),
+            )
+
+            assertEquals(File(tempDir, AsrModelStore.AED_FILE), result)
+            assertTrue(result.isFile)
+            assertArrayEquals(payload, result.readBytes())
+            val marker = File(tempDir, ".aed.ready")
+            assertTrue(".aed.ready marker must be written after verified import", marker.isFile)
+            assertEquals(AsrModelStore.MODEL_VERSION, marker.readText())
+            assertFalse(File(tempDir, "${AsrModelStore.AED_FILE}.import.tmp").exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun importModelFromStream_mismatchedSha256DeletesTempFileAndThrowsIntegrityError() {
+        val payload = ByteArray(32 * 1024) { 0x33 }
+        val tempDir = Files.createTempDirectory("asr-import-model-bad").toFile()
+        try {
+            try {
+                AsrModelStore.importModelFromStream(
+                    dir = tempDir,
+                    inputStream = ByteArrayInputStream(payload),
+                    expectedSha256 = "f".repeat(64),
+                    expectedSizeBytes = payload.size.toLong(),
+                )
+                fail("Expected AsrDownloadException for SHA-256 mismatch")
+            } catch (e: AsrDownloadException) {
+                assertEquals(VoiceErrorCode.DOWNLOAD_INTEGRITY_FAILED, e.errorCode)
+            }
+
+            assertFalse(File(tempDir, ShrotaAsrEngine.MODEL_FILE).exists())
+            assertFalse(File(tempDir, "${ShrotaAsrEngine.MODEL_FILE}.import.tmp").exists())
+            assertFalse(File(tempDir, ".ready").exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun importAedFromStream_mismatchedSha256DeletesTempFileAndThrowsIntegrityError() {
+        val payload = ByteArray(24 * 1024) { 0x77 }
+        val tempDir = Files.createTempDirectory("asr-import-aed-bad").toFile()
+        try {
+            try {
+                AsrModelStore.importAedFromStream(
+                    dir = tempDir,
+                    inputStream = ByteArrayInputStream(payload),
+                    expectedSha256 = "0".repeat(64),
+                    expectedSizeBytes = payload.size.toLong(),
+                )
+                fail("Expected AsrDownloadException for AED SHA-256 mismatch")
+            } catch (e: AsrDownloadException) {
+                assertEquals(VoiceErrorCode.DOWNLOAD_INTEGRITY_FAILED, e.errorCode)
+            }
+
+            assertFalse(File(tempDir, AsrModelStore.AED_FILE).exists())
+            assertFalse(File(tempDir, "${AsrModelStore.AED_FILE}.import.tmp").exists())
+            assertFalse(File(tempDir, ".aed.ready").exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun importModelFromStream_emptyStreamDeletesTempFileAndThrowsIntegrityError() {
+        val tempDir = Files.createTempDirectory("asr-import-empty").toFile()
+        try {
+            try {
+                AsrModelStore.importModelFromStream(
+                    dir = tempDir,
+                    inputStream = ByteArrayInputStream(ByteArray(0)),
+                    expectedSha256 = AsrModelStore.MODEL_SHA256,
+                    expectedSizeBytes = AsrModelStore.MODEL_SIZE_BYTES,
+                )
+                fail("Expected AsrDownloadException for empty file")
+            } catch (e: AsrDownloadException) {
+                assertEquals(VoiceErrorCode.DOWNLOAD_INTEGRITY_FAILED, e.errorCode)
+            }
+
+            assertFalse(File(tempDir, "${ShrotaAsrEngine.MODEL_FILE}.import.tmp").exists())
+            assertFalse(File(tempDir, ".ready").exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }

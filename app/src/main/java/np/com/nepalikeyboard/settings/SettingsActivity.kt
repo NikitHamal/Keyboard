@@ -242,7 +242,17 @@ private fun SettingsIndex(
             DestinationRow(Icons.Rounded.Keyboard, stringResource(R.string.nav_layout), stringResource(R.string.layout_summary)) { open(Detail.LAYOUT) }
             DestinationRow(Icons.Rounded.Tune, stringResource(R.string.nav_typing), stringResource(R.string.typing_summary)) { open(Detail.TYPING) }
             DestinationRow(Icons.Rounded.Vibration, stringResource(R.string.nav_feedback), stringResource(R.string.feedback_summary)) { open(Detail.FEEDBACK) }
-            DestinationRow(Icons.Rounded.Mic, stringResource(R.string.nav_voice), stringResource(R.string.voice_settings_summary)) { open(Detail.VOICE) }
+            DestinationRow(
+                Icons.Rounded.Mic,
+                stringResource(R.string.nav_voice),
+                stringResource(
+                    if (np.com.nepalikeyboard.BuildConfig.ALLOW_NETWORK_DOWNLOADS) {
+                        R.string.voice_settings_summary
+                    } else {
+                        R.string.voice_settings_summary_offline
+                    },
+                ),
+            ) { open(Detail.VOICE) }
         }
         SettingsSection(stringResource(R.string.setting_app_language)) {
             SettingsCard {
@@ -339,7 +349,23 @@ private fun HomeScreen(snapshot: SettingsSnapshot, writer: SettingsWriter, open:
             DestinationRow(Icons.Rounded.Keyboard, stringResource(R.string.sandbox_title), stringResource(R.string.practice_summary)) { open(Detail.PRACTICE) }
             DestinationRow(Icons.AutoMirrored.Rounded.MenuBook, stringResource(R.string.nav_guide), stringResource(R.string.guide_summary)) { open(Detail.GUIDE) }
             DestinationRow(Icons.Rounded.Translate, stringResource(R.string.nav_layout), stringResource(preferenceLabel(snapshot.defaultLayout))) { open(Detail.LAYOUT) }
-            DestinationRow(Icons.Rounded.Lock, stringResource(R.string.home_privacy), stringResource(R.string.home_privacy_detail)) { open(Detail.PRIVACY) }
+            DestinationRow(
+                Icons.Rounded.Lock,
+                stringResource(
+                    if (np.com.nepalikeyboard.BuildConfig.ALLOW_NETWORK_DOWNLOADS) {
+                        R.string.home_privacy
+                    } else {
+                        R.string.home_privacy_offline
+                    },
+                ),
+                stringResource(
+                    if (np.com.nepalikeyboard.BuildConfig.ALLOW_NETWORK_DOWNLOADS) {
+                        R.string.home_privacy_detail
+                    } else {
+                        R.string.home_privacy_detail_offline
+                    },
+                ),
+            ) { open(Detail.PRIVACY) }
         }
         if (status.ready) TextButton({ AppCatalog.showInputMethodPicker(context) }, Modifier.align(Alignment.CenterHorizontally)) {
             Text(stringResource(R.string.choose_input))

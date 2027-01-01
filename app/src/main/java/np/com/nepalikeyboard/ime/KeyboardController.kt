@@ -2335,6 +2335,10 @@ internal class KeyboardController(
 
     override fun onVoiceDownloadRequested() {
         if (host.editorDescriptor.sensitive) return
+        if (!np.com.nepalikeyboard.BuildConfig.ALLOW_NETWORK_DOWNLOADS) {
+            host.openSettings()
+            return
+        }
         val fallbackAvailable = host.hasVoiceInputMethod()
         if (runtime.isAsrModelReady()) {
             voiceDownloadMobileDataOverride = false
@@ -2369,6 +2373,10 @@ internal class KeyboardController(
 
     override fun onVoiceUseMobileDataRequested() {
         if (host.editorDescriptor.sensitive) return
+        if (!np.com.nepalikeyboard.BuildConfig.ALLOW_NETWORK_DOWNLOADS) {
+            host.openSettings()
+            return
+        }
         val fallbackAvailable = host.hasVoiceInputMethod()
         if (runtime.isAsrModelReady()) {
             voiceDownloadMobileDataOverride = false

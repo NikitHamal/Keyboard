@@ -245,8 +245,15 @@ fun VoicePanel(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        val allowDownloads = np.com.nepalikeyboard.BuildConfig.ALLOW_NETWORK_DOWNLOADS
                         Text(
-                            text = stringResource(R.string.voice_download_body),
+                            text = stringResource(
+                                if (allowDownloads) {
+                                    R.string.voice_download_body
+                                } else {
+                                    R.string.voice_offline_panel_body
+                                },
+                            ),
                             style = latinStyle(13.sp),
                             color = tokens.iconTint,
                             textAlign = TextAlign.Center,
@@ -255,15 +262,27 @@ fun VoicePanel(
                             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            PanelActionChip(
-                                label = stringResource(R.string.voice_download_action),
-                                tokens = tokens,
-                                onClick = { sink.onVoiceDownloadRequested() },
-                                primary = true,
-                                height = tokens.toolbarHeight - 6.dp,
-                                horizontalPadding = 14.dp,
-                                textStyle = latinStyle(12.sp, FontWeight.SemiBold),
-                            )
+                            if (allowDownloads) {
+                                PanelActionChip(
+                                    label = stringResource(R.string.voice_download_action),
+                                    tokens = tokens,
+                                    onClick = { sink.onVoiceDownloadRequested() },
+                                    primary = true,
+                                    height = tokens.toolbarHeight - 6.dp,
+                                    horizontalPadding = 14.dp,
+                                    textStyle = latinStyle(12.sp, FontWeight.SemiBold),
+                                )
+                            } else {
+                                PanelActionChip(
+                                    label = stringResource(R.string.voice_open_settings),
+                                    tokens = tokens,
+                                    onClick = { sink.onOpenSettings() },
+                                    primary = true,
+                                    height = tokens.toolbarHeight - 6.dp,
+                                    horizontalPadding = 14.dp,
+                                    textStyle = latinStyle(12.sp, FontWeight.SemiBold),
+                                )
+                            }
                             if (voice.systemFallbackAvailable) {
                                 PanelActionChip(
                                     label = stringResource(R.string.voice_system_fallback),

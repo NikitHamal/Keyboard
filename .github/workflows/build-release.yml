@@ -64,24 +64,47 @@ jobs:
           MAX_BYTES=20971520
           mkdir -p dist
 
-          for ABI in arm64-v8a armeabi-v7a; do
-            SRC="app/build/outputs/apk/release/app-${ABI}-release.apk"
-            if [ ! -f "${SRC}" ]; then
-              echo "Missing expected release APK for ${ABI}: ${SRC}" >&2
-              ls -la app/build/outputs/apk/release/ >&2 || true
-              exit 1
-            fi
-            SIZE="$(stat -c%s "${SRC}")"
-            if [ "${SIZE}" -ge "${MAX_BYTES}" ]; then
-              echo "APK for ${ABI} exceeds 20 MiB limit: ${SIZE} bytes >= ${MAX_BYTES}" >&2
-              exit 1
-            fi
-            NAME="nepali-keyboard-${SHORT_SHA}-${ABI}.apk"
-            cp "${SRC}" "dist/${NAME}"
-            echo "name_${ABI//-/_}=${NAME}" >> "$GITHUB_OUTPUT"
-            echo "path_${ABI//-/_}=dist/${NAME}" >> "$GITHUB_OUTPUT"
+          for FLAVOR in standard offline; do
+            for ABI in arm64-v8a armeabi-v7a; do
+              SRC="app/build/outputs/apk/${FLAVOR}/release/app-${FLAVOR}-${ABI}-release.apk"
+              if [ ! -f "${SRC}" ]; then
+                echo "Missing expected release APK for ${FLAVOR}/${ABI}: ${SRC}" >&2
+                ls -la "app/build/outputs/apk/${FLAVOR}/release/" >&2 || true
+                exit 1
+              fi
+              SIZE="$(stat -c%s "${SRC}")"
+              if [ "${SIZE}" -ge "${MAX_BYTES}" ]; then
+                echo "APK for ${FLAVOR}/${ABI} exceeds 20 MiB limit: ${SIZE} bytes >= ${MAX_BYTES}" >&2
+                exit 1
+              fi
+              NAME="nepali-keyboard-${FLAVOR}-${SHORT_SHA}-${ABI}.apk"
+              cp "${SRC}" "dist/${NAME}"
+              echo "name_${FLAVOR}_${ABI//-/_}=${NAME}" >> "$GITHUB_OUTPUT"
+              echo "path_${FLAVOR}_${ABI//-/_}=dist/${NAME}" >> "$GITHUB_OUTPUT"
+            done
           done
           ls -lh dist
+
+      - name: Verify offline APK has zero network or WorkManager permissions
+        run: |
+          set -euo pipefail
+          AAPT2="$(ls "${ANDROID_HOME}"/build-tools/*/aapt2 | sort -V | tail -n 1)"
+          for APK in dist/nepali-keyboard-offline-*.apk; do
+            echo "Checking permissions in ${APK}..."
+            PERMS="$("${AAPT2}" dump permissions "${APK}")"
+            echo "${PERMS}"
+            for FORBIDDEN in \
+              android.permission.INTERNET \
+              android.permission.ACCESS_NETWORK_STATE \
+              android.permission.WAKE_LOCK \
+              android.permission.RECEIVE_BOOT_COMPLETED \
+              android.permission.FOREGROUND_SERVICE; do
+              if echo "${PERMS}" | grep -q "${FORBIDDEN}"; then
+                echo "Forbidden permission ${FORBIDDEN} found in ${APK}" >&2
+                exit 1
+              fi
+            done
+          done
 
       - name: Verify APK signatures
         run: |
@@ -96,20 +119,38 @@ jobs:
       - name: Print SHA-256 checksums of the artifacts
         run: sha256sum dist/*.apk
 
-      - name: Upload arm64-v8a APK (64-bit)
+      - name: Upload standard arm64-v8a APK (64-bit)
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.apk.outputs.name_arm64_v8a }}
-          path: ${{ steps.apk.outputs.path_arm64_v8a }}
+          name: ${{ steps.apk.outputs.name_standard_arm64_v8a }}
+          path: ${{ steps.apk.outputs.path_standard_arm64_v8a }}
           if-no-files-found: error
           retention-days: 30
           compression-level: 0
 
-      - name: Upload armeabi-v7a APK (32-bit)
+      - name: Upload standard armeabi-v7a APK (32-bit)
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.apk.outputs.name_armeabi_v7a }}
-          path: ${{ steps.apk.outputs.path_armeabi_v7a }}
+          name: ${{ steps.apk.outputs.name_standard_armeabi_v7a }}
+          path: ${{ steps.apk.outputs.path_standard_armeabi_v7a }}
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+
+      - name: Upload offline arm64-v8a APK (64-bit)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.apk.outputs.name_offline_arm64_v8a }}
+          path: ${{ steps.apk.outputs.path_offline_arm64_v8a }}
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+
+      - name: Upload offline armeabi-v7a APK (32-bit)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.apk.outputs.name_offline_armeabi_v7a }}
+          path: ${{ steps.apk.outputs.path_offline_armeabi_v7a }}
           if-no-files-found: error
           retention-days: 30
           compression-level: 0
