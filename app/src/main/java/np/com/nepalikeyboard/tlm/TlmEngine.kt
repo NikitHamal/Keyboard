@@ -706,6 +706,31 @@ private fun isNepaliAbbrev(run: String): Boolean =
 /** s14 informal typing: collapse 3+ repeated ASCII letter runs to one character (paraaaa -> para, merooo -> mero). */
 fun normRoman(w: String): String = NORM_RUN_RE.replace(w, "$1")
 
+private val EN_V_SUFFIXES = listOf(
+    "ive", "ice", "ve", "ves", "ved", "ving", "ver", "vers", "very", "vel", "vey",
+    "ment", "tion", "sion", "ble", "ous", "ity", "ize", "ise", "vent", "view",
+)
+private val EN_V_PREFIXES = listOf(
+    "over", "ever", "very", "video", "visit", "value", "valid", "verify",
+    "virtual", "visual", "virus", "voice", "vote",
+)
+private val EN_V_CLUSTERS = listOf("lv", "nv", "cv", "dv", "vl", "vr", "vt")
+private val EN_COMP2_SUFFIXES = listOf(
+    "tion", "sion", "ment", "ness", "able", "ible", "ical", "ious", "eous",
+    "tial", "cial", "ual", "ist", "ism", "ity", "ive", "ize", "ise", "ing",
+    "ous", "ful", "less", "ship", "ward",
+)
+private const val COMP2_MIN_FREQ = 50
+
+private fun isEnglishVWord(w: String): Boolean {
+    val al = w.lowercase()
+    return EN_V_SUFFIXES.any { al.endsWith(it) } ||
+        EN_V_PREFIXES.any { al.startsWith(it) } ||
+        EN_V_CLUSTERS.any { it in al }
+}
+
+private fun isEnglishComp2(rl: String): Boolean = EN_COMP2_SUFFIXES.any { rl.endsWith(it) }
+
 /** s14 chat conventions (ye->ya, te->tya, v->bh, -ey->-e, eo->yo, 6->chh/chha, -Cw->-Ca, digit-suffix) so the model can score words typed the way people text. */
 fun altRoman(w: String): String {
     val numMatch = NEPALI_NUM_WORD_RE.matchEntire(w)
@@ -726,7 +751,9 @@ fun altRoman(w: String): String {
         a = ALT_SIX_TRAIL_RE.replace(a, "$1chha")
     }
     if (a.length >= 4) {
-        a = ALT_IRAKHE_RE.replace(ALT_VH_RE.replace(ALT_TE_RE.replace(ALT_YE_RE.replace(a, "ya"), "tya"), "bh"), "irahe").replace("eo", "yo")
+        a = ALT_TE_RE.replace(ALT_YE_RE.replace(a, "ya"), "tya")
+        if (!isEnglishVWord(a)) a = ALT_VH_RE.replace(a, "bh")
+        a = ALT_IRAKHE_RE.replace(a, "irahe").replace("eo", "yo")
     }
     if (a.length >= 3) {
         a = ALT_EY_RE.replace(a, "$1e")
@@ -852,7 +879,7 @@ class HybridEngine(
         for ((sr, sd) in suffixes) {
             if (rl.endsWith(sr) && rl.length - sr.length >= 3) {
                 val stemR = rl.dropLast(sr.length)
-                if (stemR in keepSet && stemR !in direct && sr.length > bestSr.length) {
+                if (stemR in keepSet && (chatKeepEnabled || stemR !in direct) && sr.length > bestSr.length) {
                     bestSr = sr
                     bestStem = stemR
                     bestSd = sd
@@ -875,18 +902,28 @@ class HybridEngine(
             for (w in (lex.full[kk] ?: emptyList<String>()).take(p.nFull)) if (w !in out) out[w] = "lex" to lex.freq[w]!!
             for (w in (lex.nn[Keys.nokey(kk)] ?: emptyList<String>()).take(p.nNn)) if (w !in out) out[w] = "lex_nn" to lex.freq[w]!!
         }
+        val topLex = lex.full[k]?.firstOrNull()
+        val topLexFreq = if (topLex != null) (lex.freq[topLex] ?: 0) else 0
         for ((sr, sd) in suffixes) {
             if (rl.endsWith(sr) && rl.length - sr.length >= 2) {
                 val stemR = rl.dropLast(sr.length)
                 val sk = Keys.rkey(stemR); if (sk.isEmpty()) continue
-                val stems = (lex.full[sk] ?: emptyList<String>()).take(p.nStem).toMutableList()
+                val dirStems = direct[stemR] ?: emptyList()
+                val stems = ArrayList<String>()
+                for (w in dirStems) if (w !in stems) stems.add(w)
+                for (w in (lex.full[sk] ?: emptyList<String>()).take(p.nStem)) if (w !in stems) stems.add(w)
                 for (w in (lex.nn[Keys.nokey(sk)] ?: emptyList<String>()).take(2)) if (w !in stems) stems.add(w)
-                for (w in (direct[stemR] ?: emptyList())) if (w !in stems) stems.add(w)
+                val promoteDirect = dirStems.isNotEmpty() && stemR.length >= 3 && rl !in direct && topLexFreq < 100
                 for (st in stems) {
                     if (st in join) continue
                     val w = st + sd
-                    val sf = lex.freq[st] ?: 500
-                    if (w !in out) out[w] = "comp" to (if (lex.freq.containsKey(w)) max(lex.freq[w]!!, sf) else sf)
+                    val dirIdx = if (promoteDirect) dirStems.indexOf(st) else -1
+                    if (dirIdx >= 0) {
+                        if (w !in out || out[w]!!.first != "direct") out[w] = "direct" to dirIdx
+                    } else if (w !in out) {
+                        val sf = lex.freq[st] ?: 500
+                        out[w] = "comp" to (if (lex.freq.containsKey(w)) max(lex.freq[w]!!, sf) else sf)
+                    }
                 }
             }
         }
@@ -897,9 +934,11 @@ class HybridEngine(
 
     private fun comp2Cands(roman: String): LinkedHashMap<String, Pair<String, Int>> {
         val rl = roman.lowercase().filter { it in 'a'..'z' }; val out = LinkedHashMap<String, Pair<String, Int>>()
-        if (rl.length < 9) return out
-        for (i in 3 until rl.length - 2) for (x in (lex.full[Keys.rkey(rl.substring(0, i))] ?: emptyList<String>()).take(2)) for (y in (lex.full[Keys.rkey(rl.substring(i))] ?: emptyList<String>()).take(2))
-            if (x.length >= 2 && y.length >= 2 && (x + y) !in out) out[x + y] = "comp2" to min(lex.freq[x]!!, lex.freq[y]!!)
+        if (rl.length < 9 || isEnglishComp2(rl)) return out
+        for (i in 3 until rl.length - 2) for (x in (lex.full[Keys.rkey(rl.substring(0, i))] ?: emptyList<String>()).take(2)) for (y in (lex.full[Keys.rkey(rl.substring(i))] ?: emptyList<String>()).take(2)) {
+            val mf = min(lex.freq[x]!!, lex.freq[y]!!)
+            if (mf >= COMP2_MIN_FREQ && x.length >= 2 && y.length >= 2 && (x + y) !in out) out[x + y] = "comp2" to mf
+        }
         return out
     }
 
@@ -1090,7 +1129,7 @@ class HybridEngine(
             val l = x.lp ?: -1e9
             val m = if (lang == "ne") canon(n, x.kind, w, l) else n
             val fEff = if (lang == "ne" && w == "pani" && n == "पानी" && x.kind == "direct" && x.f == 0) 1 else x.f
-            var sc = if (ft != null && x.kind != "direct") {
+            var sc = if (ft != null && x.kind != "direct" && x.kind != "keep_comp") {
                 val lf = ft.logf(n)
                 l + p.ftOff + (if (!lf.isNaN()) p.ftLam * lf else if (x.kind == "comp" && x.f >= p.ftCmin) p.ftCmp else p.ftUnk) + (if (lex.freq.containsKey(n)) p.ftLex else 0.0) - p.ftGate * maxOf(0.0, gmx - l - p.ftGap)
             } else {
