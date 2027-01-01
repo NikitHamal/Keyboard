@@ -337,4 +337,126 @@ class LearningRepositoryTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun forgetWordPurgesAllLearnedSignalsAndPersistsSuppressionAcrossRestore() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val storage = FakeLearningStorage()
+        try {
+            val repo = LearningRepository(
+                storage = storage,
+                scope = scope,
+                flushDebounceMs = 10_000L,
+            )
+
+            // Seed learned state for both a target word and an unrelated survivor word.
+            repo.recordWord("नमस्ते", "namaste")
+            repo.recordWord("नमस्ते", "namaste")
+            repo.recordBigram("मेरो", "नमस्ते")
+            repo.recordBigram("मेरो", "नमस्ते")
+            repo.recordBigram("नमस्ते", "साथी")
+            repo.recordBigram("नमस्ते", "साथी")
+            repo.recordRomanPick("namaste", "नमस्ते")
+            repo.recordLatinSelection("Docker")
+            repo.recordLatinSelection("Docker")
+            repo.recordWord("Docker", "docker")
+            repo.recordWord("Docker", "docker")
+
+            // Unrelated vocabulary must stay intact.
+            repo.recordWord("नेपाल", "nepal")
+            repo.recordWord("नेपाल", "nepal")
+            repo.recordBigram("मेरो", "नेपाल")
+            repo.recordBigram("मेरो", "नेपाल")
+            repo.flush()
+
+            assertTrue(repo.isPersonal("नमस्ते"))
+            assertEquals(2, repo.bigramScore("मेरो", "नमस्ते"))
+            assertEquals(2, repo.bigramScore("नमस्ते", "साथी"))
+            assertEquals("नमस्ते", repo.preferredRomanOverride("namaste"))
+            assertTrue(repo.keepsLatin("docker"))
+
+            // Forget Devanagari word and Latin word (different case).
+            repo.forgetWord("नमस्ते")
+            repo.forgetWord("docker")
+
+            // Wait-free immediate check should reflect suppression right away.
+            assertTrue(repo.isSuppressed("नमस्ते"))
+            assertTrue(repo.isSuppressed("DOCKER"))
+            assertTrue(repo.isSuppressed("docker"))
+
+            repo.flush()
+
+            assertEquals(0, repo.hitCount("नमस्ते"))
+            assertFalse(repo.isPersonal("नमस्ते"))
+            assertEquals(0, repo.bigramScore("मेरो", "नमस्ते"))
+            assertEquals(0, repo.bigramScore("नमस्ते", "साथी"))
+            assertNull(repo.preferredRomanOverride("namaste"))
+
+            assertEquals(0, repo.hitCount("Docker"))
+            assertFalse(repo.isPersonal("Docker"))
+            assertFalse(repo.keepsLatin("docker"))
+
+            // Unrelated learned vocabulary remains untouched.
+            assertEquals(2, repo.hitCount("नेपाल"))
+            assertTrue(repo.isPersonal("नेपाल"))
+            assertEquals(2, repo.bigramScore("मेरो", "नेपाल"))
+            assertFalse(repo.isSuppressed("नेपाल"))
+
+            // Persisted payload includes suppressedWords and restores cleanly.
+            val raw = storage.raw()
+            assertNotNull(raw)
+            val payload = KeyboardJson.decodeFromString(LearningPayloadDto.serializer(), raw!!)
+            assertTrue("नमस्ते" in payload.suppressedWords)
+            assertTrue("docker" in payload.suppressedWords)
+
+            val restoredScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            try {
+                val restored = LearningRepository(
+                    storage = FakeLearningStorage(raw),
+                    scope = restoredScope,
+                    flushDebounceMs = 10_000L,
+                )
+                restored.awaitRestore()
+                assertTrue(restored.isSuppressed("नमस्ते"))
+                assertTrue(restored.isSuppressed("Docker"))
+                assertFalse(restored.isSuppressed("नेपाल"))
+                assertTrue(restored.isPersonal("नेपाल"))
+
+                // Re-adding via addPersonalWord un-suppresses the word.
+                restored.addPersonalWord("नमस्ते", "namaste")
+                restored.flush()
+                assertFalse(restored.isSuppressed("नमस्ते"))
+                assertTrue(restored.isPersonal("नमस्ते"))
+                assertTrue(restored.isSuppressed("docker"))
+
+                // clearLearning clears remaining suppressed words as well.
+                restored.clearLearning()
+                restored.flush()
+                assertFalse(restored.isSuppressed("docker"))
+            } finally {
+                restoredScope.cancel()
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun suppressedWordsRespectsCapWhenForgottenExceedsMax() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val repo = LearningRepository(storage = null, scope = scope)
+            val cap = LearningRepository.MAX_SUPPRESSED_WORDS
+            for (i in 0 until cap + 25) {
+                repo.forgetWord("word_$i")
+            }
+            repo.flush()
+            val suppressed = repo.currentSnapshot().suppressedWords
+            assertEquals(cap, suppressed.size)
+            assertFalse(repo.isSuppressed("word_0"))
+            assertTrue(repo.isSuppressed("word_${cap + 24}"))
+        } finally {
+            scope.cancel()
+        }
+    }
 }

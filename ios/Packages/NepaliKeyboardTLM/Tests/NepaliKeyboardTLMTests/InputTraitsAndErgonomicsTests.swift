@@ -89,7 +89,22 @@ final class InputTraitsAndErgonomicsTests: XCTestCase {
             let profile = InputFieldProfile(returnKeyType: returnType)
             XCTAssertEqual(profile.returnKeyDescriptor.label, label, "Unexpected label for \(returnType)")
             XCTAssertEqual(profile.returnKeyDescriptor.isAccent, isAccent, "Unexpected accent for \(returnType)")
+            let expectedAccessibilityLabel = returnType == .default ? "Return" : label
+            XCTAssertEqual(
+                profile.returnKeyDescriptor.accessibilityLabel,
+                expectedAccessibilityLabel,
+                "Unexpected accessibilityLabel for \(returnType)"
+            )
         }
+
+        XCTAssertEqual(ReturnKeyDescriptor.default.label, "↵")
+        XCTAssertEqual(ReturnKeyDescriptor.default.accessibilityLabel, "Return")
+    }
+
+    func testInputLanguageModeLettersButtonLabels() {
+        XCTAssertEqual(InputLanguageMode.traditionalDevanagari.lettersButtonLabel, "कखग")
+        XCTAssertEqual(InputLanguageMode.romanizedNepali.lettersButtonLabel, "ABC")
+        XCTAssertEqual(InputLanguageMode.english.lettersButtonLabel, "ABC")
     }
 
     func testLanguageModeTransitionsAndRestore() {

@@ -740,10 +740,10 @@ final class TlmParityTests: XCTestCase {
         XCTAssertFalse(composer.isComposing)
         XCTAssertEqual(proxy.text, "घर ")
 
-        // Subsequent repeat ticks delete committed characters cleanly
-        XCTAssertFalse(composer.handleBackspace(in: proxy))
+        // Subsequent repeat ticks delete committed characters cleanly without reopening
+        XCTAssertFalse(composer.handleBackspace(in: proxy, allowReopen: false))
         XCTAssertEqual(proxy.text, "घर")
-        XCTAssertFalse(composer.handleBackspace(in: proxy))
+        XCTAssertFalse(composer.handleBackspace(in: proxy, allowReopen: false))
         XCTAssertEqual(proxy.text, "घ")
     }
 

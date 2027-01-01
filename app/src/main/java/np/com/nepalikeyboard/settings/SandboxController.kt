@@ -445,6 +445,7 @@ class SandboxController(
     private var oneHanded = OneHandedSide.OFF
     private var candidates: List<Candidate> = emptyList()
     private var candidatesLoading = false
+    private val localSuppressedWords = HashSet<String>()
     private var generation = 0L
     private var submittedRoman = ""
     private var submittedGeneration = 0L
@@ -1296,6 +1297,17 @@ class SandboxController(
         refreshCandidates()
     }
 
+    override fun onCandidateRemoved(candidate: Candidate) {
+        if (!np.com.nepalikeyboard.keyboard.isRemovableCandidate(candidate)) return
+        val key = np.com.nepalikeyboard.data.LearningRepository.normalizeSuppressedKey(candidate.text)
+        if (key.isNotEmpty()) {
+            localSuppressedWords.add(key)
+        }
+        candidates = candidates.filterNot { it == candidate }
+        publish()
+        refreshCandidates()
+    }
+
     override fun onClipboardEntrySelected(entry: ClipboardEntry) {
         if (roman.isNotEmpty()) commitRoman(corrected = null)
         insert(entry.text)
@@ -1386,7 +1398,14 @@ class SandboxController(
 
     override fun onCandidatesReady(generation: Long, candidates: List<Candidate>, predictionOnly: Boolean, isFinal: Boolean) {
         if (generation != this.generation) return
-        this.candidates = candidates
+        this.candidates = if (localSuppressedWords.isEmpty()) {
+            candidates
+        } else {
+            candidates.filterNot { candidate ->
+                np.com.nepalikeyboard.keyboard.isRemovableCandidate(candidate) &&
+                    np.com.nepalikeyboard.data.LearningRepository.normalizeSuppressedKey(candidate.text) in localSuppressedWords
+            }
+        }
         this.candidatesLoading = false
         publish()
     }
