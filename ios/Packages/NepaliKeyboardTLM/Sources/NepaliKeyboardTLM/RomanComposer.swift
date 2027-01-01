@@ -9,6 +9,7 @@ public struct CandidateChip: Equatable, Sendable, Identifiable {
     public let joinPrev: Bool
     public let isUtility: Bool
     public let replaceLeftScalars: Int
+    public let isPrediction: Bool
 
     public init(
         text: String,
@@ -16,9 +17,10 @@ public struct CandidateChip: Equatable, Sendable, Identifiable {
         isPrimaryPick: Bool,
         joinPrev: Bool,
         isUtility: Bool = false,
-        replaceLeftScalars: Int = 0
+        replaceLeftScalars: Int = 0,
+        isPrediction: Bool = false
     ) {
-        let prefix = isUtility ? "U" : (isLiteral ? "L" : "C")
+        let prefix = isPrediction ? "P" : (isUtility ? "U" : (isLiteral ? "L" : "C"))
         self.id = "\(prefix):\(text)"
         self.text = text
         self.isLiteral = isLiteral
@@ -26,6 +28,7 @@ public struct CandidateChip: Equatable, Sendable, Identifiable {
         self.joinPrev = joinPrev
         self.isUtility = isUtility
         self.replaceLeftScalars = max(0, replaceLeftScalars)
+        self.isPrediction = isPrediction
     }
 }
 
@@ -247,10 +250,10 @@ public final class RomanComposer {
         let hasSelection = !(proxy.selectedText?.isEmpty ?? true)
         if allowReopen, isRomanizedNepali, !hasSelection {
             if revertLastCommit(in: proxy) {
-                if !recentCommits.isEmpty {
+                if !romanBuffer.isEmpty, !recentCommits.isEmpty {
                     recentCommits.removeLast()
                 }
-                return currentSuggestion.words.isEmpty
+                return !romanBuffer.isEmpty && currentSuggestion.words.isEmpty
             }
             if let last = recentCommits.last,
                let before = proxy.documentContextBeforeInput,
@@ -303,6 +306,11 @@ public final class RomanComposer {
 
         if snapshot.didJoinPrev {
             proxy.insertText(" ")
+        }
+
+        if snapshot.romanBuffer.isEmpty {
+            clearComposingState()
+            return true
         }
 
         romanBuffer = snapshot.romanBuffer
@@ -371,8 +379,66 @@ public final class RomanComposer {
             commitUtilityChip(chip, appendSpace: appendSpace, in: proxy)
             return
         }
+        if chip.isPrediction {
+            let before = proxy.documentContextBeforeInput ?? ""
+            let needsLeadingSpace = !before.isEmpty && !before.hasSuffix(" ") && !before.hasSuffix("\n")
+            let prefix = needsLeadingSpace ? " " : ""
+            let suffix = appendSpace ? " " : ""
+            proxy.insertText(prefix + chip.text + suffix)
+            lastCommitSnapshot = nil
+            clearComposingState()
+            return
+        }
         let shouldJoin = joinPadayog && !chip.isLiteral && chip.joinPrev
         commitWord(chip.text, joinPrev: shouldJoin, trailing: appendSpace ? " " : "", in: proxy)
+    }
+
+    /// Commits a glide-decoded Devanagari word with optional trailing space and records a
+    /// `lastCommitSnapshot` so an immediate single-tap Backspace cleanly undoes the glide word.
+    public func commitGlideWord(
+        _ word: String,
+        alternatives: [String] = [],
+        appendSpace: Bool = true,
+        in proxy: TextDocumentSink
+    ) {
+        guard !word.isEmpty else { return }
+        if !displayedText.isEmpty {
+            deleteDisplayed(in: proxy)
+        }
+        let before = proxy.documentContextBeforeInput ?? ""
+        let needsLeadingSpace = !before.isEmpty && !before.hasSuffix(" ") && !before.hasSuffix("\n")
+        let prefix = needsLeadingSpace ? " " : ""
+        let trailing = appendSpace ? " " : ""
+        proxy.insertText(prefix + word + trailing)
+        clearComposingState()
+        lastCommitSnapshot = LastCommitSnapshot(
+            romanBuffer: "",
+            committedWord: prefix + word,
+            trailingText: trailing,
+            didJoinPrev: false,
+            currentSuggestion: TlmSuggestion(words: alternatives.isEmpty ? [word] : alternatives, joins: []),
+            keepsLatinCurrent: false
+        )
+    }
+
+    /// Safely replaces the immediately preceding word `oldWord` before the caret when followed
+    /// by `middleText` (e.g. `" " + currentWord + trailing`) for 1-word retrospective disambiguation.
+    @discardableResult
+    public func replacePreviousWord(
+        oldWord: String,
+        newWord: String,
+        trailingText: String,
+        in proxy: TextDocumentSink
+    ) -> Bool {
+        guard !oldWord.isEmpty, !newWord.isEmpty, oldWord != newWord else { return false }
+        let expectedSuffix = oldWord + trailingText
+        guard let before = proxy.documentContextBeforeInput,
+              before.scalarEnds(with: expectedSuffix) else {
+            return false
+        }
+        deleteSuffix(expectedSuffix, from: before, in: proxy)
+        proxy.insertText(newWord + trailingText)
+        return true
     }
 
     /// Commits an offline utility chip by deleting any active preview plus `chip.replaceLeftScalars`

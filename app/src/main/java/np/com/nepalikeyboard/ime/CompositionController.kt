@@ -204,6 +204,48 @@ internal class CompositionController(
         return if (len <= max) leftMirror.toString() else leftMirror.substring(len - max)
     }
 
+    /**
+     * Atomically replaces [oldWord] immediately preceding [trailingText] before the caret with
+     * [newWord], keeping the left-context mirror in sync. Used for 1-word retrospective homograph
+     * disambiguation on auto-committed words. Returns true if the replacement was applied.
+     */
+    fun replaceWordBeforeCaret(
+        ic: InputConnection,
+        oldWord: String,
+        newWord: String,
+        trailingText: String,
+    ): Boolean {
+        if (oldWord.isEmpty() || newWord.isEmpty() || oldWord == newWord) return false
+        if (composingActive) return false
+        val expectedSuffix = oldWord + trailingText
+        if (!ensureMirror(ic)) return false
+        if (leftMirror.length < expectedSuffix.length) return false
+        val start = leftMirror.length - expectedSuffix.length
+        for (i in expectedSuffix.indices) {
+            if (leftMirror[start + i] != expectedSuffix[i]) return false
+        }
+        val replacement = newWord + trailingText
+        touched()
+        val ok = try {
+            ic.beginBatchEdit()
+            try {
+                ic.deleteSurroundingText(expectedSuffix.length, 0)
+                ic.commitText(replacement, 1)
+                true
+            } finally {
+                ic.endBatchEdit()
+            }
+        } catch (_: RuntimeException) {
+            invalidateMirror()
+            false
+        }
+        if (ok) {
+            mirrorDeleteLast(expectedSuffix.length)
+            mirrorAppend(replacement)
+        }
+        return ok
+    }
+
     /** True while the editor holds an active composing region of ours. */
     val hasComposition: Boolean get() = composingActive
 

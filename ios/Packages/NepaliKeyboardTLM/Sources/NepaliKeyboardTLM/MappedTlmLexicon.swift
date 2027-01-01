@@ -455,6 +455,20 @@ public final class MappedTlmLexicon: TlmLexiconProtocol, @unchecked Sendable {
         }
     }
 
+    public func forEachTopWords(limit: Int, _ body: (String, Int) -> Void) {
+        guard wordCount > 0, limit > 0 else { return }
+        let take = min(limit, wordCount)
+        data.withUnsafeBytes { raw in
+            guard let base = raw.bindMemory(to: UInt8.self).baseAddress else { return }
+            for eid in 0..<take {
+                if let w = decodeWord(base: base, eid: eid) {
+                    let f = Int(Self.readUInt32LE(base, at: entriesOff + eid * 12 + 8))
+                    body(w, f)
+                }
+            }
+        }
+    }
+
     // MARK: - Low-level Mapped Helpers
 
     @inline(__always)

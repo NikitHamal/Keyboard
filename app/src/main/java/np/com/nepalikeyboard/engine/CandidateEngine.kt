@@ -10,7 +10,9 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import np.com.nepalikeyboard.data.LearningRepository
 import np.com.nepalikeyboard.engine.utility.UtilityEngine
+import np.com.nepalikeyboard.tlm.ContextualReranker
 import np.com.nepalikeyboard.tlm.HybridEngine
+import np.com.nepalikeyboard.tlm.SpatialQwerty
 import np.com.nepalikeyboard.tlm.TlmStale
 import np.com.nepalikeyboard.util.EmojiCatalog
 import np.com.nepalikeyboard.util.WorkerThreads
@@ -60,6 +62,8 @@ class CandidateEngine(
             val leftContext: String,
             val smartUtilitiesEnabled: Boolean = true,
             val emojiSuggestionsEnabled: Boolean = true,
+            val tapXs: FloatArray? = null,
+            val tapYs: FloatArray? = null,
             val submittedAt: Long = System.nanoTime(),
         ) : Request
 
@@ -207,6 +211,8 @@ class CandidateEngine(
         leftContext: String = "",
         smartUtilitiesEnabled: Boolean = true,
         emojiSuggestionsEnabled: Boolean = true,
+        tapXs: FloatArray? = null,
+        tapYs: FloatArray? = null,
     ) {
         latestGeneration.set(generation)
         np.com.nepalikeyboard.tlm.TlmTuning.setGeneration(generation)
@@ -220,6 +226,8 @@ class CandidateEngine(
                 leftContext = leftContext,
                 smartUtilitiesEnabled = smartUtilitiesEnabled,
                 emojiSuggestionsEnabled = emojiSuggestionsEnabled,
+                tapXs = tapXs,
+                tapYs = tapYs,
             ),
         )
     }
@@ -334,6 +342,55 @@ class CandidateEngine(
             return GlideDecodeResult(result, matches[0].key)
         }
 
+        val tlm = tlmProvider()
+        val leftWords = ContextualReranker.extractLeftWords(request.leftContext, maxWords = 4)
+
+        // Phase 4: Use HybridEngine's 2D path-to-key-sequence GlideIndex + contextual homograph
+        // reranker first for Romanized Nepali glide gestures.
+        if (request.autoTransliterate && tlm != null) {
+            val normalizedPath = toNormalizedQwertyPath(request.path)
+            if (normalizedPath.size >= 2) {
+                try {
+                    val glideWords = tlm.glideSuggest(
+                        path = normalizedPath,
+                        leftWords = leftWords,
+                        limit = MAX_CANDIDATES - 1,
+                        normalized = true,
+                    )
+                    if (glideWords.isNotEmpty()) {
+                        val result = ArrayList<Candidate>(MAX_CANDIDATES)
+                        val seen = HashSet<String>(MAX_CANDIDATES * 2)
+                        val topRoman = SpatialQwerty.devaToRoman(glideWords[0]).ifEmpty {
+                            SpatialGlideDecoder.decodeRoman(request.path, lexiconProvider(), 1).firstOrNull()?.key
+                        }
+                        for (i in glideWords.indices) {
+                            val w = glideWords[i]
+                            if (w.isEmpty() || !seen.add(w)) continue
+                            result += Candidate(
+                                text = w,
+                                hint = if (i == 0) topRoman else null,
+                                kind = if (result.isEmpty()) CandidateKind.TRANSLITERATION else CandidateKind.LEXICAL,
+                                score = Int.MAX_VALUE - 1 - result.size,
+                            )
+                            if (result.size >= MAX_CANDIDATES - 1) break
+                        }
+                        if (topRoman != null && result.size < MAX_CANDIDATES && seen.add(topRoman)) {
+                            result += Candidate(
+                                text = topRoman,
+                                kind = CandidateKind.LITERAL,
+                                score = 0,
+                            )
+                        }
+                        return GlideDecodeResult(result, topRoman)
+                    }
+                } catch (error: TlmStale) {
+                    throw error
+                } catch (error: Throwable) {
+                    np.com.nepalikeyboard.util.KeyboardLog.e("TinyLM glideDecode failed", error)
+                }
+            }
+        }
+
         val matches = SpatialGlideDecoder.decodeRoman(
             path = request.path,
             lexicon = lexiconProvider(),
@@ -359,7 +416,6 @@ class CandidateEngine(
 
         val result = ArrayList<Candidate>(MAX_CANDIDATES)
         val seen = HashSet<String>(MAX_CANDIDATES * 2)
-        val tlm = tlmProvider()
         val keepLatin = (tlm?.keepsLatin(topRoman) == true) || learning.keepsLatin(topRoman)
 
         if (!keepLatin && tlm != null && isTlmWord(topRoman)) {
@@ -598,22 +654,82 @@ class CandidateEngine(
         return buffer.length <= 34
     }
 
-    /** TinyLM path: stage-1 ranked words, stage-2 context rerank, Padayog flags; literal chip first. */
+    /**
+     * Converts an isotropic [GlidePath] (`x/widthPx`, `y/widthPx`) into `[0..1] x [0..1]`
+     * normalized 3-row QWERTY grid coordinates expected by [SpatialQwerty.GlideIndex].
+     */
+    private fun toNormalizedQwertyPath(path: GlidePath): List<Pair<Double, Double>> {
+        val n = minOf(path.xs.size, path.ys.size)
+        if (n < 2) return emptyList()
+        val qY = path.keyCentersY['q' - 'a']
+        val zY = path.keyCentersY['z' - 'a']
+        val rowHeight = if (!qY.isNaN() && !zY.isNaN() && zY > qY + 1e-4f) {
+            (zY - qY) * 0.5f
+        } else {
+            0.12f
+        }
+        val topY = (if (!qY.isNaN()) qY else rowHeight * 0.5f) - rowHeight * 0.5f
+        val spanY = (rowHeight * 3f).coerceAtLeast(1e-4f)
+        val out = ArrayList<Pair<Double, Double>>(n)
+        for (i in 0 until n) {
+            val nx = path.xs[i].toDouble().coerceIn(0.0, 1.0)
+            val ny = ((path.ys[i] - topY) / spanY).toDouble().coerceIn(0.0, 1.0)
+            out.add(nx to ny)
+        }
+        return out
+    }
+
+    /** TinyLM path: stage-1 ranked words, stage-2 context rerank, 2D spatial correction on off-center taps, Padayog flags; literal chip first. */
     private fun handleTlm(tlm: HybridEngine, request: Request.Roman): List<Candidate> {
         val buffer = request.buffer
         val generation = request.generation
-        val suggestion = tlm.suggest(
-            request.leftContext, buffer, MAX_CANDIDATES - 1,
-            stale = { latestGeneration.get() != generation },
-            cancelFlagPtr = np.com.nepalikeyboard.tlm.TlmTuning.cancelFlagPtr,
-            expectedGen = generation,
-        )
         val keepLatin = tlm.keepsLatin(buffer) || learning.keepsLatin(buffer)
         val preferredOverride = if (keepLatin) null else learning.preferredRomanOverride(buffer)
+
+        var words: List<String>? = null
+        var joins: BooleanArray? = null
+        val tapXs = request.tapXs
+        val tapYs = request.tapYs
+        if (!keepLatin && tapXs != null && tapYs != null && tapXs.size == buffer.length && tapYs.size == buffer.length) {
+            var allValid = true
+            for (i in tapXs.indices) {
+                if (tapXs[i].isNaN() || tapYs[i].isNaN()) {
+                    allValid = false
+                    break
+                }
+            }
+            if (allValid) {
+                val taps = List(buffer.length) { tapXs[it].toDouble() to tapYs[it].toDouble() }
+                val (isClean, _) = SpatialQwerty.QwertyLayout.standard().isCleanTapSequence(taps, normalized = true, eps = 1e-4)
+                if (!isClean) {
+                    val leftWords = ContextualReranker.extractLeftWords(request.leftContext, maxWords = 4)
+                    val spatialWords = tlm.spatialSuggest(
+                        taps = taps,
+                        leftWords = leftWords,
+                        limit = MAX_CANDIDATES - 1,
+                        normalized = true,
+                    )
+                    if (spatialWords.isNotEmpty()) {
+                        words = spatialWords
+                        joins = BooleanArray(spatialWords.size)
+                    }
+                }
+            }
+        }
+        if (words == null || joins == null) {
+            val suggestion = tlm.suggest(
+                request.leftContext, buffer, MAX_CANDIDATES - 1,
+                stale = { latestGeneration.get() != generation },
+                cancelFlagPtr = np.com.nepalikeyboard.tlm.TlmTuning.cancelFlagPtr,
+                expectedGen = generation,
+            )
+            words = suggestion.words
+            joins = suggestion.joins
+        }
         val base = buildTlmCandidates(
             buffer = buffer,
-            words = suggestion.words,
-            joins = suggestion.joins,
+            words = words,
+            joins = joins,
             keepLatin = keepLatin,
             personalWords = learning.personalState.value,
             preferredOverride = preferredOverride,
@@ -788,6 +904,25 @@ class CandidateEngine(
                 )
             }
             return result
+        }
+
+        // Phase 4: Top-3 contextual spacebar next-word predictions from HybridEngine.
+        val tlm = tlmProvider()
+        if (tlm != null) {
+            val leftWords = ContextualReranker.extractLeftWords(request.leftContext, maxWords = 4)
+                .ifEmpty { listOf(previous) }
+            val predicted = tlm.predictNext(leftWords, topK = 3)
+            for (idx in predicted.indices) {
+                val word = predicted[idx]
+                if (learning.isSuppressed(word)) continue
+                if (!seen.add(word)) continue
+                result += Candidate(
+                    text = word,
+                    hint = lexicon?.entryForWord(word)?.roman,
+                    kind = CandidateKind.PREDICTION,
+                    score = Int.MAX_VALUE - 10 - idx,
+                )
+            }
         }
 
         if (lexicon != null) {
