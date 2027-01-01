@@ -933,82 +933,90 @@ public final class ByakaranModel: @unchecked Sendable {
         return file.header.gatePolicy
     }
 
-    public func correctIds(_ srcIds: [Int], opts: ByakaranCorrectionOptions = ByakaranCorrectionOptions()) -> ByakaranIdResult {
+    private func stripSpecialIds(_ ids: [Int]) -> [Int] {
         let cfg = file.header.config
+        return ids.filter { $0 != cfg.padId && $0 != cfg.bosId && $0 != cfg.eosId }
+    }
+
+    private func wrapIds(_ contentIds: [Int]) -> [Int] {
+        let cfg = file.header.config
+        let take = min(contentIds.count, max(1, cfg.maxLen - 2))
+        var out: [Int] = []
+        out.reserveCapacity(take + 2)
+        out.append(cfg.bosId)
+        out.append(contentsOf: contentIds.prefix(take))
+        out.append(cfg.eosId)
+        return out
+    }
+
+    private func runSinglePass(
+        srcIds: [Int],
+        policy: ByakaranGatePolicy,
+        maxNewTokens: Int
+    ) -> ByakaranIdResult {
+        let enc = encode(srcIds)
+        let (sentProb, maxTokProb, tokProbs) = detectErrors(enc: enc, srcIds: srcIds)
+        if !policy.shouldDecode(sentProb: sentProb, maxTokProb: maxTokProb) {
+            return ByakaranIdResult(
+                outIds: stripSpecialIds(srcIds),
+                sentProb: sentProb,
+                maxTokProb: maxTokProb,
+                tokErrProbs: tokProbs,
+                stepPCopy: [],
+                stepTop1Margin: [],
+                earlyExit: true,
+                passes: 1
+            )
+        }
+        let decoded = decodeGreedy(enc: enc, srcIds: srcIds, maxNewTokens: maxNewTokens)
+        return ByakaranIdResult(
+            outIds: decoded.outIds,
+            sentProb: sentProb,
+            maxTokProb: maxTokProb,
+            tokErrProbs: tokProbs,
+            stepPCopy: decoded.stepPCopy,
+            stepTop1Margin: decoded.stepTop1Margin,
+            earlyExit: false,
+            passes: 1
+        )
+    }
+
+    public func correctIds(_ srcIds: [Int], opts: ByakaranCorrectionOptions = ByakaranCorrectionOptions()) -> ByakaranIdResult {
         let policy = resolveGatePolicy(opts)
-        let maxPasses = max(1, opts.maxPasses)
-
-        var current = srcIds
-        var firstSent: Float = 0
-        var firstMaxTok: Float = 0
-        var firstTokErr: [Float] = []
-        var lastPCopy: [Float] = []
-        var lastMargin: [Float] = []
-        var earlyExit = false
-        var passesRun = 0
-
-        for pass in 0..<maxPasses {
-            passesRun = pass + 1
-            let enc = encode(current)
-            let (sentProb, maxTokProb, tokProbs) = detectErrors(enc: enc, srcIds: current)
-            if pass == 0 {
-                firstSent = sentProb
-                firstMaxTok = maxTokProb
-                firstTokErr = tokProbs
-            }
-
-            if !policy.shouldDecode(sentProb: sentProb, maxTokProb: maxTokProb) {
-                if pass == 0 {
-                    earlyExit = true
-                    let content = current.filter { $0 != cfg.bosId && $0 != cfg.eosId && $0 != cfg.padId }
-                    return ByakaranIdResult(
-                        outIds: content,
-                        sentProb: firstSent,
-                        maxTokProb: firstMaxTok,
-                        tokErrProbs: firstTokErr,
-                        stepPCopy: [],
-                        stepTop1Margin: [],
-                        earlyExit: true,
-                        passes: passesRun
-                    )
-                }
-                break
-            }
-
-            let decoded = decodeGreedy(enc: enc, srcIds: current, maxNewTokens: opts.maxNewTokens)
-            lastPCopy = decoded.stepPCopy
-            lastMargin = decoded.stepTop1Margin
-
-            let prevContent = current.filter { $0 != cfg.bosId && $0 != cfg.eosId && $0 != cfg.padId }
-            if decoded.outIds.isEmpty || decoded.outIds == prevContent || pass + 1 == maxPasses {
-                return ByakaranIdResult(
-                    outIds: decoded.outIds,
-                    sentProb: firstSent,
-                    maxTokProb: firstMaxTok,
-                    tokErrProbs: firstTokErr,
-                    stepPCopy: lastPCopy,
-                    stepTop1Margin: lastMargin,
-                    earlyExit: false,
-                    passes: passesRun
-                )
-            }
-            var nextWrapped = [cfg.bosId]
-            nextWrapped.append(contentsOf: decoded.outIds.prefix(cfg.maxLen - 2))
-            nextWrapped.append(cfg.eosId)
-            current = nextWrapped
+        if srcIds.isEmpty {
+            return ByakaranIdResult(
+                outIds: [],
+                sentProb: 0,
+                maxTokProb: 0,
+                tokErrProbs: [],
+                stepPCopy: [],
+                stepTop1Margin: [],
+                earlyExit: true,
+                passes: 1
+            )
         }
 
-        let content = current.filter { $0 != cfg.bosId && $0 != cfg.eosId && $0 != cfg.padId }
-        return ByakaranIdResult(
-            outIds: content,
-            sentProb: firstSent,
-            maxTokProb: firstMaxTok,
-            tokErrProbs: firstTokErr,
-            stepPCopy: lastPCopy,
-            stepTop1Margin: lastMargin,
-            earlyExit: earlyExit,
-            passes: passesRun
-        )
+        let maxPasses = min(2, max(1, opts.maxPasses))
+        let pass1 = runSinglePass(srcIds: srcIds, policy: policy, maxNewTokens: opts.maxNewTokens)
+        if maxPasses >= 2 && !pass1.earlyExit {
+            let contentSrc = stripSpecialIds(srcIds)
+            if pass1.outIds != contentSrc && !pass1.outIds.isEmpty {
+                let pass2Wrapped = wrapIds(pass1.outIds)
+                let pass2 = runSinglePass(srcIds: pass2Wrapped, policy: policy, maxNewTokens: opts.maxNewTokens)
+                let usePass1 = pass2.earlyExit
+                return ByakaranIdResult(
+                    outIds: usePass1 ? pass1.outIds : pass2.outIds,
+                    sentProb: pass1.sentProb,
+                    maxTokProb: pass1.maxTokProb,
+                    tokErrProbs: pass1.tokErrProbs,
+                    stepPCopy: usePass1 ? pass1.stepPCopy : pass2.stepPCopy,
+                    stepTop1Margin: usePass1 ? pass1.stepTop1Margin : pass2.stepTop1Margin,
+                    earlyExit: false,
+                    passes: 2
+                )
+            }
+        }
+        return pass1
     }
 
     public func correctText(
@@ -1024,59 +1032,62 @@ public final class ByakaranModel: @unchecked Sendable {
             maxInputTokens: max(1, cfg.maxLen - 2)
         )
         let idRes = correctIds(srcIds, opts: opts)
+
+        let decoded: String
+        let dstSpans: [(Int, Int)]
         if idRes.earlyExit {
-            let final = opts.applyGuard ? ByakaranGuard.byakaranGuard(text) : text
-            return ByakaranTextResult(
-                text: final,
-                sentProb: idRes.sentProb,
-                maxTokProb: idRes.maxTokProb,
-                earlyExit: true,
-                passes: idRes.passes,
-                diffReport: nil
-            )
+            decoded = text
+            dstSpans = []
+        } else {
+            let pair = tokenizer.decodeWithSpans(idRes.outIds, skipSpecial: true)
+            decoded = pair.0
+            dstSpans = pair.1
         }
 
-        let (decodedText, dstSpans) = tokenizer.decodeWithSpans(idRes.outIds, skipSpecial: true)
-        let guarded = opts.applyGuard ? ByakaranGuard.byakaranGuard(decodedText) : decodedText
-        if !opts.verifyWordDiffs {
-            return ByakaranTextResult(
-                text: guarded,
-                sentProb: idRes.sentProb,
-                maxTokProb: idRes.maxTokProb,
-                earlyExit: false,
-                passes: idRes.passes,
-                diffReport: nil
-            )
+        let verified: String
+        let diffReport: ByakaranWordDiffReport?
+        if opts.verifyWordDiffs {
+            if idRes.earlyExit || decoded == text {
+                diffReport = ByakaranWordDiffReport.unchanged(decoded)
+                verified = decoded
+            } else {
+                let contentSrcIds = stripSpecialIds(srcIds)
+                let srcSpans = tokenizer.tokenByteSpansInText(text, contentIds: contentSrcIds)
+                let signals = ByakaranSpanSignals(
+                    srcTokenSpans: srcSpans,
+                    tokErrProbs: idRes.tokErrProbs,
+                    dstTokenSpans: dstSpans,
+                    stepPCopy: idRes.stepPCopy,
+                    stepTop1Margin: idRes.stepTop1Margin
+                )
+                let verifyOpts = ByakaranDiffVerifyOptions(
+                    protectedWords: opts.protectedWords,
+                    minSpanErrProb: opts.minSpanErrProb,
+                    minEditMargin: opts.minEditMargin,
+                    maxSpanCopyProb: opts.maxSpanCopyProb
+                )
+                let report = ByakaranDiffVerify.verifyWordDiffs(
+                    srcText: text,
+                    dstText: decoded,
+                    opts: verifyOpts,
+                    signals: signals
+                )
+                verified = report.verifiedText
+                diffReport = report
+            }
+        } else {
+            verified = decoded
+            diffReport = nil
         }
 
-        let contentSrcIds = srcIds.filter { $0 != cfg.bosId && $0 != cfg.eosId && $0 != cfg.padId }
-        let srcSpans = tokenizer.tokenByteSpansInText(text, contentIds: contentSrcIds)
-        let signals = ByakaranSpanSignals(
-            srcTokenSpans: srcSpans,
-            tokErrProbs: idRes.tokErrProbs,
-            dstTokenSpans: dstSpans,
-            stepPCopy: idRes.stepPCopy,
-            stepTop1Margin: idRes.stepTop1Margin
-        )
-        let verifyOpts = ByakaranDiffVerifyOptions(
-            protectedWords: opts.protectedWords,
-            minSpanErrProb: opts.minSpanErrProb,
-            minEditMargin: opts.minEditMargin,
-            maxSpanCopyProb: opts.maxSpanCopyProb
-        )
-        let report = ByakaranDiffVerify.verifyWordDiffs(
-            srcText: text,
-            dstText: guarded,
-            opts: verifyOpts,
-            signals: signals
-        )
+        let finalText = opts.applyGuard ? ByakaranGuard.byakaranGuard(verified) : verified
         return ByakaranTextResult(
-            text: report.verifiedText,
+            text: finalText,
             sentProb: idRes.sentProb,
             maxTokProb: idRes.maxTokProb,
-            earlyExit: false,
+            earlyExit: idRes.earlyExit,
             passes: idRes.passes,
-            diffReport: report
+            diffReport: diffReport
         )
     }
 
@@ -1143,6 +1154,11 @@ public final class ByakaranModel: @unchecked Sendable {
         )
     }
 
+    private func lookupEmb(_ tokenId: Int, _ out: inout [Float], _ outOff: Int) {
+        let idx = max(0, min(tokEmb.rows - 1, tokenId))
+        Byk4Quant.embedRow(data: file.data, wBaseOffset: tokEmb.baseOffset, dtype: tokEmb.dtype, rowIdx: idx, cols: tokEmb.cols, out: &out, outOff: outOff)
+    }
+
     // MARK: - Encoder
 
     private func encode(_ srcIds: [Int]) -> [Float] {
@@ -1159,7 +1175,7 @@ public final class ByakaranModel: @unchecked Sendable {
 
         var h = [Float](repeating: 0, count: s * d)
         for t in 0..<s {
-            Byk4Quant.embedRow(data: file.data, wBaseOffset: tokEmb.baseOffset, dtype: tokEmb.dtype, rowIdx: srcIds[t], cols: d, out: &h, outOff: t * d)
+            lookupEmb(srcIds[t], &h, t * d)
         }
 
         var norm = [Float](repeating: 0, count: d)
@@ -1228,58 +1244,65 @@ public final class ByakaranModel: @unchecked Sendable {
         let s = srcIds.count
         let d = cfg.d
 
-        var tokOut = [Float](repeating: 0, count: 1)
+        var tokLogits = [Float](repeating: 0, count: s)
+        var validIndices: [Int] = []
+        validIndices.reserveCapacity(s)
         var tokProbs: [Float] = []
         tokProbs.reserveCapacity(s)
         var maxTok: Float = 0
-
-        var meanPool = [Float](repeating: 0, count: d)
-        var maxPool = [Float](repeating: -Float.infinity, count: d)
-        var attPool = [Float](repeating: 0, count: d)
-        var weights = [Float](repeating: 0, count: s)
-        var wSum: Float = 0
-        var contentCount = 0
+        var single = [Float](repeating: 0, count: 1)
 
         for t in 0..<s {
             let id = srcIds[t]
-            let isSpecial = (id == cfg.bosId || id == cfg.eosId || id == cfg.padId)
-            tokErrHead.forward(enc, xOff: t * d, out: &tokOut, outOff: 0)
-            let p = Self.sigmoid(tokOut[0])
-            if !isSpecial {
+            tokErrHead.forward(enc, xOff: t * d, out: &single, outOff: 0)
+            let logit = single[0]
+            tokLogits[t] = logit
+            if id != cfg.padId {
+                validIndices.append(t)
+            }
+            if id != cfg.padId && id != cfg.bosId && id != cfg.eosId {
+                let p = Self.sigmoid(logit)
                 tokProbs.append(p)
                 if p > maxTok { maxTok = p }
-                weights[t] = p
-                wSum += p
-                contentCount += 1
-                for j in 0..<d {
-                    let v = enc[t * d + j]
-                    meanPool[j] += v
-                    if v > maxPool[j] { maxPool[j] = v }
-                }
             }
         }
 
-        if contentCount == 0 {
-            return (0, 0, [])
+        let validCount = validIndices.count
+        if validCount == 0 {
+            return (0, 0, tokProbs)
         }
-        let invC = 1.0 / Float(contentCount)
-        for j in 0..<d { meanPool[j] *= invC }
 
-        if wSum > 1e-6 {
-            let invW = 1.0 / wSum
-            for t in 0..<s where weights[t] > 0 {
-                let w = weights[t] * invW
-                for j in 0..<d { attPool[j] += w * enc[t * d + j] }
+        var meanPool = [Float](repeating: 0, count: d)
+        var maxPool = [Float](repeating: -Float.infinity, count: d)
+        var validLogits = [Float](repeating: 0, count: validCount)
+
+        for vi in 0..<validCount {
+            let t = validIndices[vi]
+            let hOff = t * d
+            for j in 0..<d {
+                let hv = enc[hOff + j]
+                meanPool[j] += hv
+                if hv > maxPool[j] { maxPool[j] = hv }
             }
-        } else {
-            attPool = meanPool
+            validLogits[vi] = tokLogits[t]
+        }
+        let invN = 1.0 / Float(validCount)
+        for j in 0..<d { meanPool[j] *= invN }
+
+        Self.softmaxInplace(&validLogits, validCount)
+        var errPool = [Float](repeating: 0, count: d)
+        for vi in 0..<validCount {
+            let t = validIndices[vi]
+            let w = validLogits[vi]
+            let hOff = t * d
+            for j in 0..<d { errPool[j] += w * enc[hOff + j] }
         }
 
         var feat = [Float](repeating: 0, count: 3 * d)
         for j in 0..<d {
             feat[j] = meanPool[j]
             feat[d + j] = maxPool[j]
-            feat[2 * d + j] = attPool[j]
+            feat[2 * d + j] = errPool[j]
         }
 
         var hidden = [Float](repeating: 0, count: sentErr0.rows)
@@ -1356,7 +1379,7 @@ public final class ByakaranModel: @unchecked Sendable {
         var curTok = cfg.bosId
 
         for step in 0..<maxSteps {
-            Byk4Quant.embedRow(data: file.data, wBaseOffset: tokEmb.baseOffset, dtype: tokEmb.dtype, rowIdx: curTok, cols: d, out: &x, outOff: 0)
+            lookupEmb(curTok, &x, 0)
 
             for li in 0..<cfg.nDec {
                 let layer = decLayers[li]

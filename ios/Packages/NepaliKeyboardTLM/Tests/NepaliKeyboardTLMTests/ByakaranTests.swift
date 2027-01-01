@@ -75,6 +75,63 @@ final class ByakaranTests: XCTestCase {
         XCTAssertFalse(res.earlyExit)
         XCTAssertEqual(res.tokErrProbs.count, 2)
         XCTAssertGreaterThanOrEqual(res.passes, 1)
+
+        // BOS/EOS-only input still pools non-pad tokens for sentProb, while tokErrProbs and maxTokProb stay content-only
+        let bosEosOnly = model.correctIds([2, 3], opts: ByakaranCorrectionOptions(gateOverride: ByakaranGatePolicy(mode: .sentOnly, sentThreshold: 1.1)))
+        XCTAssertTrue(bosEosOnly.earlyExit)
+        XCTAssertEqual(bosEosOnly.tokErrProbs.count, 0)
+        XCTAssertEqual(bosEosOnly.maxTokProb, 0)
+        XCTAssertGreaterThan(bosEosOnly.sentProb, 0)
+
+        // Empty input early-exits cleanly
+        let emptyRes = model.correctIds([], opts: ByakaranCorrectionOptions(gateOverride: alwaysDecode, maxPasses: 2))
+        XCTAssertTrue(emptyRes.earlyExit)
+        XCTAssertTrue(emptyRes.outIds.isEmpty)
+        XCTAssertEqual(emptyRes.passes, 1)
+    }
+
+    func testCorrectTextEarlyExitAppliesGuardAndReturnsUnchangedDiffReport() throws {
+        let modelData = try buildSyntheticModelData()
+        let model = try ByakaranModel.fromData(modelData)
+        let (byteChars, _) = ByakaranTokenizer.buildGpt2ByteTables()
+        var entries: [String] = ["[\"<unk>\", 0.0]"]
+        var seen: Set<String> = ["<unk>"]
+        for b in 0..<256 {
+            let s = String(byteChars[b])
+            if seen.insert(s).inserted {
+                let esc = s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+                entries.append("[\"\(esc)\", -10.0]")
+            }
+        }
+        let json = """
+        {
+          "pre_tokenizer": { "type": "ByteLevel", "add_prefix_space": false, "use_regex": false },
+          "decoder": { "type": "ByteLevel", "add_prefix_space": false, "use_regex": false },
+          "added_tokens": [
+            { "id": 0, "content": "<pad>", "special": true },
+            { "id": 1, "content": "<unk>", "special": true },
+            { "id": 2, "content": "<bos>", "special": true },
+            { "id": 3, "content": "<eos>", "special": true }
+          ],
+          "model": {
+            "type": "Unigram",
+            "unk_id": 1,
+            "vocab": [\(entries.joined(separator: ","))]
+          }
+        }
+        """
+        let tok = try ByakaranTokenizer.fromJsonString(json)
+        let neverDecode = ByakaranGatePolicy(mode: .sentOnly, sentThreshold: 1.1)
+        let res = model.correctText(
+            tokenizer: tok,
+            text: "  विध्यार्थी  परिक्षा|  ",
+            opts: ByakaranCorrectionOptions(gateOverride: neverDecode, applyGuard: true, verifyWordDiffs: true)
+        )
+        XCTAssertTrue(res.earlyExit)
+        XCTAssertEqual(res.text, "विद्यार्थी परीक्षा।")
+        XCTAssertNotNil(res.diffReport)
+        XCTAssertEqual(res.diffReport?.keptCount, 0)
+        XCTAssertEqual(res.diffReport?.revertedCount, 0)
     }
 
     func testConsicaTokenizerRoundtrip() throws {
