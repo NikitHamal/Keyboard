@@ -1898,12 +1898,14 @@ public final class KeyboardViewController: UIInputViewController {
     }
 
     func openHostApp(url: URL, completion: @escaping @MainActor (Bool) -> Void) {
-        let selector = NSSelectorFromString("openURL:")
         var responder: UIResponder? = self
         while let current = responder {
-            if current.responds(to: selector) {
-                _ = current.perform(selector, with: url)
-                completion(true)
+            if let application = current as? UIApplication {
+                application.open(url, options: [:]) { success in
+                    Task { @MainActor in
+                        completion(success)
+                    }
+                }
                 return
             }
             responder = current.next
