@@ -6,6 +6,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -162,11 +164,22 @@ fun VoiceSettingsScreen(
                     current.totalMb,
                 )
             },
+            waitingNetworkStatusText = { current ->
+                stringResource(
+                    R.string.voice_model_status_waiting_network,
+                    current.downloadedMb,
+                    current.totalMb,
+                )
+            },
             downloadActionLabel = stringResource(R.string.voice_model_download_action),
             errorFallbackText = stringResource(R.string.voice_status_error),
             onStartDownload = {
                 deletedNotice = false
                 runtime.startVoiceModelDownload(wifiOnly = snapshot.voiceDownloadWifiOnly)
+            },
+            onUseMobileData = {
+                deletedNotice = false
+                runtime.startVoiceModelDownload(wifiOnly = false, replaceExisting = true)
             },
             onCancelDownload = { runtime.cancelVoiceModelDownload() },
         )
@@ -205,11 +218,26 @@ fun VoiceSettingsScreen(
                     totalLabel,
                 )
             },
+            waitingNetworkStatusText = { current ->
+                val downloadedLabel = formatMb(current.downloadedBytes)
+                val totalLabel = formatMb(
+                    current.totalBytes.takeIf { it > 0L } ?: AsrModelStore.AED_SIZE_BYTES,
+                )
+                stringResource(
+                    R.string.voice_accuracy_status_waiting_network,
+                    downloadedLabel,
+                    totalLabel,
+                )
+            },
             downloadActionLabel = stringResource(R.string.voice_accuracy_download_action),
             errorFallbackText = stringResource(R.string.voice_accuracy_error_default),
             onStartDownload = {
                 aedDeletedNotice = false
                 runtime.startAedModelDownload(wifiOnly = snapshot.voiceDownloadWifiOnly)
+            },
+            onUseMobileData = {
+                aedDeletedNotice = false
+                runtime.startAedModelDownload(wifiOnly = false, replaceExisting = true)
             },
             onCancelDownload = { runtime.cancelAedModelDownload() },
             footer = {
@@ -300,7 +328,17 @@ fun VoiceSettingsScreen(
                         value = snapshot.voiceDownloadWifiOnly,
                         role = Role.Switch,
                         onValueChange = { enabled ->
-                            writer.write { it.setVoiceDownloadWifiOnly(enabled) }
+                            val currentVoiceProgress = progress
+                            val currentAedProgress = aedProgress
+                            writer.write { repo ->
+                                repo.setVoiceDownloadWifiOnly(enabled)
+                                if (shouldReenqueueOnWifiOnlyToggle(currentVoiceProgress, wifiOnlyEnabled = enabled)) {
+                                    runtime.startVoiceModelDownload(wifiOnly = enabled, replaceExisting = true)
+                                }
+                                if (shouldReenqueueOnWifiOnlyToggle(currentAedProgress, wifiOnlyEnabled = enabled)) {
+                                    runtime.startAedModelDownload(wifiOnly = enabled, replaceExisting = true)
+                                }
+                            }
                         },
                     )
                     .padding(vertical = 8.dp),
@@ -421,6 +459,16 @@ fun VoiceSettingsScreen(
 internal fun resolveAedDownloadErrorMessageRes(errorCode: VoiceErrorCode?): Int =
     errorCode?.let(::voiceErrorMessageRes) ?: R.string.voice_accuracy_error_default
 
+internal fun shouldReenqueueOnWifiOnlyToggle(
+    progress: ModelDownloadProgress,
+    wifiOnlyEnabled: Boolean,
+): Boolean = when {
+    !progress.isActive -> false
+    wifiOnlyEnabled -> true
+    else -> progress.phase == ModelDownloadPhase.ENQUEUED
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun VoiceModelDownloadCard(
     title: String,
@@ -433,9 +481,11 @@ private fun VoiceModelDownloadCard(
     wifiOnly: Boolean,
     downloadingStatusText: @Composable (ModelDownloadProgress) -> String,
     waitingWifiStatusText: @Composable (ModelDownloadProgress) -> String,
+    waitingNetworkStatusText: @Composable (ModelDownloadProgress) -> String,
     downloadActionLabel: String,
     errorFallbackText: String,
     onStartDownload: () -> Unit,
+    onUseMobileData: () -> Unit,
     onCancelDownload: () -> Unit,
     footer: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
@@ -463,10 +513,12 @@ private fun VoiceModelDownloadCard(
 
         when {
             progress.isActive -> {
-                val statusLine = if (progress.phase == ModelDownloadPhase.ENQUEUED && wifiOnly) {
-                    waitingWifiStatusText(progress)
-                } else {
-                    downloadingStatusText(progress)
+                val waitingForWifi = progress.isWaitingForWifi(wifiOnly)
+                val waitingForNetwork = progress.isWaitingForNetwork(wifiOnly)
+                val statusLine = when {
+                    waitingForWifi -> waitingWifiStatusText(progress)
+                    waitingForNetwork -> waitingNetworkStatusText(progress)
+                    else -> downloadingStatusText(progress)
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
@@ -480,21 +532,52 @@ private fun VoiceModelDownloadCard(
                             .fillMaxWidth()
                             .height(8.dp)
                             .clip(RoundedCornerShape(4.dp)),
-                        color = colors.primary,
+                        color = if (waitingForWifi || waitingForNetwork) {
+                            colors.onSurfaceVariant.copy(alpha = 0.45f)
+                        } else {
+                            colors.primary
+                        },
                         trackColor = colors.secondaryContainer,
                     )
                     Text(
-                        text = stringResource(R.string.voice_model_background_hint),
+                        text = stringResource(
+                            when {
+                                waitingForWifi -> R.string.voice_waiting_wifi_hint
+                                waitingForNetwork -> R.string.voice_waiting_network_hint
+                                else -> R.string.voice_model_background_hint
+                            },
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                     )
                 }
-                OutlinedButton(
-                    onClick = onCancelDownload,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(999.dp),
-                ) {
-                    Text(stringResource(R.string.voice_cancel_download))
+                if (waitingForWifi) {
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            onClick = onUseMobileData,
+                            shape = RoundedCornerShape(999.dp),
+                        ) {
+                            Text(stringResource(R.string.voice_use_mobile_data))
+                        }
+                        OutlinedButton(
+                            onClick = onCancelDownload,
+                            shape = RoundedCornerShape(999.dp),
+                        ) {
+                            Text(stringResource(R.string.voice_cancel_download))
+                        }
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = onCancelDownload,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(999.dp),
+                    ) {
+                        Text(stringResource(R.string.voice_cancel_download))
+                    }
                 }
             }
 

@@ -291,6 +291,7 @@ internal class VoiceTypingManager(
         totalMb: Int,
         systemFallbackAvailable: Boolean,
         waitingForWifi: Boolean = false,
+        waitingForNetwork: Boolean = false,
     ) {
         if (currentState.status != VoiceStatus.DOWNLOADING_MODEL) {
             stopInternal(
@@ -308,6 +309,7 @@ internal class VoiceTypingManager(
                 downloadedMb = downloadedMb.coerceAtLeast(0),
                 totalMb = totalMb.coerceAtLeast(1),
                 waitingForWifi = waitingForWifi,
+                waitingForNetwork = waitingForNetwork,
             ),
         )
     }

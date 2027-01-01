@@ -96,26 +96,34 @@ internal data class VoiceDownloadDisplay(
     val showWifiWaitActions: Boolean,
 )
 
-internal fun resolveVoiceDownloadDisplay(voice: VoiceTypingState): VoiceDownloadDisplay =
-    if (voice.waitingForWifi) {
-        VoiceDownloadDisplay(
-            headerRes = R.string.voice_status_waiting_wifi,
-            headerHasPercentArg = false,
-            bodyRes = R.string.voice_model_status_waiting_wifi,
-            hintRes = R.string.voice_waiting_wifi_hint,
-            mutedProgress = true,
-            showWifiWaitActions = true,
-        )
-    } else {
-        VoiceDownloadDisplay(
-            headerRes = R.string.voice_status_downloading,
-            headerHasPercentArg = true,
-            bodyRes = R.string.voice_downloading_progress,
-            hintRes = R.string.voice_downloading_hint,
-            mutedProgress = false,
-            showWifiWaitActions = false,
-        )
-    }
+internal fun resolveVoiceDownloadDisplay(voice: VoiceTypingState): VoiceDownloadDisplay = when {
+    voice.waitingForWifi -> VoiceDownloadDisplay(
+        headerRes = R.string.voice_status_waiting_wifi,
+        headerHasPercentArg = false,
+        bodyRes = R.string.voice_model_status_waiting_wifi,
+        hintRes = R.string.voice_waiting_wifi_hint,
+        mutedProgress = true,
+        showWifiWaitActions = true,
+    )
+
+    voice.waitingForNetwork -> VoiceDownloadDisplay(
+        headerRes = R.string.voice_status_waiting_network,
+        headerHasPercentArg = false,
+        bodyRes = R.string.voice_model_status_waiting_network,
+        hintRes = R.string.voice_waiting_network_hint,
+        mutedProgress = true,
+        showWifiWaitActions = false,
+    )
+
+    else -> VoiceDownloadDisplay(
+        headerRes = R.string.voice_status_downloading,
+        headerHasPercentArg = true,
+        bodyRes = R.string.voice_downloading_progress,
+        hintRes = R.string.voice_downloading_hint,
+        mutedProgress = false,
+        showWifiWaitActions = false,
+    )
+}
 
 /**
  * In-window on-device Nepali voice typing panel.
@@ -327,7 +335,7 @@ fun VoicePanel(
                                 PanelActionChip(
                                     label = stringResource(R.string.voice_open_settings),
                                     tokens = tokens,
-                                    onClick = { sink.onOpenSettings() },
+                                    onClick = { sink.onOpenVoiceSettings() },
                                     primary = false,
                                     height = tokens.toolbarHeight - 6.dp,
                                     horizontalPadding = 14.dp,

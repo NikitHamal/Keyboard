@@ -322,9 +322,16 @@ class ImeRuntime private constructor(
     fun observeAedDownload(): kotlinx.coroutines.flow.Flow<np.com.nepalikeyboard.asr.ModelDownloadProgress> =
         np.com.nepalikeyboard.asr.AedModelDownloadWorker.observeProgress(context)
 
-    /** Enqueues (or keeps) the unique WorkManager job to download the accuracy boost pack. */
-    fun startAedModelDownload(wifiOnly: Boolean = settings.current.voiceDownloadWifiOnly) {
-        np.com.nepalikeyboard.asr.AedModelDownloadWorker.enqueue(context, wifiOnly = wifiOnly)
+    /** Enqueues (or keeps/replaces) the unique WorkManager job to download the accuracy boost pack. */
+    fun startAedModelDownload(
+        wifiOnly: Boolean = settings.current.voiceDownloadWifiOnly,
+        replaceExisting: Boolean = false,
+    ) {
+        np.com.nepalikeyboard.asr.AedModelDownloadWorker.enqueue(
+            context,
+            wifiOnly = wifiOnly,
+            replaceExisting = replaceExisting,
+        )
     }
 
     /** Explicitly cancels the unique WorkManager accuracy boost download job. */

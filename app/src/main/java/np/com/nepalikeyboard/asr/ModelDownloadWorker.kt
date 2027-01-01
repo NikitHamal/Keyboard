@@ -205,18 +205,21 @@ internal class ModelDownloadWork<W : ModelDownloadWorker>(
         val reportedBytes = info.progress.getLong(KEY_DOWNLOADED_BYTES, 0L)
         val totalBytes = info.progress.getLong(KEY_TOTAL_BYTES, expectedSizeBytes)
             .takeIf { it > 0L } ?: expectedSizeBytes
+        val requiresUnmetered = resolveRequiresUnmeteredNetwork(info.constraints.requiredNetworkType)
 
         return when (info.state) {
             WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED -> ModelDownloadProgress(
                 phase = ModelDownloadPhase.ENQUEUED,
                 downloadedBytes = maxOf(reportedBytes, partialOnDisk),
                 totalBytes = totalBytes,
+                requiresUnmeteredNetwork = requiresUnmetered,
             )
 
             WorkInfo.State.RUNNING -> ModelDownloadProgress(
                 phase = ModelDownloadPhase.RUNNING,
                 downloadedBytes = maxOf(reportedBytes, partialOnDisk),
                 totalBytes = totalBytes,
+                requiresUnmeteredNetwork = requiresUnmetered,
             )
 
             WorkInfo.State.SUCCEEDED -> {
@@ -268,6 +271,12 @@ internal class ModelDownloadWork<W : ModelDownloadWorker>(
 
         fun resolveWorkPolicy(replaceExisting: Boolean): ExistingWorkPolicy =
             if (replaceExisting) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
+
+        fun resolveRequiresUnmeteredNetwork(networkType: NetworkType): Boolean? = when (networkType) {
+            NetworkType.UNMETERED -> true
+            NetworkType.NOT_REQUIRED -> null
+            else -> false
+        }
 
         fun resolveFailureErrorCode(error: Throwable): VoiceErrorCode =
             (error as? AsrDownloadException)?.errorCode ?: VoiceErrorCode.DOWNLOAD_NETWORK_ERROR

@@ -25,6 +25,9 @@ interface ImeHost {
     /** Launches the settings activity. */
     fun openSettings()
 
+    /** Launches the settings activity directly on the Voice Settings screen. */
+    fun openVoiceSettings() = openSettings()
+
     /** Applies a new keyboard height scale to the input view. */
     fun applyKeyboardHeightScale(scale: Float)
 

@@ -59,25 +59,51 @@ private enum class Tab(val label: Int, val icon: ImageVector) {
     SETTINGS(R.string.nav_settings, Icons.Rounded.Settings),
 }
 
-private enum class Detail(val label: Int) {
+internal enum class Detail(val label: Int) {
     PRACTICE(R.string.sandbox_title), GUIDE(R.string.nav_guide), LAYOUT(R.string.nav_layout),
     TYPING(R.string.nav_typing), FEEDBACK(R.string.nav_feedback), VOICE(R.string.nav_voice),
     PRIVACY(R.string.nav_privacy), ABOUT(R.string.nav_about), DIAGNOSTICS(R.string.nav_diagnostics),
 }
 
+private data class DetailRouteRequest(
+    val detail: Detail,
+    val token: Int,
+)
+
 class SettingsActivity : ComponentActivity() {
+    private var routeToken = 0
+    private var pendingDetailRoute by mutableStateOf<DetailRouteRequest?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val initialDetail = if (savedInstanceState == null) {
+            resolveInitialDetail(intent)
+        } else {
+            null
+        }
         val runtime = ImeRuntime.get(applicationContext)
         runtime.ensureLexicon()
         runtime.ensureTlm()
         setContent {
             val snapshot by runtime.settings.snapshotState.collectAsStateWithLifecycle()
             ProvideAppLocale(snapshot.appLanguage) {
-                NepaliKeyboardTheme(snapshot) { SettingsShell(snapshot) }
+                NepaliKeyboardTheme(snapshot) {
+                    SettingsShell(
+                        snapshot = snapshot,
+                        initialDetail = initialDetail,
+                        pendingDetailRoute = pendingDetailRoute,
+                    )
+                }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val target = resolveInitialDetail(intent) ?: return
+        pendingDetailRoute = DetailRouteRequest(detail = target, token = ++routeToken)
     }
 
     override fun onResume() {
@@ -90,15 +116,35 @@ class SettingsActivity : ComponentActivity() {
             }
         }
     }
+
+    companion object {
+        const val EXTRA_INITIAL_DETAIL = "np.com.nepalikeyboard.extra.INITIAL_DETAIL"
+        const val DETAIL_VOICE = "voice"
+
+        internal fun resolveInitialDetail(intent: Intent?): Detail? =
+            resolveInitialDetail(intent?.getStringExtra(EXTRA_INITIAL_DETAIL))
+
+        internal fun resolveInitialDetail(raw: String?): Detail? = when (raw) {
+            DETAIL_VOICE -> Detail.VOICE
+            else -> null
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SettingsShell(snapshot: SettingsSnapshot) {
+private fun SettingsShell(
+    snapshot: SettingsSnapshot,
+    initialDetail: Detail? = null,
+    pendingDetailRoute: DetailRouteRequest? = null,
+) {
     val writer = rememberSettingsWriter()
     val pages = rememberSaveableStateHolder()
     var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
-    var detail by rememberSaveable { mutableStateOf<Detail?>(null) }
+    var detail by rememberSaveable { mutableStateOf<Detail?>(initialDetail) }
+    LaunchedEffect(pendingDetailRoute) {
+        pendingDetailRoute?.let { detail = it.detail }
+    }
     val open: (Detail) -> Unit = { detail = it }
     val back: () -> Unit = { if (detail != null) detail = null else tab = Tab.HOME }
     BackHandler(detail != null || tab != Tab.HOME, onBack = back)
@@ -154,6 +200,9 @@ private fun SettingsShell(snapshot: SettingsSnapshot) {
                                     onOpenSettings = {
                                         detail = null
                                         tab = Tab.SETTINGS
+                                    },
+                                    onOpenVoiceSettings = {
+                                        detail = Detail.VOICE
                                     },
                                 )
                                 Detail.GUIDE -> PhoneticGuideScreen()
