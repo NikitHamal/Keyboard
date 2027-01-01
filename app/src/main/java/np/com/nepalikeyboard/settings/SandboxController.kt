@@ -401,6 +401,7 @@ class SandboxController(
     context: Context,
     private val scope: CoroutineScope,
     private val onOpenSettingsRequested: () -> Unit = {},
+    private val onOpenVoiceSettingsRequested: () -> Unit = onOpenSettingsRequested,
     private val onHideKeyboardRequested: () -> Unit = {},
 ) : KeyboardActionSink, CandidateEngine.Callback {
 
@@ -1188,6 +1189,10 @@ class SandboxController(
 
     override fun onOpenSettings() {
         onOpenSettingsRequested()
+    }
+
+    override fun onOpenVoiceSettings() {
+        onOpenVoiceSettingsRequested()
     }
 
     override fun onHideKeyboard() {

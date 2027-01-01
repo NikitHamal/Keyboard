@@ -26,9 +26,16 @@ data class ModelDownloadProgress(
     val totalBytes: Long = AsrModelStore.MODEL_SIZE_BYTES,
     val errorMessage: String? = null,
     val errorCode: VoiceErrorCode? = null,
+    val requiresUnmeteredNetwork: Boolean? = null,
 ) {
     val isActive: Boolean
         get() = phase == ModelDownloadPhase.ENQUEUED || phase == ModelDownloadPhase.RUNNING
+
+    fun isWaitingForWifi(wifiOnlyFallback: Boolean): Boolean =
+        phase == ModelDownloadPhase.ENQUEUED && (requiresUnmeteredNetwork ?: wifiOnlyFallback)
+
+    fun isWaitingForNetwork(wifiOnlyFallback: Boolean): Boolean =
+        phase == ModelDownloadPhase.ENQUEUED && !isWaitingForWifi(wifiOnlyFallback)
 
     val fraction: Float
         get() {

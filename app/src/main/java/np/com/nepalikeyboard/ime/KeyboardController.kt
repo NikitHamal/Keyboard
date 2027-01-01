@@ -2208,6 +2208,10 @@ internal class KeyboardController(
         host.openSettings()
     }
 
+    override fun onOpenVoiceSettings() {
+        host.openVoiceSettings()
+    }
+
     override fun onHideKeyboard() {
         host.hideInputView()
     }
@@ -2344,6 +2348,7 @@ internal class KeyboardController(
             phase = np.com.nepalikeyboard.asr.ModelDownloadPhase.ENQUEUED,
             downloadedBytes = initialBytes,
             totalBytes = np.com.nepalikeyboard.asr.AsrModelStore.MODEL_SIZE_BYTES,
+            requiresUnmeteredNetwork = snapshot.voiceDownloadWifiOnly,
         )
         voiceManager.showDownloadingModel(
             progress = initialProgress.fraction,
@@ -2351,6 +2356,10 @@ internal class KeyboardController(
             totalMb = initialProgress.totalMb,
             systemFallbackAvailable = fallbackAvailable,
             waitingForWifi = isVoiceDownloadWaitingForWifi(
+                progress = initialProgress,
+                wifiOnly = snapshot.voiceDownloadWifiOnly,
+            ),
+            waitingForNetwork = isVoiceDownloadWaitingForNetwork(
                 progress = initialProgress,
                 wifiOnly = snapshot.voiceDownloadWifiOnly,
             ),
@@ -2373,6 +2382,7 @@ internal class KeyboardController(
             phase = np.com.nepalikeyboard.asr.ModelDownloadPhase.ENQUEUED,
             downloadedBytes = initialBytes,
             totalBytes = np.com.nepalikeyboard.asr.AsrModelStore.MODEL_SIZE_BYTES,
+            requiresUnmeteredNetwork = false,
         )
         voiceManager.showDownloadingModel(
             progress = initialProgress.fraction,
@@ -2380,6 +2390,7 @@ internal class KeyboardController(
             totalMb = initialProgress.totalMb,
             systemFallbackAvailable = fallbackAvailable,
             waitingForWifi = false,
+            waitingForNetwork = true,
         )
         runtime.startVoiceModelDownload(wifiOnly = false, replaceExisting = true)
     }
@@ -2463,6 +2474,7 @@ internal class KeyboardController(
                     totalMb = action.totalMb,
                     systemFallbackAvailable = fallbackAvailable,
                     waitingForWifi = action.waitingForWifi,
+                    waitingForNetwork = action.waitingForNetwork,
                 )
             }
 
@@ -2503,6 +2515,10 @@ internal class KeyboardController(
                     totalMb = voiceDownloadProgress.totalMb,
                     systemFallbackAvailable = fallbackAvailable,
                     waitingForWifi = isVoiceDownloadWaitingForWifi(
+                        progress = voiceDownloadProgress,
+                        wifiOnly = effectiveVoiceDownloadWifiOnly(),
+                    ),
+                    waitingForNetwork = isVoiceDownloadWaitingForNetwork(
                         progress = voiceDownloadProgress,
                         wifiOnly = effectiveVoiceDownloadWifiOnly(),
                     ),
@@ -3453,6 +3469,7 @@ internal class KeyboardController(
                 val downloadedMb: Int,
                 val totalMb: Int,
                 val waitingForWifi: Boolean,
+                val waitingForNetwork: Boolean = false,
             ) : VoiceDownloadAction
 
             data object StartVoice : VoiceDownloadAction
@@ -3467,7 +3484,12 @@ internal class KeyboardController(
         internal fun isVoiceDownloadWaitingForWifi(
             progress: np.com.nepalikeyboard.asr.ModelDownloadProgress,
             wifiOnly: Boolean,
-        ): Boolean = progress.phase == np.com.nepalikeyboard.asr.ModelDownloadPhase.ENQUEUED && wifiOnly
+        ): Boolean = progress.isWaitingForWifi(wifiOnly)
+
+        internal fun isVoiceDownloadWaitingForNetwork(
+            progress: np.com.nepalikeyboard.asr.ModelDownloadProgress,
+            wifiOnly: Boolean,
+        ): Boolean = progress.isWaitingForNetwork(wifiOnly)
 
         internal fun resolveVoiceDownloadAction(
             previous: np.com.nepalikeyboard.asr.ModelDownloadProgress,
@@ -3483,6 +3505,7 @@ internal class KeyboardController(
                 downloadedMb = progress.downloadedMb,
                 totalMb = progress.totalMb,
                 waitingForWifi = isVoiceDownloadWaitingForWifi(progress, wifiOnly),
+                waitingForNetwork = isVoiceDownloadWaitingForNetwork(progress, wifiOnly),
             )
 
             np.com.nepalikeyboard.asr.ModelDownloadPhase.SUCCEEDED -> {
