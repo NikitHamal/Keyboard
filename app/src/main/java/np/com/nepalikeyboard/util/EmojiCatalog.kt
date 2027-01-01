@@ -741,6 +741,32 @@ object EmojiCatalog {
     /** Flat catalog used by the search field. Built once, never mutated. */
     val all: List<EmojiEntry> = byCategory.values.flatten()
 
+    private val entryByEmoji: Map<String, EmojiEntry> by lazy {
+        val map = HashMap<String, EmojiEntry>(all.size * 2)
+        for (entry in all) {
+            map.putIfAbsent(entry.emoji, entry)
+        }
+        map
+    }
+
+    /**
+     * Resolves the catalog [EmojiEntry] for [emoji] so callers such as recent-emoji lists
+     * inherit English/Nepali keywords for [labelFor].
+     *
+     * For skin-tone-tinted variants not stored directly in [all], normalizes to the base
+     * emoji to recover its catalog keywords while preserving [emoji] on the returned entry.
+     */
+    fun entryFor(emoji: String): EmojiEntry {
+        entryByEmoji[emoji]?.let { return it }
+        val baseEmoji = skinToneVariants(emoji).firstOrNull()
+        if (baseEmoji != null && baseEmoji != emoji) {
+            entryByEmoji[baseEmoji]?.let { baseEntry ->
+                return EmojiEntry(emoji = emoji, keywords = baseEntry.keywords)
+            }
+        }
+        return EmojiEntry(emoji = emoji, keywords = emoji)
+    }
+
     /**
      * Keyword search. Case-insensitive substring match over the keyword blob,
      * which contains English and Nepali terms, so "माया", "love" and "heart" all
