@@ -924,6 +924,7 @@ private let NASAL_RE = compileRegex("an[sjd]")
 private let NASAL_CLUSTER_RE = compileRegex("m[kgcjtdnpbsh]")
 private let LONG_VOWEL_HINTS = ["ii", "ee", "oo", "uu", "ng"]
 private let HRU_RE = compileRegex("हरु(लाई|मा|को|का|की|ले|बाट|सँग|सित|देखि|सम्म|प्रति)?$")
+private let UNCHH_RE = compileRegex("उन्छ(ु|ौ|न्|िन्|स्|ौं|ौँ)?$")
 private let HRU_ENDS = ["hru", "hrule", "hrulai", "hruko", "hruma", "hrubata"]
 private let MYE_RE = compileRegex("^(.*(?:[ािीुू]|[गभआ]))ये(र|को|का|की|कै|न|पछि|मा|छ|थियो|)$")
 private let IRAHE_RE = compileRegex("^(.*िरहे)(छ|छु|छौ|छौं|छौँ)$")
@@ -1165,6 +1166,7 @@ private let FSM_OK: [UInt8: Set<UInt8>] = [
 
 public func fsmOk(_ w: String) -> Bool {
     var p = UInt8(ascii: "^")
+    var prevVf = 0
     for c in w.unicodeScalars {
         let k: UInt8
         if FSM_CONS.contains(c) { k = UInt8(ascii: "C") }
@@ -1177,6 +1179,27 @@ public func fsmOk(_ w: String) -> Bool {
         else if c == "़" { k = UInt8(ascii: "Z") }
         else { k = UInt8(ascii: "O") }
         guard let allowed = FSM_OK[p], allowed.contains(k) else { return false }
+        let vf: Int
+        switch c {
+        case "अ": vf = 1
+        case "इ", "ई": vf = 2
+        case "उ", "ऊ": vf = 3
+        case "ऋ": vf = 4
+        case "ए", "ऐ": vf = 5
+        case "ओ", "औ", "ऑ": vf = 6
+        default: vf = 0
+        }
+        if vf != 0 {
+            if vf == prevVf { return false }
+            prevVf = vf
+        } else if c == "आ" {
+            if prevVf == 7 { return false }
+            prevVf = (prevVf == 8) ? 7 : 8
+        } else if k == UInt8(ascii: "N") {
+            if prevVf == 8 { prevVf = 7 }
+        } else {
+            prevVf = 0
+        }
         p = k
     }
     return p != UInt8(ascii: "^")
@@ -1326,7 +1349,7 @@ public final class HybridEngine {
         return bestSr.isEmpty ? nil : (bestStem, bestSd)
     }
 
-    private func lexCands(_ roman: String) -> OrderedMap<String, (String, Int)> {
+    internal func lexCands(_ roman: String) -> OrderedMap<String, (String, Int)> {
         var out = OrderedMap<String, (String, Int)>()
         let k = TlmKeys.rkey(roman)
         let rl = asciiLower(roman)
@@ -1369,9 +1392,14 @@ public final class HybridEngine {
                 for w in lexicon.nnWords(for: TlmKeys.nokey(sk), limit: 2) where !stems.contains(w) {
                     stems.append(w)
                 }
+                let srk = TlmKeys.rkey(sr)
                 let promoteDirect = !dirStems.isEmpty && stemR.scalarCount >= 3 && direct[rl] == nil && topLexFreq < 100
                 for st in stems {
                     if join.contains(st) { continue }
+                    if (sd.scalarStarts(with: "हरू") && (st.scalarEnds(with: "हरू") || st.scalarEnds(with: "हरु"))) ||
+                        (st.scalarEnds(with: sd) && (srk.isEmpty || !sk.scalarEnds(with: srk))) {
+                        continue
+                    }
                     let w = st + sd
                     if promoteDirect, let dirIdx = dirStems.firstIndex(of: st) {
                         if let existing = out[w] {
@@ -1395,7 +1423,7 @@ public final class HybridEngine {
         return out
     }
 
-    private func comp2Cands(_ roman: String) -> OrderedMap<String, (String, Int)> {
+    internal func comp2Cands(_ roman: String) -> OrderedMap<String, (String, Int)> {
         let rl = asciiLower(roman)
         var out = OrderedMap<String, (String, Int)>()
         let len = rl.scalarCount
@@ -1409,7 +1437,7 @@ public final class HybridEngine {
                 for y in ys where y.scalarCount >= 2 {
                     let mf = min(lexicon.frequency(of: x) ?? 0, lexicon.frequency(of: y) ?? 0)
                     let xy = x + y
-                    if mf >= COMP2_MIN_FREQ && !out.contains(xy) {
+                    if mf >= COMP2_MIN_FREQ && !out.contains(xy) && fsmOk(xy) {
                         out[xy] = ("comp2", mf)
                     }
                 }
@@ -1418,7 +1446,7 @@ public final class HybridEngine {
         return out
     }
 
-    private func canon(_ n0: String, _ kind: String, _ w: String = "", _ lp: Double = -99.0) -> String {
+    internal func canon(_ n0: String, _ kind: String, _ w: String = "", _ lp: Double = -99.0) -> String {
         if kind == "keep_comp" || kind == "direct" { return n0 }
         if n0 == "गरो" { return "गाह्रो" }
         let ns0 = n0 as NSString
@@ -1428,7 +1456,7 @@ public final class HybridEngine {
         }
         let wl = w.lowercased()
         if wl == "sorry" && n0 == "सोरी" { return "सरी" }
-        var n = n0.scalarEnds(with: "उन्छु") ? n0.dropLastScalars(4) + "उँछु" : n0
+        var n = n0.scalarContains("उन्छ") ? regexReplace(UNCHH_RE, n0, "उँछ$1") : n0
         if n.scalarStarts(with: "तपाईँ") { return "तपाईं" + n.scalarSubstring(from: 5) }
         if n.scalarStarts(with: "तपाई") && !n.scalarStarts(with: "तपाईं") && !n.scalarStarts(with: "तपाईँ") {
             return "तपाईं" + n.scalarSubstring(from: 4)
