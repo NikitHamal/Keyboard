@@ -38,6 +38,7 @@ final class DictationSessionController: ObservableObject {
     @Published var activeRecognizerLocaleIdentifier: String? = nil
     @Published var isUsingFallbackLocale: Bool = false
     @Published var didCopyTranscript: Bool = false
+    @Published var isFullAccessVerified: Bool = false
 
     private let handoffStore: DictationHandoffStore
     private let preferences: KeyboardPreferences
@@ -47,6 +48,7 @@ final class DictationSessionController: ObservableObject {
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
     private var speechRecognizer: SFSpeechRecognizer?
+    private var startTask: Task<Void, Never>?
     private var copyResetTask: Task<Void, Never>?
 
     var activeLocaleDisplayName: String {
@@ -62,6 +64,7 @@ final class DictationSessionController: ObservableObject {
     ) {
         self.handoffStore = handoffStore
         self.preferences = preferences
+        self.isFullAccessVerified = handoffStore.isFullAccessVerified
         self.loadedChatKeepEnabled = preferences.chatKeepEnabled
         self.postprocessor = DictationEnglishKeepPostprocessor.loadFromBundle(
             bundle: .main,
@@ -69,8 +72,18 @@ final class DictationSessionController: ObservableObject {
         )
     }
 
+    func refreshFullAccessStatus() {
+        let verified = handoffStore.isFullAccessVerified
+        if isFullAccessVerified != verified {
+            isFullAccessVerified = verified
+        }
+    }
+
     func startDictation() {
+        startTask?.cancel()
+        startTask = nil
         stopAudioAndRecognition()
+        refreshFullAccessStatus()
         refreshChatKeepPreferenceIfNeeded()
         resetCopyFeedback()
         rawTranscript = ""
@@ -81,26 +94,31 @@ final class DictationSessionController: ObservableObject {
         isUsingFallbackLocale = false
         phase = .requestingPermission
 
-        Task {
-            let speechGranted = await requestSpeechAuthorization()
+        startTask = Task { [weak self] in
+            guard let self else { return }
+            let speechGranted = await self.requestSpeechAuthorization()
+            guard !Task.isCancelled else { return }
             guard speechGranted else {
-                handoffStore.updateSessionState(.error)
-                phase = .permissionDenied("Allow Speech Recognition in iOS Settings to dictate in Nepali.")
+                self.handoffStore.updateSessionState(.error)
+                self.phase = .permissionDenied("Allow Speech Recognition in iOS Settings to dictate in Nepali.")
                 return
             }
 
-            let micGranted = await requestMicrophonePermission()
+            let micGranted = await self.requestMicrophonePermission()
+            guard !Task.isCancelled else { return }
             guard micGranted else {
-                handoffStore.updateSessionState(.error)
-                phase = .permissionDenied("Allow Microphone access in iOS Settings to start voice dictation.")
+                self.handoffStore.updateSessionState(.error)
+                self.phase = .permissionDenied("Allow Microphone access in iOS Settings to start voice dictation.")
                 return
             }
 
-            beginRecognitionSession()
+            self.beginRecognitionSession()
         }
     }
 
     func stopListening() {
+        startTask?.cancel()
+        startTask = nil
         stopAudioAndRecognition()
         if phase == .listening {
             phase = .idle
@@ -109,7 +127,15 @@ final class DictationSessionController: ObservableObject {
 
     @discardableResult
     func saveForKeyboardInsertion() -> Bool {
+        startTask?.cancel()
+        startTask = nil
         stopAudioAndRecognition()
+        refreshFullAccessStatus()
+        guard isFullAccessVerified else {
+            handoffStore.clearPendingTranscript()
+            phase = .idle
+            return false
+        }
         let finalText = displayTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !finalText.isEmpty else {
             handoffStore.clearPendingTranscript()
@@ -142,6 +168,8 @@ final class DictationSessionController: ObservableObject {
     }
 
     func cancelSession() {
+        startTask?.cancel()
+        startTask = nil
         stopAudioAndRecognition()
         resetCopyFeedback()
         handoffStore.clearPendingTranscript()
@@ -353,8 +381,16 @@ final class DictationSessionController: ObservableObject {
 
 struct DictationView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var controller = DictationSessionController()
+    @State private var handledRequestID: UInt64 = 0
     let autoStart: Bool
+    let dictationRequestID: UInt64
+
+    init(autoStart: Bool, dictationRequestID: UInt64 = 0) {
+        self.autoStart = autoStart
+        self.dictationRequestID = dictationRequestID
+    }
 
     var body: some View {
         NavigationStack {
@@ -393,8 +429,20 @@ struct DictationView: View {
             }
         }
         .onAppear {
+            controller.refreshFullAccessStatus()
             if autoStart {
+                handledRequestID = dictationRequestID
                 controller.startDictation()
+            }
+        }
+        .onChange(of: dictationRequestID) { newRequestID in
+            guard newRequestID != 0, newRequestID != handledRequestID else { return }
+            handledRequestID = newRequestID
+            controller.startDictation()
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase == .active {
+                controller.refreshFullAccessStatus()
             }
         }
         .onDisappear {
@@ -463,8 +511,9 @@ struct DictationView: View {
         !controller.displayTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    private var copyTranscriptButton: some View {
-        Button {
+    @ViewBuilder
+    private func copyTranscriptButton(prominent: Bool = false) -> some View {
+        let button = Button {
             _ = controller.copyTranscriptToPasteboard()
         } label: {
             Label(
@@ -475,9 +524,29 @@ struct DictationView: View {
             .minimumScaleFactor(0.85)
             .frame(maxWidth: .infinity)
         }
-        .buttonStyle(.bordered)
         .tint(.teal)
         .disabled(!hasTranscript)
+
+        if prominent {
+            button.buttonStyle(.borderedProminent)
+        } else {
+            button.buttonStyle(.bordered)
+        }
+    }
+
+    private var openSettingsButton: some View {
+        Button {
+            if let url = URL(string: UIApplication.openSettingsURLString) {
+                UIApplication.shared.open(url)
+            }
+        } label: {
+            Label("Open iOS Settings", systemImage: "gear")
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+        .tint(.teal)
     }
 
     @ViewBuilder
@@ -503,13 +572,26 @@ struct DictationView: View {
 
         case .saved:
             VStack(spacing: 10) {
-                Label("Ready to insert! Return to your app and tap Insert on the keyboard banner, or copy below.", systemImage: "checkmark.circle.fill")
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(.teal)
-                    .multilineTextAlignment(.center)
+                if controller.isFullAccessVerified {
+                    Label("Ready to insert! Return to your app and tap Insert on the keyboard banner, or copy below.", systemImage: "checkmark.circle.fill")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.teal)
+                        .multilineTextAlignment(.center)
 
-                copyTranscriptButton
-                    .controlSize(.large)
+                    copyTranscriptButton(prominent: false)
+                        .controlSize(.large)
+                } else {
+                    Text("Allow Full Access in iOS Settings → General → Keyboard → Keyboards → Nepali Keyboard for one-tap keyboard insertion, or copy your transcript below.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+
+                    copyTranscriptButton(prominent: true)
+                        .controlSize(.large)
+
+                    openSettingsButton
+                        .controlSize(.large)
+                }
 
                 HStack(spacing: 12) {
                     Button {
@@ -553,53 +635,84 @@ struct DictationView: View {
                     .tint(.red)
                     .controlSize(.large)
 
-                    HStack(spacing: 12) {
+                    if controller.isFullAccessVerified {
+                        HStack(spacing: 12) {
+                            Button {
+                                _ = controller.saveForKeyboardInsertion()
+                            } label: {
+                                Label("Send to Keyboard", systemImage: "arrow.uturn.left.circle.fill")
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.teal)
+                            .controlSize(.large)
+                            .disabled(!hasTranscript)
+
+                            copyTranscriptButton(prominent: false)
+                                .controlSize(.large)
+                        }
+                    } else {
+                        copyTranscriptButton(prominent: true)
+                            .controlSize(.large)
+                    }
+                } else if hasTranscript {
+                    if controller.isFullAccessVerified {
+                        Text("Full Access enables one-tap Insert in your keyboard, or copy below anytime.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+
                         Button {
                             _ = controller.saveForKeyboardInsertion()
                         } label: {
                             Label("Send to Keyboard", systemImage: "arrow.uturn.left.circle.fill")
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.8)
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
                         .tint(.teal)
                         .controlSize(.large)
-                        .disabled(!hasTranscript)
 
-                        copyTranscriptButton
+                        HStack(spacing: 12) {
+                            copyTranscriptButton(prominent: false)
+                                .controlSize(.large)
+
+                            Button {
+                                controller.startDictation()
+                            } label: {
+                                Label("Dictate Again", systemImage: "mic.fill")
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
                             .controlSize(.large)
-                    }
-                } else if hasTranscript {
-                    Text("Full Access enables one-tap Insert in your keyboard, or copy below anytime.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-
-                    Button {
-                        _ = controller.saveForKeyboardInsertion()
-                    } label: {
-                        Label("Send to Keyboard", systemImage: "arrow.uturn.left.circle.fill")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.teal)
-                    .controlSize(.large)
-
-                    HStack(spacing: 12) {
-                        copyTranscriptButton
-                            .controlSize(.large)
-
-                        Button {
-                            controller.startDictation()
-                        } label: {
-                            Label("Dictate Again", systemImage: "mic.fill")
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
-                                .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.large)
+                    } else {
+                        Text("Allow Full Access in iOS Settings → General → Keyboard → Keyboards → Nepali Keyboard for one-tap keyboard insertion, or copy your transcript below.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+
+                        copyTranscriptButton(prominent: true)
+                            .controlSize(.large)
+
+                        HStack(spacing: 12) {
+                            openSettingsButton
+                                .controlSize(.large)
+
+                            Button {
+                                controller.startDictation()
+                            } label: {
+                                Label("Dictate Again", systemImage: "mic.fill")
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.large)
+                        }
                     }
                 } else {
                     Button {
@@ -661,7 +774,9 @@ struct DictationView: View {
             }
             return "Listening (नेपाली)…"
         case .saved:
-            return "Transcript Saved for Keyboard"
+            return controller.isFullAccessVerified
+                ? "Transcript Saved for Keyboard"
+                : "Full Access Required for Insert"
         case .permissionDenied:
             return "Permission Needed"
         case .error:
@@ -679,6 +794,12 @@ struct DictationView: View {
                 ? "On-device Nepali recognition active."
                 : "Speak naturally in Nepali or Nepanglish."
         case .idle where hasTranscript:
+            if !controller.isFullAccessVerified {
+                if controller.isUsingFallbackLocale {
+                    return "Captured with \(controller.activeLocaleDisplayName) fallback (ne-NP unavailable). Copy below, or enable Full Access in Settings for keyboard insert."
+                }
+                return "Copy your transcript below, or enable Full Access in iOS Settings for one-tap keyboard insertion."
+            }
             if controller.isUsingFallbackLocale {
                 return "Nepali (ne-NP) was unavailable; captured with \(controller.activeLocaleDisplayName) fallback. Ready to insert or copy."
             }
@@ -686,6 +807,9 @@ struct DictationView: View {
                 ? "On-device Nepali recognition complete. Ready for keyboard insert or copy."
                 : "Nepali recognition complete. Ready for keyboard insert or copy."
         case .saved:
+            if !controller.isFullAccessVerified {
+                return "Copy your transcript below, or enable Full Access in iOS Settings for one-tap keyboard insertion."
+            }
             if controller.isUsingFallbackLocale {
                 return "Captured with \(controller.activeLocaleDisplayName) fallback (ne-NP unavailable). Switch back to insert or copy below."
             }

@@ -315,7 +315,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
     private let englishChecker = EnglishTextCheckerEngine()
     private let preferences: KeyboardPreferences
     private let personalDictionary: PersonalDictionaryStore
-    private let dictationStore = DictationHandoffStore()
+    private lazy var dictationStore = DictationHandoffStore()
     private let haptics: KeyboardHaptics
     private var supplementaryLexicon: SupplementaryLexiconIndex = .empty
     private var textReplacementUndo = TextReplacementUndoTracker()
@@ -494,7 +494,15 @@ final class KeyboardExtensionViewModel: ObservableObject {
         }
     }
 
-    func refreshPendingDictation() {
+    func refreshPendingDictation(hasFullAccess explicitFullAccess: Bool? = nil) {
+        let effectiveFullAccess = explicitFullAccess ?? hasFullAccess
+        guard effectiveFullAccess else {
+            if pendingDictationTranscript != nil {
+                pendingDictationTranscript = nil
+            }
+            return
+        }
+        dictationStore.recordFullAccessVerified()
         let pending = dictationStore.pendingTranscript()
         if pendingDictationTranscript != pending {
             pendingDictationTranscript = pending
@@ -509,6 +517,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         if isSettingsOpen {
             isSettingsOpen = false
         }
+        showClipboardSetupHint = false
         guard hasFullAccess else {
             showDictationSetupHint = true
             return
@@ -517,16 +526,29 @@ final class KeyboardExtensionViewModel: ObservableObject {
             commitCurrent(trailing: "")
         }
         showDictationSetupHint = false
+        dictationStore.recordFullAccessVerified()
         dictationStore.markDictationRequested()
-        let launched = controller?.openHostApp(url: DictationHandoffStore.dictateURL) ?? false
-        if !launched {
+        guard let controller else {
             showDictationSetupHint = true
+            return
+        }
+        controller.openHostApp(url: DictationHandoffStore.dictateURL) { [weak self] launched in
+            guard let self else { return }
+            if !launched {
+                self.showClipboardSetupHint = false
+                self.showDictationSetupHint = true
+            }
         }
     }
 
     func insertPendingDictation() {
         haptics.keyPressed()
-        let consumed = dictationStore.consumePendingTranscript() ?? pendingDictationTranscript
+        let consumed: DictationPendingTranscript?
+        if hasFullAccess {
+            consumed = dictationStore.consumePendingTranscript() ?? pendingDictationTranscript
+        } else {
+            consumed = pendingDictationTranscript
+        }
         pendingDictationTranscript = nil
         showDictationSetupHint = false
         guard let payload = consumed else { return }
@@ -538,7 +560,9 @@ final class KeyboardExtensionViewModel: ObservableObject {
     }
 
     func dismissPendingDictation() {
-        dictationStore.clearPendingTranscript()
+        if hasFullAccess {
+            dictationStore.clearPendingTranscript()
+        }
         pendingDictationTranscript = nil
     }
 
@@ -1073,10 +1097,13 @@ final class KeyboardExtensionViewModel: ObservableObject {
             profile: profile,
             ergonomics: ergonomics,
             refreshPreferences: { fullAccess in
+                if hasFullAccess != fullAccess {
+                    hasFullAccess = fullAccess
+                }
                 reloadPreferences(hasFullAccess: fullAccess)
             },
             refreshPendingDictation: {
-                refreshPendingDictation()
+                refreshPendingDictation(hasFullAccess: newHasFullAccess)
             }
         )
         if action.showGlobeKeyChanged && showGlobeKey != newShowGlobeKey {
@@ -1870,21 +1897,28 @@ public final class KeyboardViewController: UIInputViewController {
         )
     }
 
-    @discardableResult
-    func openHostApp(url: URL) -> Bool {
+    func openHostApp(url: URL, completion: @escaping @MainActor (Bool) -> Void) {
         var responder: UIResponder? = self
         while let current = responder {
             if let application = current as? UIApplication {
-                application.open(url, options: [:], completionHandler: nil)
-                return true
+                application.open(url, options: [:]) { success in
+                    Task { @MainActor in
+                        completion(success)
+                    }
+                }
+                return
             }
             responder = current.next
         }
         if let context = extensionContext {
-            context.open(url, completionHandler: nil)
-            return true
+            context.open(url) { success in
+                Task { @MainActor in
+                    completion(success)
+                }
+            }
+            return
         }
-        return false
+        completion(false)
     }
 
     func attachGlobeTarget(to button: UIButton) {

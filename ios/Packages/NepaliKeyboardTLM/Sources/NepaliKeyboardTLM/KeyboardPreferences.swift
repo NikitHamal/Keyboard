@@ -29,6 +29,15 @@ public final class KeyboardPreferences: ObservableObject {
     public static let defaultLanguageModeKey = "nepali_keyboard_default_language_mode"
     public static let recentEmojisKey = "nepali_keyboard_recent_emojis"
     public static let maxRecentEmojis = 32
+    private static let pendingLocalMigrationKeysKey = "nepali_keyboard_pending_local_migration_keys"
+    private static let scalarPreferenceKeys: [String] = [
+        themeKey,
+        padayogKey,
+        chatKeepKey,
+        hapticsKey,
+        devanagariNumeralsKey,
+        defaultLanguageModeKey,
+    ]
 
     /// Resolves the `UserDefaults` backing store for the current Full Access state.
     /// When `hasFullAccess` is `false`, always returns `UserDefaults.standard` (the extension's
@@ -45,6 +54,7 @@ public final class KeyboardPreferences: ObservableObject {
     }
 
     private var defaults: UserDefaults
+    private var localDefaults: UserDefaults
     private let usesExplicitDefaults: Bool
     private let defaultsResolver: (Bool) -> UserDefaults
     private var resolvedFullAccess: Bool?
@@ -57,62 +67,67 @@ public final class KeyboardPreferences: ObservableObject {
     @Published public var theme: KeyboardTheme {
         didSet {
             guard !isReloading else { return }
-            defaults.set(theme.rawValue, forKey: Self.themeKey)
+            persistValue(theme.rawValue, forKey: Self.themeKey)
         }
     }
 
     @Published public var joinPadayog: Bool {
         didSet {
             guard !isReloading else { return }
-            defaults.set(joinPadayog, forKey: Self.padayogKey)
+            persistValue(joinPadayog, forKey: Self.padayogKey)
         }
     }
 
     @Published public var chatKeepEnabled: Bool {
         didSet {
             guard !isReloading else { return }
-            defaults.set(chatKeepEnabled, forKey: Self.chatKeepKey)
+            persistValue(chatKeepEnabled, forKey: Self.chatKeepKey)
         }
     }
 
     @Published public var hapticsEnabled: Bool {
         didSet {
             guard !isReloading else { return }
-            defaults.set(hapticsEnabled, forKey: Self.hapticsKey)
+            persistValue(hapticsEnabled, forKey: Self.hapticsKey)
         }
     }
 
     @Published public var devanagariNumerals: Bool {
         didSet {
             guard !isReloading else { return }
-            defaults.set(devanagariNumerals, forKey: Self.devanagariNumeralsKey)
+            persistValue(devanagariNumerals, forKey: Self.devanagariNumeralsKey)
         }
     }
 
     @Published public var defaultLanguageMode: InputLanguageMode {
         didSet {
             guard !isReloading else { return }
-            defaults.set(defaultLanguageMode.rawValue, forKey: Self.defaultLanguageModeKey)
+            persistValue(defaultLanguageMode.rawValue, forKey: Self.defaultLanguageModeKey)
         }
     }
 
     @Published public var recentEmojis: [String] {
         didSet {
             guard !isReloading else { return }
-            defaults.set(recentEmojis, forKey: Self.recentEmojisKey)
+            persistValue(recentEmojis, forKey: Self.recentEmojisKey)
         }
     }
 
     private init(
         defaults: UserDefaults,
+        localDefaults: UserDefaults,
         usesExplicitDefaults: Bool,
         resolvedFullAccess: Bool?,
         defaultsResolver: @escaping (Bool) -> UserDefaults
     ) {
         self.defaults = defaults
+        self.localDefaults = localDefaults
         self.usesExplicitDefaults = usesExplicitDefaults
         self.resolvedFullAccess = resolvedFullAccess
         self.defaultsResolver = defaultsResolver
+        if !usesExplicitDefaults, resolvedFullAccess == true {
+            Self.migrateLocalDefaultsToAppGroup(from: localDefaults, to: defaults)
+        }
         self.theme = Self.readTheme(from: defaults)
         self.joinPadayog = Self.readJoinPadayog(from: defaults)
         self.chatKeepEnabled = Self.readChatKeepEnabled(from: defaults)
@@ -125,6 +140,7 @@ public final class KeyboardPreferences: ObservableObject {
     public convenience init(defaults: UserDefaults) {
         self.init(
             defaults: defaults,
+            localDefaults: defaults,
             usesExplicitDefaults: true,
             resolvedFullAccess: nil,
             defaultsResolver: Self.resolvedDefaults(hasFullAccess:)
@@ -134,16 +150,21 @@ public final class KeyboardPreferences: ObservableObject {
     public convenience init(hasFullAccess: Bool = false) {
         self.init(
             hasFullAccess: hasFullAccess,
+            localDefaults: .standard,
             defaultsResolver: Self.resolvedDefaults(hasFullAccess:)
         )
     }
 
     internal convenience init(
         hasFullAccess: Bool,
+        localDefaults: UserDefaults? = nil,
         defaultsResolver: @escaping (Bool) -> UserDefaults
     ) {
+        let resolved = defaultsResolver(hasFullAccess)
+        let resolvedLocal = localDefaults ?? (hasFullAccess ? .standard : resolved)
         self.init(
-            defaults: defaultsResolver(hasFullAccess),
+            defaults: resolved,
+            localDefaults: resolvedLocal,
             usesExplicitDefaults: false,
             resolvedFullAccess: hasFullAccess,
             defaultsResolver: defaultsResolver
@@ -164,7 +185,13 @@ public final class KeyboardPreferences: ObservableObject {
 
     public func reload(hasFullAccess: Bool? = nil) {
         if !usesExplicitDefaults, let hasFullAccess, resolvedFullAccess != hasFullAccess {
-            defaults = defaultsResolver(hasFullAccess)
+            let nextDefaults = defaultsResolver(hasFullAccess)
+            if hasFullAccess {
+                Self.migrateLocalDefaultsToAppGroup(from: localDefaults, to: nextDefaults)
+            } else {
+                localDefaults = nextDefaults
+            }
+            defaults = nextDefaults
             resolvedFullAccess = hasFullAccess
         }
         let nextTheme = Self.readTheme(from: defaults)
@@ -197,6 +224,81 @@ public final class KeyboardPreferences: ObservableObject {
         if recentEmojis != nextRecentEmojis {
             recentEmojis = nextRecentEmojis
         }
+    }
+
+    private func persistValue(_ value: Any, forKey key: String) {
+        defaults.set(value, forKey: key)
+        guard !usesExplicitDefaults else { return }
+        if resolvedFullAccess == true {
+            if localDefaults !== defaults {
+                localDefaults.set(value, forKey: key)
+            }
+            Self.clearPendingLocalMigrationKey(key, in: localDefaults)
+        } else {
+            Self.recordPendingLocalMigrationKey(key, in: localDefaults)
+        }
+    }
+
+    private static func recordPendingLocalMigrationKey(_ key: String, in localDefaults: UserDefaults) {
+        var pending = Set(localDefaults.stringArray(forKey: pendingLocalMigrationKeysKey) ?? [])
+        if pending.insert(key).inserted {
+            localDefaults.set(Array(pending), forKey: pendingLocalMigrationKeysKey)
+        }
+    }
+
+    private static func clearPendingLocalMigrationKey(_ key: String, in localDefaults: UserDefaults) {
+        guard var pending = localDefaults.stringArray(forKey: pendingLocalMigrationKeysKey) else {
+            return
+        }
+        pending.removeAll { $0 == key }
+        if pending.isEmpty {
+            localDefaults.removeObject(forKey: pendingLocalMigrationKeysKey)
+        } else {
+            localDefaults.set(pending, forKey: pendingLocalMigrationKeysKey)
+        }
+    }
+
+    private static func migrateLocalDefaultsToAppGroup(
+        from localDefaults: UserDefaults,
+        to groupDefaults: UserDefaults
+    ) {
+        guard localDefaults !== groupDefaults else { return }
+        let pendingKeys = Set(localDefaults.stringArray(forKey: pendingLocalMigrationKeysKey) ?? [])
+
+        for key in scalarPreferenceKeys {
+            guard let localValue = localDefaults.object(forKey: key) else { continue }
+            if groupDefaults.object(forKey: key) == nil || pendingKeys.contains(key) {
+                groupDefaults.set(localValue, forKey: key)
+            }
+        }
+
+        let localEmojis = readRecentEmojis(from: localDefaults)
+        let groupEmojis = readRecentEmojis(from: groupDefaults)
+        if !localEmojis.isEmpty || !groupEmojis.isEmpty {
+            let merged = mergeRecentEmojis(primary: localEmojis, secondary: groupEmojis)
+            if merged != groupEmojis {
+                groupDefaults.set(merged, forKey: recentEmojisKey)
+            }
+            if merged != localEmojis {
+                localDefaults.set(merged, forKey: recentEmojisKey)
+            }
+        }
+
+        if !pendingKeys.isEmpty {
+            localDefaults.removeObject(forKey: pendingLocalMigrationKeysKey)
+        }
+    }
+
+    private static func mergeRecentEmojis(primary: [String], secondary: [String]) -> [String] {
+        var seen: Set<String> = []
+        var result: [String] = []
+        for emoji in primary + secondary where !emoji.isEmpty && seen.insert(emoji).inserted {
+            result.append(emoji)
+            if result.count >= maxRecentEmojis {
+                break
+            }
+        }
+        return result
     }
 
     private static func readTheme(from defaults: UserDefaults) -> KeyboardTheme {
