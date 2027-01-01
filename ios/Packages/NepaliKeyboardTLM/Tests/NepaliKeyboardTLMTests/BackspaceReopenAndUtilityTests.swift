@@ -285,8 +285,10 @@ final class BackspaceReopenAndUtilityTests: XCTestCase {
             composer.applySuggestion(TlmSuggestion(words: [word], joins: [false]), keepsLatin: false, forBuffer: "a", in: sink)
             composer.commitPrimary(trailing: " ", in: sink)
         }
-        // Reopen w18, delete it completely, then reopen w17
-        XCTAssertTrue(composer.handleBackspace(in: sink))
+        // Reopen w18 via immediate commit revert (saved suggestion restored -> no async refresh),
+        // delete it completely, then reopen w17 via recentCommits stack
+        XCTAssertFalse(composer.handleBackspace(in: sink))
+        XCTAssertTrue(composer.isComposing)
         XCTAssertEqual(composer.displayedText, "w18")
         XCTAssertFalse(composer.handleBackspace(in: sink)) // deletes 'a' -> clears w18
         XCTAssertTrue(sink.text.hasSuffix("w17 "))
