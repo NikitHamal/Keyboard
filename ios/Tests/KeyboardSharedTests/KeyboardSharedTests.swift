@@ -342,4 +342,82 @@ final class KeyboardSharedTests: XCTestCase {
         )
         XCTAssertTrue(rows.isEmpty, "textEditing page should render TextEditingPanelView instead of key grid rows")
     }
+
+    func testAlternateKeysExposeCornerHintAndVoiceOverHintWhileNonAlternateKeysOmitThem() {
+        let pagesToCheck: [(KeyboardPage, InputLanguageMode)] = [
+            (.qwerty, .romanizedNepali),
+            (.qwerty, .english),
+            (.devanagari, .traditionalDevanagari),
+            (.numbers, .traditionalDevanagari),
+            (.symbols, .traditionalDevanagari),
+        ]
+
+        for (page, mode) in pagesToCheck {
+            let rows = KeyboardLayoutCatalog.rows(
+                page: page,
+                shift: .lower,
+                languageMode: mode,
+                showGlobeKey: true
+            )
+            for key in allKeys(in: rows) {
+                if key.alternates.isEmpty {
+                    XCTAssertNil(key.hintLabel, "Expected nil hintLabel for \(key.id) on \(page)")
+                    XCTAssertNil(key.accessibilityHint, "Expected nil accessibilityHint for \(key.id) on \(page)")
+                } else {
+                    XCTAssertEqual(key.hintLabel, key.alternates.first, "Expected corner hint to match first alternate for \(key.id) on \(page)")
+                    XCTAssertNotNil(key.accessibilityHint, "Expected VoiceOver accessibilityHint for \(key.id) on \(page)")
+                }
+            }
+        }
+    }
+
+    func testReturnKeyAccessibilityLabelAndModeLettersButtonLabel() {
+        let defaultRows = KeyboardLayoutCatalog.rows(
+            page: .qwerty,
+            shift: .lower,
+            languageMode: .romanizedNepali,
+            showGlobeKey: true,
+            returnKey: .default
+        )
+        let defaultReturn = allKeys(in: defaultRows).first { $0.id == "return" }
+        XCTAssertEqual(defaultReturn?.label, "↵")
+        XCTAssertEqual(defaultReturn?.accessibilityLabel, "Return")
+
+        let searchRows = KeyboardLayoutCatalog.rows(
+            page: .qwerty,
+            shift: .lower,
+            languageMode: .romanizedNepali,
+            showGlobeKey: true,
+            returnKey: InputReturnKeyType.search.descriptor
+        )
+        let searchReturn = allKeys(in: searchRows).first { $0.id == "return" }
+        XCTAssertEqual(searchReturn?.label, "Search")
+        XCTAssertEqual(searchReturn?.accessibilityLabel, "Search")
+
+        for page in [KeyboardPage.numbers, .symbols] {
+            let tradRows = KeyboardLayoutCatalog.rows(
+                page: page,
+                shift: .lower,
+                languageMode: .traditionalDevanagari,
+                showGlobeKey: true
+            )
+            XCTAssertEqual(tradRows[3].keys.first?.label, "कखग")
+
+            let romanRows = KeyboardLayoutCatalog.rows(
+                page: page,
+                shift: .lower,
+                languageMode: .romanizedNepali,
+                showGlobeKey: true
+            )
+            XCTAssertEqual(romanRows[3].keys.first?.label, "ABC")
+
+            let engRows = KeyboardLayoutCatalog.rows(
+                page: page,
+                shift: .lower,
+                languageMode: .english,
+                showGlobeKey: true
+            )
+            XCTAssertEqual(engRows[3].keys.first?.label, "ABC")
+        }
+    }
 }

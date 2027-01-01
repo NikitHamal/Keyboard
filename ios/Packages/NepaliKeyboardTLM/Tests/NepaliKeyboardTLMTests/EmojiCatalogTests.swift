@@ -58,9 +58,47 @@ final class EmojiCatalogTests: XCTestCase {
     }
 
     func testAccessibilityLabelsIncludeSkinToneDescription() {
-        XCTAssertFalse(EmojiCatalog.accessibilityLabel(for: "👋").isEmpty)
+        XCTAssertEqual(EmojiCatalog.accessibilityLabel(for: "👋"), "waving hand")
         let mediumWaveLabel = EmojiCatalog.accessibilityLabel(for: "👋🏽")
+        XCTAssertEqual(mediumWaveLabel, "waving hand, medium skin tone")
         XCTAssertTrue(mediumWaveLabel.contains("medium skin tone"), "Got: \(mediumWaveLabel)")
+    }
+
+    func testAccessibilityLabelsMatchAccurateUnicodeNamesAcrossAllCategories() {
+        let expectedLabels: [(EmojiCategory, String, String)] = [
+            (.smileys, "🥳", "partying face"),
+            (.people, "👴", "old man"),
+            (.people, "👋", "waving hand"),
+            (.animals, "🐾", "paw prints"),
+            (.food, "🍎", "red apple"),
+            (.travel, "🚓", "police car"),
+            (.activities, "🏐", "volleyball"),
+            (.objects, "🛏️", "bed"),
+            (.symbols, "🕉️", "om"),
+            (.flags, "🇳🇵", "flag: Nepal"),
+        ]
+
+        for (category, emoji, expectedLabel) in expectedLabels {
+            let entry = EmojiCatalog.entries(for: category).first { $0.emoji == emoji }
+            XCTAssertNotNil(entry, "Expected \(emoji) in \(category.displayName)")
+            XCTAssertEqual(entry?.accessibilityLabel, expectedLabel, "Unexpected catalog label for \(emoji)")
+            XCTAssertEqual(EmojiCatalog.accessibilityLabel(for: emoji), expectedLabel, "Unexpected lookup label for \(emoji)")
+        }
+
+        XCTAssertEqual(EmojiCatalog.accessibilityLabel(for: "👋🏽"), "waving hand, medium skin tone")
+
+        var totalEntries = 0
+        for category in EmojiCategory.allCases where category != .recent {
+            let entries = EmojiCatalog.entries(for: category)
+            totalEntries += entries.count
+            for entry in entries {
+                XCTAssertFalse(
+                    entry.accessibilityLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    "Empty accessibilityLabel for \(entry.id)"
+                )
+            }
+        }
+        XCTAssertEqual(totalEntries, 644)
     }
 
     func testUpdatedRecentsDeduplicatesOrdersMRUAndCapsAt32() {
