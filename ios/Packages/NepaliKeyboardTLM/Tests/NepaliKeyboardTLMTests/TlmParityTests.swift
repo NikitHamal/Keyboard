@@ -150,7 +150,7 @@ final class TlmParityTests: XCTestCase {
         let loadResult = try await TlmLoader.load(from: dir)
         let engine = loadResult.engine
         XCTAssertNotNil(engine.prefixes, "Prefix table should load cleanly: \(loadResult.notes)")
-        XCTAssertEqual(engine.prefixes?.count, 4726)
+        XCTAssertEqual(engine.prefixes?.count, 4729)
 
         // Fingerprint & checksum validation
         var prefixBytes = try Data(contentsOf: dir.appendingPathComponent("prefixes.bin"))
@@ -2315,6 +2315,51 @@ final class TlmParityTests: XCTestCase {
             let sentTop = try engine.rankWord(roman, topn: 5, lang: "ne", sent: true).first?.word
             XCTAssertEqual(sentTop, expected, "Sentence-mode mismatch for \(roman)")
         }
+    }
+
+    func testUppercaseLatinGuardAcronymsVsNepaliWords() async throws {
+        let engine = try await TlmLoader.load(from: Self.assetsDirURL(), usePrefixes: false).engine
+        let acronyms = [
+            "PM", "QR", "NPL", "AI", "CAN", "NTA", "RSP", "NEA", "IME",
+            "OTP", "NEPSE", "COVID", "CCTV", "HTTP", "HTTPS", "JSON", "HTML", "USA",
+        ]
+        for tok in acronyms {
+            XCTAssertTrue(engine.keepsLatin(tok), "Expected acronym \(tok) to stay Latin")
+            XCTAssertEqual(try engine.transliterate(tok), tok, "Expected acronym \(tok) to remain Latin")
+        }
+
+        let nepaliCaps = [
+            "NAMASTE", "KATHMANDU", "NEPAL", "SAHAKARI", "GAJEDI",
+            "NATAK", "CHEPARE", "DEUBA", "BALEN", "CHHA", "KO",
+        ]
+        for tok in nepaliCaps {
+            XCTAssertFalse(engine.keepsLatin(tok), "Expected uppercase Nepali word \(tok) not to stay Latin")
+        }
+        let directExpected: [(String, String)] = [
+            ("NAMASTE", "नमस्ते"),
+            ("KATHMANDU", "काठमाडौँ"),
+            ("NEPAL", "नेपाल"),
+            ("NATAK", "नाटक"),
+            ("CHHA", "छ"),
+            ("KO", "को"),
+        ]
+        for (tok, expected) in directExpected {
+            XCTAssertEqual(try engine.transliterate(tok), expected, "Expected \(tok) -> \(expected)")
+        }
+
+        // Short 2-4 letter uppercase words absent from direct_ne.tsv stay Latin; pure digits fail ASCII letter check
+        XCTAssertTrue(engine.keepsLatin("ABA"))
+        XCTAssertTrue(engine.keepsLatin("THUG"))
+        XCTAssertFalse(engine.keepsLatin("2080"))
+
+        // Chat-keep uppercase tokens check keep before direct
+        XCTAssertTrue(engine.keepsLatin("BRO"))
+        XCTAssertTrue(engine.keepsLatin("VAT"))
+        engine.chatKeepEnabled = false
+        XCTAssertFalse(engine.keepsLatin("BRO"))
+        XCTAssertFalse(engine.keepsLatin("VAT"))
+        XCTAssertEqual(try engine.transliterate("BRO"), "ब्रो")
+        XCTAssertEqual(try engine.transliterate("VAT"), "भात")
     }
 
     func testLayer3MaAndKiDisambiguation() async throws {
