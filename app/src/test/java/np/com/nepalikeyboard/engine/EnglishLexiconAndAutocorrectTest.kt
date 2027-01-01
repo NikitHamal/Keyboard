@@ -555,4 +555,191 @@ class EnglishLexiconAndAutocorrectTest {
             ),
         )
     }
+
+    @Test
+    fun nepaliLexiconCompletionsHonorExactMatchBonusFrequencyOrderLimitAndDepthCap() {
+        val exactAtDepth16 = "a" + "b".repeat(16) // depth 16 from prefix "a" -> included
+        val beyondDepth16 = "a" + "c".repeat(17)  // depth 17 from prefix "a" -> capped
+        val lexicon = Lexicon.build(
+            Lexicon.LexiconAssetDto(
+                words = listOf(
+                    Lexicon.LexiconWordDto(w = "नेपाल", k = "nepal", f = 5_000),
+                    Lexicon.LexiconWordDto(w = "नेपाली", k = "nepali", f = 8_000),
+                    Lexicon.LexiconWordDto(w = "नेपालमा", k = "nepalma", f = 7_500),
+                    Lexicon.LexiconWordDto(w = "नेपालीहरू", k = "nepaliharu", f = 7_500),
+                    Lexicon.LexiconWordDto(w = "अक्सिजन", k = exactAtDepth16, f = 9_000),
+                    Lexicon.LexiconWordDto(w = "अतिरिक्त", k = beyondDepth16, f = 9_500),
+                ),
+            ),
+        )
+
+        // Empty and unknown prefixes return empty
+        assertTrue(lexicon.candidatesForRoman("").isEmpty())
+        assertTrue(lexicon.candidatesForRoman("zzz").isEmpty())
+        assertTrue(lexicon.candidatesForRoman("nepal", limit = 0).isEmpty())
+        assertTrue(lexicon.candidatesForDevanagari("").isEmpty())
+        assertTrue(lexicon.candidatesForDevanagari("कखग").isEmpty())
+        assertTrue(lexicon.candidatesForDevanagari("नेपाल", limit = 0).isEmpty())
+
+        // Exact match "nepal" (5_000 + 4_000 = 9_000) beats higher-frequency descendant "nepali" (8_000)
+        val romanAll = lexicon.candidatesForRoman("nepal", limit = 8)
+        assertEquals(
+            listOf("नेपाल", "नेपाली", "नेपालीहरू", "नेपालमा"),
+            romanAll.map { it.word },
+        )
+
+        // Limit enforcement preserves top-ranked entries
+        val romanLimited = lexicon.candidatesForRoman("nepal", limit = 2)
+        assertEquals(listOf("नेपाल", "नेपाली"), romanLimited.map { it.word })
+
+        // Devanagari prefix completions also apply exact-match bonus and frequency order
+        val devanagariAll = lexicon.candidatesForDevanagari("नेपाल", limit = 8)
+        assertEquals(
+            listOf("नेपाल", "नेपाली", "नेपालमा", "नेपालीहरू"),
+            devanagariAll.map { it.word },
+        )
+        assertEquals(listOf("नेपाल", "नेपाली"), lexicon.candidatesForDevanagari("नेपाल", limit = 2).map { it.word })
+
+        // Nepali depth cap is 16: depth 16 descendant is included, depth 17 is excluded
+        val depthCapped = lexicon.candidatesForRoman("a", limit = 8).map { it.roman }
+        assertTrue("Expected depth-16 key to be included", depthCapped.contains(exactAtDepth16))
+        assertFalse("Expected depth-17 key to be excluded by Nepali MAX_KEY_LENGTH=16", depthCapped.contains(beyondDepth16))
+    }
+
+    @Test
+    fun englishLexiconCompletionsHonorExactMatchBonusLimitAndDepth24Cap() {
+        val len18 = "a" + "b".repeat(17) // > 16 and <= 24 -> included in English
+        val len24 = "a" + "c".repeat(23) // depth 23 from "a", total length 24 -> included
+        val len25 = "a" + "d".repeat(24) // > 24 -> dropped at build time
+        val lexicon = EnglishLexicon.build(
+            listOf(
+                "app" to 1_000,
+                "apple" to 4_500, // lower than exact 1_000 + 4_000 = 5_000
+                "apply" to 3_000,
+                "application" to 2_000,
+                len18 to 500,
+                len24 to 600,
+                len25 to 9_000,
+            ),
+        )
+
+        // Exact match "app" beats higher-frequency "apple" via +4_000 bonus
+        val appCompletions = lexicon.prefixCompletions("app", limit = 2)
+        assertEquals(listOf("app", "apple"), appCompletions.map { it.word })
+
+        // Empty and non-positive limit guards
+        assertTrue(lexicon.prefixCompletions("", limit = 4).isEmpty())
+        assertTrue(lexicon.prefixCompletions("app", limit = 0).isEmpty())
+
+        // English allows keys up to length 24 (beyond Nepali's 16)
+        val aCompletions = lexicon.prefixCompletions("a", limit = 10).map { it.word }
+        assertTrue("Expected 18-char English word to be returned", aCompletions.contains(len18))
+        assertTrue("Expected 24-char English word to be returned", aCompletions.contains(len24))
+        assertFalse("Expected 25-char English word to be excluded", aCompletions.contains(len25))
+    }
+
+    @Test
+    fun compactTrieCollectCompletionsRespectsBudgetBoundsDepthCapAndCollectorDeduplication() {
+        val builder = CompactTrieBuilder()
+        val freqs = intArrayOf(100, 900, 800, 700, 950)
+        builder.insert("p", 0)
+        builder.insert("pa", 1)
+        builder.insert("pb", 2)
+        builder.insert("pc", 3)
+        builder.insert("p" + "d".repeat(25), 4) // depth 25 from "p"
+        val trie = builder.build()
+        val startNode = trie.walk("p")
+        val lookup = PayloadFrequencyLookup { freqs[it] }
+
+        // Budget = 2 allows visiting only the first child ("pa") before exhausting budget on the second child ("pb")
+        val tightBudget = trie.collectCompletions(
+            startNode = startNode,
+            limit = 5,
+            maxDepth = 24,
+            exactMatchBonus = 4_000,
+            traversalBudget = 2,
+            frequencyLookup = lookup,
+        ).mapToList { it }
+        assertEquals(listOf(0, 1), tightBudget)
+
+        // Full budget with maxDepth = 24 visits children up to depth 24 and skips depth 25
+        val fullBudget = trie.collectCompletions(
+            startNode = startNode,
+            limit = 5,
+            maxDepth = 24,
+            exactMatchBonus = 4_000,
+            traversalBudget = 4_000,
+            frequencyLookup = lookup,
+        ).mapToList { it }
+        assertEquals(listOf(0, 1, 2, 3), fullBudget)
+
+        // Increasing maxDepth to 25 reaches the depth-25 key
+        val deepBudget = trie.collectCompletions(
+            startNode = startNode,
+            limit = 5,
+            maxDepth = 25,
+            exactMatchBonus = 4_000,
+            traversalBudget = 4_000,
+            frequencyLookup = lookup,
+        ).mapToList { it }
+        assertEquals(listOf(0, 4, 1, 2, 3), deepBudget)
+
+        // RankedCollector deduplicates payloads, keeps descending order, preserves tie order, and guards capacity <= 0
+        val collector = RankedCollector(capacity = 3)
+        collector.offer(payload = 10, score = 500)
+        collector.offer(payload = 10, score = 9_999) // duplicate payload ignored
+        collector.offer(payload = 11, score = 500)   // tie placed after 10
+        collector.offer(payload = 12, score = 800)   // inserted at index 0
+        collector.offer(payload = 13, score = 500)   // tie when full is dropped
+        collector.offer(payload = CompactTrie.NONE, score = 10_000)
+        assertEquals(listOf(12, 10, 11), collector.mapToList { it })
+        assertEquals(800, collector.scoreAt(0))
+        assertEquals(500, collector.scoreAt(1))
+        assertEquals(500, collector.scoreAt(2))
+
+        val zeroCollector = RankedCollector(capacity = 0)
+        zeroCollector.offer(payload = 1, score = 100)
+        assertTrue(zeroCollector.mapToList { it }.isEmpty())
+    }
+
+    @Test
+    fun compactTrieAsciiKeyValidationFiltersInvalidKeysInBothLexicons() {
+        assertTrue(CompactTrie.isAsciiKey("nepal"))
+        assertTrue(CompactTrie.isAsciiKey("don't"))
+        assertTrue(CompactTrie.isAsciiKey("'a'z"))
+        assertFalse(CompactTrie.isAsciiKey("Nepal"))
+        assertFalse(CompactTrie.isAsciiKey("nepal1"))
+        assertFalse(CompactTrie.isAsciiKey("new york"))
+        assertFalse(CompactTrie.isAsciiKey("co-op"))
+        assertFalse(CompactTrie.isAsciiKey("नेपाल"))
+
+        val nepali = Lexicon.build(
+            Lexicon.LexiconAssetDto(
+                words = listOf(
+                    Lexicon.LexiconWordDto(w = "नेपाल", k = "nepal", f = 5_000, alts = listOf("nepaal", "ne-pal", "nepal2")),
+                    Lexicon.LexiconWordDto(w = "अमान्य", k = "bad key", f = 9_000),
+                ),
+            ),
+        )
+        assertNotNull(nepali.entryForRoman("nepal"))
+        assertNotNull(nepali.entryForRoman("nepaal"))
+        assertNull(nepali.entryForRoman("ne-pal"))
+        assertNull(nepali.entryForRoman("nepal2"))
+        assertNull(nepali.entryForRoman("bad key"))
+
+        val english = EnglishLexicon.build(
+            listOf(
+                "don't" to 5_000,
+                "hello" to 4_000,
+                "co-op" to 9_000,
+                "word2" to 9_000,
+                "two words" to 9_000,
+            ),
+        )
+        assertTrue(english.isKnownWord("don't"))
+        assertTrue(english.isKnownWord("hello"))
+        assertFalse(english.isKnownWord("co-op"))
+        assertFalse(english.isKnownWord("word2"))
+        assertFalse(english.isKnownWord("two words"))
+    }
 }
