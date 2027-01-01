@@ -2248,4 +2248,40 @@ final class TlmParityTests: XCTestCase {
             XCTAssertGreaterThan(totalBytes, 0)
         }
     }
+
+    func testDirectFloorAndDirectSentCuratedEntriesBeatFreqTabCompetitors() async throws {
+        // Default fallback dfloor must be -1.5 when omitted from config
+        XCTAssertEqual(TlmParams().dfloor, -1.5)
+
+        let dir = Self.assetsDirURL()
+        let cfgData = try Data(contentsOf: dir.appendingPathComponent("config.json"))
+        let cfgObj = try JSONSerialization.jsonObject(with: cfgData) as! [String: Any]
+        let hybridObj = cfgObj["hybrid"] as! [String: Any]
+        let params = TlmParams.fromConfig(hybridObj)
+        XCTAssertEqual(params.dfloor, -1.5)
+        XCTAssertEqual(params.directSent, 7.0)
+        XCTAssertEqual(params.direct, 8.0)
+        XCTAssertEqual(params.directStep, 3.0)
+        XCTAssertEqual(params.ctxMargin, 4.5)
+
+        let engine = try await TlmLoader.load(from: dir).engine
+        let cases: [(String, String)] = [
+            ("timle", "तिमीले"),
+            ("tymley", "तिमीले"),
+            ("tmle", "तिमीले"),
+            ("sanchai", "सन्चै"),
+            ("kta", "केटा"),
+            ("kti", "केटी"),
+            ("aauta", "एउटा"),
+            ("ghato", "घट्यो"),
+            ("deko", "दिएको"),
+            ("esto", "यस्तो"),
+            ("garni", "गर्ने"),
+        ]
+        for (roman, expected) in cases {
+            XCTAssertEqual(try engine.transliterate(roman), expected, "Single-word mismatch for \(roman)")
+            let sentTop = try engine.rankWord(roman, topn: 5, lang: "ne", sent: true).first?.word
+            XCTAssertEqual(sentTop, expected, "Sentence-mode mismatch for \(roman)")
+        }
+    }
 }
