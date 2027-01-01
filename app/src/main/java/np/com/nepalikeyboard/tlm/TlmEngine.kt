@@ -612,6 +612,9 @@ private val ALT_YE_RE = Regex("^ye(?=[a-z]{2})")
 private val ALT_TE_RE = Regex("^te(?=[sht])")
 private val ALT_VH_RE = Regex("vh?")
 private val ALT_IRAKHE_RE = Regex("irakhe")
+private val ALT_AYERA_RE = Regex("([bcdfghjklmnpqrstvwxz])ayera$")
+private val ALT_IYENA_RE = Regex("([bcdfghjklmnpqrstvwxz])iyena(n?)$")
+private val ALT_NUBHAKO_RE = Regex("nubhak([oai])$")
 private val ALT_EY_RE = Regex("([bcdfghjklmnpqrstvwxz])ey(?=$|[bcdfghjklmnpqrstvwxz])")
 private val ALT_AY_AE_RE = Regex("([bcdfghjklmnpqrstvwxz])(?:ay|ae)$")
 private val ALT_CONS_W_RE = Regex("([bcdfghjklmnpqrstvxz])w$")
@@ -765,6 +768,7 @@ fun altRoman(w: String): String {
         a = ALT_TE_RE.replace(ALT_YE_RE.replace(a, "ya"), "tya")
         if (!isEnglishVWord(a)) a = ALT_VH_RE.replace(a, "bh")
         a = ALT_IRAKHE_RE.replace(a, "irahe").replace("eo", "yo")
+        a = ALT_NUBHAKO_RE.replace(ALT_IYENA_RE.replace(ALT_AYERA_RE.replace(a, "$1aera"), "$1iena$2"), "nubhaek$1")
     }
     if (a.length >= 3) {
         a = ALT_EY_RE.replace(a, "$1e")
@@ -933,12 +937,41 @@ class HybridEngine(
         if (rl.endsWith("oo") && !rl.endsWith("ooo") && k.endsWith("u")) {
             for (x in keys.toList()) if (x.endsWith("u")) keys.add(x.dropLast(1) + "o")
         }
+        if (rl.length >= 4 && rl.endsWith("am")) {
+            val ka = Keys.rkey(rl.dropLast(2) + "aun")
+            if (ka.isNotEmpty() && ka !in keys) keys.add(ka)
+            if (ka.endsWith("n") && ka.length > 1) {
+                val kn = ka.dropLast(1)
+                if (kn !in keys) keys.add(kn)
+            }
+        }
+        if (rl.length >= 4 && rl.endsWith("em")) {
+            for (altK in listOf(Keys.rkey(rl.dropLast(2) + "yaun"), Keys.rkey(rl.dropLast(2) + "en"))) {
+                if (altK.isNotEmpty() && altK !in keys) keys.add(altK)
+            }
+        }
         for (kk in keys) {
             for (w in (lex.full[kk] ?: emptyList<String>()).take(p.nFull)) if (w !in out) out[w] = "lex" to lex.freq[w]!!
             for (w in (lex.nn[Keys.nokey(kk)] ?: emptyList<String>()).take(p.nNn)) if (w !in out) out[w] = "lex_nn" to lex.freq[w]!!
         }
         val topLex = lex.full[k]?.firstOrNull()
         val topLexFreq = if (topLex != null) (lex.freq[topLex] ?: 0) else 0
+        if (rl.length >= 5 && rl.endsWith("nus")) {
+            val nk = Keys.rkey(rl.dropLast(3) + "nuhos")
+            if (nk.isNotEmpty()) {
+                val nhHits = (lex.full[nk] ?: emptyList<String>()).take(p.nFull).toMutableList()
+                for (w in (lex.nn[Keys.nokey(nk)] ?: emptyList<String>()).take(p.nNn)) if (w !in nhHits) nhHits.add(w)
+                for (w in nhHits) {
+                    if (w.endsWith("नुहोस्")) {
+                        val cw = w.dropLast("नुहोस्".length) + "नुस्"
+                        if (cw !in out) {
+                            val sf = lex.freq[w] ?: 0
+                            out[cw] = "lex" to max(lex.freq[cw] ?: 0, sf)
+                        }
+                    }
+                }
+            }
+        }
         for ((sr, sd) in suffixes) {
             if (rl.endsWith(sr) && rl.length - sr.length >= 2) {
                 val stemR = rl.dropLast(sr.length)
