@@ -172,6 +172,34 @@ class EnglishAutocorrectPillAndUndoTest {
     }
 
     @Test
+    fun mergeEmojiCandidates_protectsSlot1ActiveAutocorrectPill() {
+        val englishBase = listOf(
+            Candidate(text = "hapy", kind = CandidateKind.LITERAL, score = Int.MAX_VALUE),
+            Candidate(text = "happy", kind = CandidateKind.LEXICAL, score = Int.MAX_VALUE - 1, autoCorrect = true),
+            Candidate(text = "happiness", kind = CandidateKind.LEXICAL, score = 8_000),
+        )
+        val emojis = CandidateEngine.buildEmojiCandidates(listOf("happy"))
+        assertTrue("Expected emoji suggestions for 'happy'", emojis.isNotEmpty())
+
+        val merged = CandidateEngine.mergeEmojiCandidates(englishBase, emojis)
+        assertEquals("hapy", merged[0].text)
+        assertEquals(CandidateKind.LITERAL, merged[0].kind)
+        assertEquals("happy", merged[1].text)
+        assertTrue("Slot 1 active autocorrect pill must not be displaced by emojis", merged[1].autoCorrect)
+        assertEquals(1, primaryCandidateIndex(merged))
+        assertEquals(CandidateKind.EMOJI, merged[2].kind)
+
+        // When slot 1 is NOT autoCorrect (known English word), emojis still insert at index 1.
+        val knownBase = listOf(
+            Candidate(text = "happy", kind = CandidateKind.LITERAL, score = Int.MAX_VALUE),
+            Candidate(text = "happiness", kind = CandidateKind.LEXICAL, score = 8_000, autoCorrect = false),
+        )
+        val mergedKnown = CandidateEngine.mergeEmojiCandidates(knownBase, emojis)
+        assertEquals("happy", mergedKnown[0].text)
+        assertEquals(CandidateKind.EMOJI, mergedKnown[1].kind)
+    }
+
+    @Test
     fun autocorrectUndoSnapshot_createsAndRevertsSpaceAndPunctuationCommits() {
         val spaceSnapshot = KeyboardController.buildEnglishAutocorrectUndo(
             originalBuffer = "teh",
