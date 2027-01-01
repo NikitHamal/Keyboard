@@ -190,4 +190,27 @@ class TlmSuggestionParityTest {
             assertEquals("Unexpected transliteration for '$roman'", expected, engine.transliterate(roman))
         }
     }
+
+    @Test
+    fun dandaDevlAndNepaliAbbreviationGuards() {
+        val engine = loadRealEngine(usePrefixes = true)
+
+        // Devanagari numbered lists
+        assertEquals("१. पहिलो बुँदा २. दोस्रो बुँदा", engine.transliterate("१. पहिलो बुँदा २. दोस्रो बुँदा"))
+        // ASCII numbered lists with Devanagari digits
+        assertEquals("१. पहिलो कुरा २. दोस्रो कुरा", engine.transliterate("1. pahilo kura 2. dosro kura"))
+        // Single-token Nepali abbreviations
+        for (abbrev in listOf("डा.", "प्रा.", "ई.", "रू.", "रु.", "सं.", "पं.", "नं.", "पृ.", "स्व.")) {
+            assertEquals("Expected abbreviation '$abbrev' to keep period", abbrev, engine.transliterate(abbrev))
+        }
+        assertEquals("डा. शर्मा", engine.transliterate("डा. शर्मा"))
+        // Dotted Devanagari initialisms
+        assertEquals("वि.सं.", engine.transliterate("वि.सं."))
+        assertEquals("वि.सं. २०८०", engine.transliterate("वि.सं. २०८०"))
+        assertEquals("ने.क.पा.", engine.transliterate("ने.क.पा."))
+        // Standard sentence-final periods (including spaced period)
+        assertEquals("म घर जान्छु।", engine.transliterate("म घर जान्छु."))
+        assertEquals("घर ।", engine.transliterate("ghar ."))
+        assertEquals("घर\n.", engine.transliterate("ghar\n."))
+    }
 }

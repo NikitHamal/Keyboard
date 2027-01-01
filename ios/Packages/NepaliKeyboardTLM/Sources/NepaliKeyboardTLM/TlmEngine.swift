@@ -1010,6 +1010,22 @@ private func isDevl(_ c: UnicodeScalar) -> Bool {
     (c.value >= 0x0900 && c.value <= 0x0963) || (c.value >= 0x0971 && c.value <= 0x097F)
 }
 
+private let NE_ABBREV: Set<String> = ["डा", "प्रा", "ई", "रू", "रु", "सं", "पं", "नं", "पृ", "स्व"]
+
+private func isNepaliAbbrev(_ run: String) -> Bool {
+    guard !run.isEmpty else { return false }
+    if NE_ABBREV.contains(run) { return true }
+    let parts = run.split(separator: ".", omittingEmptySubsequences: false)
+    guard parts.count >= 2 else { return false }
+    for part in parts {
+        if part.isEmpty { return false }
+        for sc in part.unicodeScalars {
+            if !isDevl(sc) { return false }
+        }
+    }
+    return true
+}
+
 public func normRoman(_ w: String) -> String {
     regexReplace(NORM_RUN_RE, w, "$1")
 }
@@ -1742,7 +1758,7 @@ public final class HybridEngine {
             } else if t == "." {
                 let nxt = (i + 1 < toks.count) ? toks[i + 1] : ""
                 let prev = prevOf(segs, segs.count)
-                let isDanda = (nxt.isEmpty || isWs(nxt)) && !prev.isEmpty && (prev.lastScalar.map(isDeva) ?? false)
+                let isDanda = (nxt.isEmpty || isWs(nxt)) && !prev.isEmpty && (prev.lastScalar.map(isDevl) ?? false) && !isNepaliAbbrev(prevNonWsRun(segs))
                 segs.append(TlmSeg(src: t, out: isDanda ? "।" : t, word: false))
             } else {
                 segs.append(TlmSeg(src: t, out: t, word: false))
@@ -1980,6 +1996,19 @@ public final class HybridEngine {
             j -= 1
         }
         return ""
+    }
+
+    private func prevNonWsRun(_ segs: [TlmSeg]) -> String {
+        var start = segs.count
+        while start > 0 && !segs[start - 1].out.isEmpty && !isWs(segs[start - 1].out) {
+            start -= 1
+        }
+        guard start < segs.count else { return "" }
+        var run = ""
+        for j in start..<segs.count {
+            run.append(segs[j].out)
+        }
+        return run
     }
 
     private func nextOut(_ segs: [TlmSeg], _ i: Int) -> String {
