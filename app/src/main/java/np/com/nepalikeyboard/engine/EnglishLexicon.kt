@@ -35,6 +35,8 @@ class EnglishLexicon private constructor(
 
     val size: Int get() = words.size
 
+    private val frequencyLookup = PayloadFrequencyLookup { frequencies[it] }
+
     fun isKnownWord(word: String): Boolean {
         if (word.isEmpty()) return false
         val lower = asciiLowercase(word)
@@ -60,13 +62,14 @@ class EnglishLexicon private constructor(
         val lower = asciiLowercase(prefix)
         val node = trie.walk(lower)
         if (node == CompactTrie.NONE) return emptyList()
-        val collector = RankedCollector(limit)
-        val exactPayload = trie.payloadOf(node)
-        if (exactPayload != CompactTrie.NONE) {
-            collector.offer(exactPayload, frequencies[exactPayload] + EXACT_MATCH_BONUS)
-        }
-        collectCompletions(node, 0, collector, intArrayOf(PREFIX_TRAVERSAL_BUDGET))
-        return collector.toEntries(words, frequencies)
+        return trie.collectCompletions(
+            startNode = node,
+            limit = limit,
+            maxDepth = MAX_KEY_LENGTH,
+            exactMatchBonus = EXACT_MATCH_BONUS,
+            traversalBudget = PREFIX_TRAVERSAL_BUDGET,
+            frequencyLookup = frequencyLookup,
+        ).mapToList { Entry(words[it], frequencies[it]) }
     }
 
     /**
@@ -134,28 +137,6 @@ class EnglishLexicon private constructor(
     // -----------------------------------------------------------------------
     // Internal trie traversal
     // -----------------------------------------------------------------------
-
-    private fun collectCompletions(
-        node: Int,
-        depth: Int,
-        collector: RankedCollector,
-        budget: IntArray,
-    ) {
-        if (budget[0] <= 0 || depth > MAX_KEY_LENGTH) return
-        val payload = trie.terminalPayload[node]
-        if (payload != CompactTrie.NONE) {
-            collector.offer(payload, frequencies[payload])
-        }
-        val start = trie.childStart[node]
-        val end = start + trie.childCount[node]
-        var index = start
-        while (index < end) {
-            budget[0]--
-            if (budget[0] <= 0) return
-            collectCompletions(trie.childNodes[index], depth + 1, collector, budget)
-            index++
-        }
-    }
 
     private fun searchFuzzy(
         node: Int,
@@ -253,49 +234,6 @@ class EnglishLexicon private constructor(
         val firstBonus = if (firstCharMatches) FIRST_CHAR_BONUS else 0
         val lengthPenalty = lengthDelta * LENGTH_DELTA_PENALTY
         return distanceBase + freqScore + firstBonus - lengthPenalty
-    }
-
-    private class RankedCollector(private val capacity: Int) {
-        private val payloads = IntArray(capacity) { CompactTrie.NONE }
-        private val scores = IntArray(capacity)
-        private var size = 0
-
-        fun offer(payload: Int, score: Int) {
-            if (payload == CompactTrie.NONE) return
-            for (index in 0 until size) {
-                if (payloads[index] == payload) return
-            }
-            if (size == capacity && score <= scores[capacity - 1]) return
-            var insertAt = size
-            for (index in 0 until size) {
-                if (score > scores[index]) {
-                    insertAt = index
-                    break
-                }
-            }
-            if (insertAt >= capacity) return
-            var cursor = if (size < capacity) size else capacity - 1
-            while (cursor > insertAt) {
-                payloads[cursor] = payloads[cursor - 1]
-                scores[cursor] = scores[cursor - 1]
-                cursor--
-            }
-            payloads[insertAt] = payload
-            scores[insertAt] = score
-            if (size < capacity) size++
-        }
-
-        fun toEntries(words: Array<String>, frequencies: IntArray): List<Entry> {
-            if (size == 0) return emptyList()
-            val result = ArrayList<Entry>(size)
-            for (index in 0 until size) {
-                val payload = payloads[index]
-                if (payload != CompactTrie.NONE) {
-                    result += Entry(words[payload], frequencies[payload])
-                }
-            }
-            return result
-        }
     }
 
     private class CorrectionCollector(private val capacity: Int) {
@@ -420,7 +358,7 @@ class EnglishLexicon private constructor(
             val dedup = LinkedHashMap<String, Int>(entries.size)
             for ((rawWord, rawFreq) in entries) {
                 val word = asciiLowercase(rawWord.trim())
-                if (word.isEmpty() || word.length > MAX_KEY_LENGTH || !isValidKey(word)) continue
+                if (word.isEmpty() || word.length > MAX_KEY_LENGTH || !CompactTrie.isAsciiKey(word)) continue
                 val freq = rawFreq.coerceAtLeast(1)
                 val existing = dedup[word]
                 if (existing == null || freq > existing) {
@@ -506,14 +444,6 @@ class EnglishLexicon private constructor(
                 chars[i] = if (c in 'a'..'z') (c.code - 32).toChar() else c
             }
             return String(chars)
-        }
-
-        private fun isValidKey(key: String): Boolean {
-            for (i in key.indices) {
-                val c = key[i]
-                if (c !in 'a'..'z' && c != '\'') return false
-            }
-            return true
         }
     }
 }
