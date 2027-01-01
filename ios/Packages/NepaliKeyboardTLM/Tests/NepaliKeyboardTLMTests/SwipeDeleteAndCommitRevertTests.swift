@@ -408,8 +408,8 @@ final class SwipeDeleteAndCommitRevertTests: XCTestCase {
         XCTAssertFalse(needsRefresh)
         XCTAssertFalse(composer.isComposing)
         XCTAssertNil(composer.lastCommitSnapshot)
-        // Fell back to single-character deletion at the new caret position.
-        XCTAssertEqual(movedSink.documentContextBeforeInput, "पहिल")
+        // Fell back to single-character deletion at the new caret position ("लो" is one Character).
+        XCTAssertEqual(movedSink.documentContextBeforeInput, "पहि")
 
         // 2. Host app returns nil context -> falls back to single-character deletion.
         let nilSink = SwipeUndoMockSink(text: "")
