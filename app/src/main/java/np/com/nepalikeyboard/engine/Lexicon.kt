@@ -40,6 +40,8 @@ class Lexicon private constructor(
 
     val size: Int get() = entries.size
 
+    private val frequencyLookup = PayloadFrequencyLookup { entries[it].frequency }
+
     // -----------------------------------------------------------------------
     // Lookups
     // -----------------------------------------------------------------------
@@ -50,30 +52,32 @@ class Lexicon private constructor(
      * before नेपाली.
      */
     fun candidatesForRoman(prefix: CharSequence, limit: Int = DEFAULT_LIMIT): List<LexiconEntry> {
-        if (prefix.isEmpty()) return emptyList()
+        if (prefix.isEmpty() || limit <= 0) return emptyList()
         val node = romanTrie.walk(prefix)
         if (node == CompactTrie.NONE) return emptyList()
-        val collector = RankedCollector(limit)
-        val exactPayload = romanTrie.payloadOf(node)
-        if (exactPayload != CompactTrie.NONE) {
-            collector.offer(exactPayload, frequencyOfIndex(exactPayload) + EXACT_MATCH_BONUS)
-        }
-        collectCompletions(romanTrie, node, 0, collector, intArrayOf(TRAVERSAL_BUDGET))
-        return collector.toList(entries)
+        return romanTrie.collectCompletions(
+            startNode = node,
+            limit = limit,
+            maxDepth = MAX_KEY_LENGTH,
+            exactMatchBonus = EXACT_MATCH_BONUS,
+            traversalBudget = TRAVERSAL_BUDGET,
+            frequencyLookup = frequencyLookup,
+        ).mapToList { entries[it] }
     }
 
     /** Completions for a Devanagari prefix (native layout path). */
     fun candidatesForDevanagari(prefix: CharSequence, limit: Int = DEFAULT_LIMIT): List<LexiconEntry> {
-        if (prefix.isEmpty()) return emptyList()
+        if (prefix.isEmpty() || limit <= 0) return emptyList()
         val node = devanagariTrie.walk(prefix)
         if (node == CompactTrie.NONE) return emptyList()
-        val collector = RankedCollector(limit)
-        val exactPayload = devanagariTrie.payloadOf(node)
-        if (exactPayload != CompactTrie.NONE) {
-            collector.offer(exactPayload, frequencyOfIndex(exactPayload) + EXACT_MATCH_BONUS)
-        }
-        collectCompletions(devanagariTrie, node, 0, collector, intArrayOf(TRAVERSAL_BUDGET))
-        return collector.toList(entries)
+        return devanagariTrie.collectCompletions(
+            startNode = node,
+            limit = limit,
+            maxDepth = MAX_KEY_LENGTH,
+            exactMatchBonus = EXACT_MATCH_BONUS,
+            traversalBudget = TRAVERSAL_BUDGET,
+            frequencyLookup = frequencyLookup,
+        ).mapToList { entries[it] }
     }
 
     /** Exact roman key lookup, used by auto-correct. */
@@ -101,81 +105,6 @@ class Lexicon private constructor(
         .sortedByDescending { it.frequency }
         .take(limit)
         .toList()
-
-    // -----------------------------------------------------------------------
-    // Traversal
-    // -----------------------------------------------------------------------
-
-    private fun collectCompletions(
-        trie: CompactTrie,
-        node: Int,
-        depth: Int,
-        collector: RankedCollector,
-        budget: IntArray,
-    ) {
-        if (budget[0] <= 0 || depth > MAX_KEY_LENGTH) return
-        val payload = trie.terminalPayload[node]
-        if (payload != CompactTrie.NONE) collector.offer(payload, frequencyOfIndex(payload))
-        val start = trie.childStart[node]
-        val end = start + trie.childCount[node]
-        var index = start
-        while (index < end) {
-            budget[0]--
-            if (budget[0] <= 0) return
-            collectCompletions(trie, trie.childNodes[index], depth + 1, collector, budget)
-            index++
-        }
-    }
-
-    private fun frequencyOfIndex(index: Int): Int = entries[index].frequency
-
-    /**
-     * Fixed-capacity, insertion-sorted collector.
-     *
-     * Avoids sorting a list and avoids boxing: candidates are inserted in
-     * descending score order into two primitive arrays, so the DFS allocates
-     * exactly two small arrays per query regardless of traversal size.
-     */
-    private class RankedCollector(private val capacity: Int) {
-        private val payloads = IntArray(capacity) { CompactTrie.NONE }
-        private val scores = IntArray(capacity)
-        private var size = 0
-
-        fun offer(payload: Int, score: Int) {
-            if (payload == CompactTrie.NONE) return
-            for (index in 0 until size) {
-                if (payloads[index] == payload) return
-            }
-            if (size == capacity && score <= scores[capacity - 1]) return
-            var insertAt = size
-            for (index in 0 until size) {
-                if (score > scores[index]) {
-                    insertAt = index
-                    break
-                }
-            }
-            if (insertAt >= capacity) return
-            var cursor = if (size < capacity) size else capacity - 1
-            while (cursor > insertAt) {
-                payloads[cursor] = payloads[cursor - 1]
-                scores[cursor] = scores[cursor - 1]
-                cursor--
-            }
-            payloads[insertAt] = payload
-            scores[insertAt] = score
-            if (size < capacity) size++
-        }
-
-        fun toList(entries: Array<LexiconEntry>): List<LexiconEntry> {
-            if (size == 0) return emptyList()
-            val result = ArrayList<LexiconEntry>(size)
-            for (index in 0 until size) {
-                val payload = payloads[index]
-                if (payload != CompactTrie.NONE) result += entries[payload]
-            }
-            return result
-        }
-    }
 
     // -----------------------------------------------------------------------
     // Asset loading
@@ -256,10 +185,10 @@ class Lexicon private constructor(
                 val word = dto.w.trim()
                 val roman = dto.k.trim().lowercase()
                 if (word.isEmpty() || roman.isEmpty()) continue
-                if (!isAsciiKey(roman)) continue
+                if (!CompactTrie.isAsciiKey(roman)) continue
                 val alts = dto.alts.asSequence()
                     .map { it.trim().lowercase() }
-                    .filter { it.isNotEmpty() && isAsciiKey(it) && it != roman }
+                    .filter { it.isNotEmpty() && CompactTrie.isAsciiKey(it) && it != roman }
                     .distinct()
                     .toList()
                 val index = entryList.size
@@ -300,15 +229,6 @@ class Lexicon private constructor(
                 frequencyIndex = frequencyIndex,
                 bigrams = BiGramModel(bigramTable),
             )
-        }
-
-        /** The trie is ASCII-only, which keeps node fan-out tiny and lookups fast. */
-        private fun isAsciiKey(key: String): Boolean {
-            for (index in key.indices) {
-                val ch = key[index]
-                if (ch !in 'a'..'z' && ch != '\'' ) return false
-            }
-            return true
         }
     }
 }
