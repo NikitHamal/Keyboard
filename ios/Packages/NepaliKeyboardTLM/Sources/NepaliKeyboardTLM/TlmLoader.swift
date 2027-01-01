@@ -23,7 +23,7 @@ public enum TlmLoader {
     }
 
     private struct LexiconLoadOutcome: @unchecked Sendable {
-        let tsvData: Data
+        let tsvData: Data?
         let lexicon: TlmLexiconProtocol
         let notes: [String]
     }
@@ -89,14 +89,45 @@ public enum TlmLoader {
         readLexiconCache: (@Sendable () -> Data?)?,
         writeLexiconCache: (@Sendable (Data) -> Void)?
     ) throws -> LexiconLoadOutcome {
+        var cacheError: Error? = nil
+        var cachedData: Data? = nil
+
+        // Fast path 1: canonical TLX2 v2 in on-device cache — O(1) 192-byte header CRC32, zero TSV read.
+        if let readLexiconCache, let data = readLexiconCache() {
+            if MappedTlmLexicon.isTlx2V2(data) {
+                do {
+                    let lex = try MappedTlmLexicon(data: data)
+                    return LexiconLoadOutcome(tsvData: nil, lexicon: lex, notes: [])
+                } catch {
+                    cacheError = error
+                }
+            } else {
+                cachedData = data
+            }
+        }
+
+        // Fast path 2: canonical TLX2 v2 bundled as lex_ne.tlx — O(1) 192-byte header CRC32, zero TSV read.
+        var bundledData: Data? = nil
+        var bundleError: Error? = nil
+        do {
+            let tlxData = try readData("lex_ne.tlx")
+            if MappedTlmLexicon.isTlx2V2(tlxData) {
+                let lex = try MappedTlmLexicon(data: tlxData)
+                return LexiconLoadOutcome(tsvData: nil, lexicon: lex, notes: [])
+            }
+            bundledData = tlxData
+        } catch {
+            bundleError = error
+        }
+
+        // Fallback: read lex_ne.tsv once for legacy TLX1 validation or TSV parsing.
         let lexData = try readData("lex_ne.tsv")
         var sourceCrc = TlmCRC32()
         sourceCrc.update(lexData)
         let sourceSize = lexData.count
         let sourceCrcValue = sourceCrc.value
 
-        var cacheError: Error? = nil
-        if let readLexiconCache, let cachedData = readLexiconCache() {
+        if let cachedData {
             do {
                 let lex = try decodeBinaryLexicon(
                     cachedData,
@@ -110,16 +141,20 @@ public enum TlmLoader {
         }
 
         var notes: [String] = []
-        do {
-            let tlxData = try readData("lex_ne.tlx")
-            let lex = try decodeBinaryLexicon(
-                tlxData,
-                expectedSourceSize: sourceSize,
-                expectedSourceCRC32: sourceCrcValue
-            )
-            return LexiconLoadOutcome(tsvData: lexData, lexicon: lex, notes: [])
-        } catch {
-            let reason = cacheError ?? error
+        if let bundledData {
+            do {
+                let lex = try decodeBinaryLexicon(
+                    bundledData,
+                    expectedSourceSize: sourceSize,
+                    expectedSourceCRC32: sourceCrcValue
+                )
+                return LexiconLoadOutcome(tsvData: lexData, lexicon: lex, notes: [])
+            } catch {
+                let reason = cacheError ?? error
+                notes.append("Binary lexicon unavailable, using TSV fallback: \(reason)")
+            }
+        } else {
+            let reason = cacheError ?? bundleError ?? TlmLoaderError.missingAsset("lex_ne.tlx")
             notes.append("Binary lexicon unavailable, using TSV fallback: \(reason)")
         }
 
@@ -212,12 +247,14 @@ public enum TlmLoader {
     }
 
     /// Loads the engine from a directory containing the packed `assets/tlm/` files.
-    /// Pass `lexiconCacheURL` to read/write an on-device compiled `TLX1` lexicon cache asynchronously.
+    /// Pass `bundleStamp` in production app extensions to skip full-asset ~17 MB CRC32 scanning
+    /// on immutable signed bundle assets (using O(1) `TLX2` header CRC32 + structural bounds checks).
     public static func load(
         from directoryURL: URL,
         usePrefixes: Bool = true,
         chatKeepEnabled: Bool = true,
-        lexiconCacheURL: URL? = nil
+        lexiconCacheURL: URL? = nil,
+        bundleStamp: String? = nil
     ) async throws -> LoadResult {
         let readCache: (@Sendable () -> Data?)? = lexiconCacheURL.map { cacheURL in
             { @Sendable in TlmLexiconCache.read(from: cacheURL) }
@@ -236,7 +273,8 @@ public enum TlmLoader {
             usePrefixes: usePrefixes,
             chatKeepEnabled: chatKeepEnabled,
             readLexiconCache: readCache,
-            writeLexiconCache: writeCache
+            writeLexiconCache: writeCache,
+            bundleStamp: bundleStamp
         )
     }
 
@@ -246,7 +284,8 @@ public enum TlmLoader {
         usePrefixes: Bool = true,
         chatKeepEnabled: Bool = true,
         readLexiconCache: (@Sendable () -> Data?)? = nil,
-        writeLexiconCache: (@Sendable (Data) -> Void)? = nil
+        writeLexiconCache: (@Sendable (Data) -> Void)? = nil,
+        bundleStamp: String? = nil
     ) async throws -> LoadResult {
         // Start lexicon loading immediately so its I/O and map population overlap with JSON, neural, and ctx setup.
         async let lexTask = loadLexicon(
@@ -302,13 +341,18 @@ public enum TlmLoader {
         let ctx = try await ctxTask
         let prefixesOutcome = await prefixesTask
 
-        // Preserve exact deterministic asset hashing order for prefixes.bin validation.
-        var fingerprint = TlmPrefixTable.Fingerprint()
-        fingerprint.add(cfgData)
-        fingerprint.add(vocabData)
-        fingerprint.add(neuralOutcome.s2sData)
-        fingerprint.add(lexOutcome.tsvData)
-        fingerprint.add(directOutcome.directData)
+        let fastBundleMode = (bundleStamp != nil)
+        var fingerprint: TlmPrefixTable.Fingerprint? = nil
+        if !fastBundleMode {
+            var fp = TlmPrefixTable.Fingerprint()
+            fp.add(cfgData)
+            fp.add(vocabData)
+            fp.add(neuralOutcome.s2sData)
+            let tsvForFp = try lexOutcome.tsvData ?? readData("lex_ne.tsv")
+            fp.add(tsvForFp)
+            fp.add(directOutcome.directData)
+            fingerprint = fp
+        }
 
         var notes = lexOutcome.notes
 
@@ -318,7 +362,7 @@ public enum TlmLoader {
             do {
                 let freqData = try readData(freqName)
                 let parsed = try TlmFreqTab(data: freqData)
-                fingerprint.add(freqData)
+                fingerprint?.add(freqData)
                 freqTab = parsed
             } catch {
                 notes.append("Frequency table unavailable, scoring with the lexicon: \(error)")
@@ -349,7 +393,9 @@ public enum TlmLoader {
             keepTiers: keepTiers,
             chatKeepEnabled: chatKeepEnabled
         )
-        engine.modelFingerprint = fingerprint.value
+        if let fingerprint {
+            engine.modelFingerprint = fingerprint.value
+        }
         engine.freqTab = freqTab
         engine.definitive = directOutcome.definitive
 
@@ -358,7 +404,14 @@ public enum TlmLoader {
             break
         case .loaded(let prefixData):
             do {
-                engine.prefixes = try TlmPrefixTable(data: prefixData, fingerprint: fingerprint.value)
+                let table: TlmPrefixTable
+                if fastBundleMode {
+                    table = try TlmPrefixTable(data: prefixData, expectedFingerprint: nil, verifyChecksum: false)
+                    engine.modelFingerprint = table.fingerprint
+                } else {
+                    table = try TlmPrefixTable(data: prefixData, fingerprint: fingerprint!.value)
+                }
+                engine.prefixes = table
             } catch {
                 notes.append("Prefix table unavailable, using live inference: \(error)")
             }

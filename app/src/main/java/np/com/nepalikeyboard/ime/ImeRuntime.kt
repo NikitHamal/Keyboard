@@ -193,17 +193,14 @@ class ImeRuntime private constructor(
                 val reader: (String) -> ByteArray = { name -> context.assets.open("tlm/$name").use { it.readBytes() } }
                 val lexiconCacheFile = runCatching {
                     context.noBackupFilesDir?.let { dir ->
-                        java.io.File(java.io.File(dir, "tlm"), np.com.nepalikeyboard.tlm.TlmLexiconCache.CACHE_FILE_NAME)
+                        java.io.File(java.io.File(dir, "tlm"), np.com.nepalikeyboard.tlm.TlmLexiconCache.CACHE_FILE_NAME_V2)
                     }
                 }.getOrNull()
+                val bundleStamp = "${np.com.nepalikeyboard.BuildConfig.VERSION_CODE}:${np.com.nepalikeyboard.BuildConfig.VERSION_NAME}"
                 val engine = TlmLoader.load(
                     read = reader,
-                    readLexiconCache = lexiconCacheFile?.let { file ->
-                        { np.com.nepalikeyboard.tlm.TlmLexiconCache.read(file) }
-                    },
-                    writeLexiconCache = lexiconCacheFile?.let { file ->
-                        { bytes -> np.com.nepalikeyboard.tlm.TlmLexiconCache.writeAtomically(file, bytes) }
-                    },
+                    lexiconCacheFile = lexiconCacheFile,
+                    bundleStamp = bundleStamp,
                 )
                 engine.chatKeepEnabled = settings.current.nepanglishChatKeep
                 tlm = engine
@@ -247,7 +244,7 @@ class ImeRuntime private constructor(
             textTools ?: try {
                 val rules = context.assets.open("tlm/texttools.json").use { String(it.readBytes(), Charsets.UTF_8) }
                 val freqTab = engine.freqTab?.let { ft -> TextTools.FreqTab { w -> ft.logf(w) } }
-                TextTools(rules, engine.lexicon.freq, freqTab = freqTab).also { textTools = it }
+                TextTools(rules, engine.lexicon, freqTab = freqTab).also { textTools = it }
             } catch (error: Throwable) {
                 KeyboardLog.e("Text tools load failed", error)
                 null

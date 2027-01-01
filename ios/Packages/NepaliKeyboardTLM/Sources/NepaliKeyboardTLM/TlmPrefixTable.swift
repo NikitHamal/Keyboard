@@ -60,15 +60,23 @@ public final class TlmPrefixTable {
 
     private let data: Data
     private let offsets: [String: Int]
+    public let fingerprint: UInt64
 
     public var count: Int { offsets.count }
 
     /// Loads and validates a memory-mapped `prefixes.bin` buffer against `fingerprint`.
-    public init(data: Data, fingerprint: UInt64) throws {
+    public convenience init(data: Data, fingerprint: UInt64) throws {
+        try self.init(data: data, expectedFingerprint: fingerprint, verifyChecksum: true)
+    }
+
+    /// Loads a memory-mapped `prefixes.bin` buffer. When `verifyChecksum` is false (immutable signed
+    /// app bundle), skips the full-file CRC32 scan while still validating all entry offsets and bounds.
+    public init(data: Data, expectedFingerprint: UInt64?, verifyChecksum: Bool = true) throws {
         self.data = data
         guard data.count >= 16 else { throw TlmPrefixTableError.truncated }
 
         var index: [String: Int] = [:]
+        var parsedFingerprint: UInt64 = 0
         try data.withUnsafeBytes { raw in
             guard let base = raw.bindMemory(to: UInt8.self).baseAddress else {
                 throw TlmPrefixTableError.truncated
@@ -115,9 +123,12 @@ public final class TlmPrefixTable {
             }
 
             let fileFp = UInt64(bitPattern: try readInt64BE())
-            guard fileFp == fingerprint else {
-                throw TlmPrefixTableError.fingerprintMismatch(expected: fingerprint, actual: fileFp)
+            if let expected = expectedFingerprint {
+                guard fileFp == expected else {
+                    throw TlmPrefixTableError.fingerprintMismatch(expected: expected, actual: fileFp)
+                }
             }
+            parsedFingerprint = fileFp
 
             let count = Int(try readInt32BE())
             guard (1...100_000).contains(count) else {
@@ -134,15 +145,18 @@ public final class TlmPrefixTable {
             }
 
             guard total - pos == 4 else { throw TlmPrefixTableError.truncated }
-            var crc = TlmCRC32()
-            crc.update(base, count: total - 4)
-            let expectedCrc = crc.value
             let storedCrc = UInt32(bitPattern: try readInt32BE())
-            guard storedCrc == expectedCrc else {
-                throw TlmPrefixTableError.checksumMismatch(expected: expectedCrc, actual: storedCrc)
+            if verifyChecksum {
+                var crc = TlmCRC32()
+                crc.update(base, count: total - 4)
+                let expectedCrc = crc.value
+                guard storedCrc == expectedCrc else {
+                    throw TlmPrefixTableError.checksumMismatch(expected: expectedCrc, actual: storedCrc)
+                }
             }
         }
 
+        self.fingerprint = parsedFingerprint
         self.offsets = index
     }
 

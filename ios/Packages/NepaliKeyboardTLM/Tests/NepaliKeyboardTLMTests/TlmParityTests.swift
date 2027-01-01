@@ -481,23 +481,39 @@ final class TlmParityTests: XCTestCase {
             XCTAssertEqual(mapped.completions(key: probe, n: 8), reference.completions(key: probe, n: 8), "completions mismatch for \(probe)")
         }
 
-        // Validation rejections: bad magic, corrupt checksum, source size/CRC mismatch
+        // Validation rejections: bad magic, corrupt header CRC32, corrupt header body, truncated file
         var badMagic = tlxData
         badMagic[3] = UInt8(ascii: "1")
-        XCTAssertThrowsError(try MappedTlmLexicon(data: badMagic, expectedSourceSize: tsvData.count, expectedSourceCRC32: sourceCrc.value))
+        XCTAssertThrowsError(try MappedTlmLexicon(data: badMagic))
 
         var badChecksum = tlxData
-        badChecksum[badChecksum.count - 1] ^= 0x01
-        XCTAssertThrowsError(try MappedTlmLexicon(data: badChecksum, expectedSourceSize: tsvData.count, expectedSourceCRC32: sourceCrc.value))
+        badChecksum[MappedTlmLexicon.headerCrcOffset] ^= 0x01
+        XCTAssertThrowsError(try MappedTlmLexicon(data: badChecksum))
 
-        XCTAssertThrowsError(try MappedTlmLexicon(data: tlxData, expectedSourceSize: tsvData.count + 1, expectedSourceCRC32: sourceCrc.value))
-        XCTAssertThrowsError(try MappedTlmLexicon(data: tlxData, expectedSourceSize: tsvData.count, expectedSourceCRC32: sourceCrc.value ^ 1))
+        var badHeaderBody = tlxData
+        badHeaderBody[0x10] ^= 0x01
+        XCTAssertThrowsError(try MappedTlmLexicon(data: badHeaderBody))
+
+        let truncated = tlxData.prefix(tlxData.count - 8)
+        XCTAssertThrowsError(try MappedTlmLexicon(data: Data(truncated)))
 
         // Happy path in TlmLoader uses MappedTlmLexicon with valid prefixes.bin
         let happyResult = try await TlmLoader.load(from: dir)
         XCTAssertTrue(happyResult.engine.lexicon is MappedTlmLexicon)
         XCTAssertNotNil(happyResult.engine.prefixes)
         XCTAssertTrue(happyResult.notes.isEmpty)
+
+        // Fast-path bundleStamp load must use MappedTlmLexicon without touching lex_ne.tsv
+        let fastResult = try await TlmLoader.load(readData: { name in
+            if name == "lex_ne.tsv" {
+                XCTFail("lex_ne.tsv must not be read when TLX2 v2 is present and bundleStamp is set")
+                throw TlmLoaderError.missingAsset(name)
+            }
+            return try Data(contentsOf: dir.appendingPathComponent(name), options: .mappedIfSafe)
+        }, bundleStamp: "test-bundle-v2")
+        XCTAssertTrue(fastResult.engine.lexicon is MappedTlmLexicon)
+        XCTAssertNotNil(fastResult.engine.prefixes)
+        XCTAssertTrue(fastResult.notes.isEmpty)
 
         // Corrupt lex_ne.tlx falls back cleanly to TSV while preserving prefixes.bin fingerprint
         let badChecksumCopy = badChecksum
@@ -523,8 +539,10 @@ final class TlmParityTests: XCTestCase {
             let a = try happyResult.engine.suggest(left: "म ", roman: word)
             let b = try corruptResult.engine.suggest(left: "म ", roman: word)
             let c = try missingResult.engine.suggest(left: "म ", roman: word)
+            let d = try fastResult.engine.suggest(left: "म ", roman: word)
             XCTAssertEqual(a, b)
             XCTAssertEqual(a, c)
+            XCTAssertEqual(a, d)
         }
     }
 

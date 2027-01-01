@@ -129,7 +129,10 @@ Java_np_com_nepalikeyboard_tlm_TlmNative_nativeGgufEncode(
             delete encHandle;
             return kEncCancelled;
         }
-        encHandle->state = handle->model.encode(ids, static_cast<int>(sLen), cancel, &cancelled);
+        const tlm_gguf::EncState* cached = handle->model.encode_cached(ids, static_cast<int>(sLen), cancel, &cancelled);
+        if (cached != nullptr && !cancelled) {
+            encHandle->state = *cached;
+        }
     }
     if (cancelled || cancel.cancelled()) {
         delete encHandle;

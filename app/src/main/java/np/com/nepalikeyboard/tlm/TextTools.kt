@@ -14,12 +14,46 @@ import kotlin.math.min
  * Rules come from `assets/tlm/texttools.json`; word frequencies come from the transliteration lexicon already in memory.
  * Pure Kotlin, no Android types; thread-safe after construction.
  */
-class TextTools @JvmOverloads constructor(
+class TextTools private constructor(
     rulesJson: String,
-    private val freq: Map<String, Int>,
+    private val freqLookup: (String) -> Int,
+    visitHighFreq: (minFreq: Int, action: (String, Int) -> Unit) -> Unit,
     private val lm: ContextLm? = null,
     private val freqTab: FreqTab? = null,
 ) {
+
+    @JvmOverloads
+    constructor(
+        rulesJson: String,
+        freq: Map<String, Int>,
+        lm: ContextLm? = null,
+        freqTab: FreqTab? = null,
+    ) : this(
+        rulesJson = rulesJson,
+        freqLookup = { w -> freq[w] ?: 0 },
+        visitHighFreq = { floor, action ->
+            val rows = freq.entries
+                .filter { it.value >= floor }
+                .sortedWith(compareBy<Map.Entry<String, Int>>({ -it.value }, { it.key }))
+            for (e in rows) action(e.key, e.value)
+        },
+        lm = lm,
+        freqTab = freqTab,
+    )
+
+    @JvmOverloads
+    constructor(
+        rulesJson: String,
+        lexicon: TlmLexiconLookup,
+        lm: ContextLm? = null,
+        freqTab: FreqTab? = null,
+    ) : this(
+        rulesJson = rulesJson,
+        freqLookup = { w -> lexicon.frequency(w) ?: 0 },
+        visitHighFreq = { floor, action -> lexicon.forEachHighFreq(floor, action) },
+        lm = lm,
+        freqTab = freqTab,
+    )
 
     /** Optional contextual language model for scoring `fixkey` candidates in sentence context. */
     interface ContextLm {
@@ -67,22 +101,21 @@ class TextTools @JvmOverloads constructor(
 
     init {
         val floor = min(snapMinTgt, halantaMin)
-        val rows = freq.entries.filter { it.value >= floor }.sortedWith(compareBy<Map.Entry<String, Int>>({ -it.value }, { it.key }))
-        val b = HashMap<String, String>(rows.size * 2)
-        val top = if (lm != null) HashMap<String, ArrayList<String>>(rows.size * 2) else null
-        for (e in rows) {
-            val fk = fixkey(e.key)
-            b.putIfAbsent(fk, e.key)
+        val b = HashMap<String, String>(16384)
+        val top = if (lm != null) HashMap<String, ArrayList<String>>(16384) else null
+        visitHighFreq(floor) { word, _ ->
+            val fk = fixkey(word)
+            b.putIfAbsent(fk, word)
             if (top != null) {
                 val list = top.getOrPut(fk) { ArrayList(5) }
-                if (list.size < MAX_FIXKEY_CANDS) list.add(e.key)
+                if (list.size < MAX_FIXKEY_CANDS) list.add(word)
             }
         }
         best = b
         topByFixkey = top ?: emptyMap()
     }
 
-    private fun f(w: String?): Int = if (w == null) 0 else freq[w] ?: 0
+    private fun f(w: String?): Int = if (w == null) 0 else freqLookup(w)
 
     private fun prior(w: String): Double {
         freqTab?.logf(w)?.let { if (!it.isNaN()) return it }

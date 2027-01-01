@@ -1,17 +1,49 @@
 #!/usr/bin/env python3
-"""Compile lex_ne.tsv into the iOS TLX2 memory-mapped binary lexicon index (lex_ne.tlx).
+"""Compile lex_ne.tsv into the canonical TLX2 v2 memory-mapped binary lexicon (lex_ne.tlx / lex_ne.tlx2).
 
-Preserves the TLX1 data payload (words, full, extra_nn, snap) and appends fixed-stride
-sorted offset tables plus an IDX2 directory so iOS MappedTlmLexicon can binary-search
-directly on memory-mapped pages without decoding lex_ne.tsv or allocating heap dictionaries.
+Format (little-endian, 8-byte aligned sections, 192-byte fixed header):
+  - Header (192 bytes): magic "TLX2", version 2, header_size 192, flags, 11 u32 counts,
+    13 u64 section offsets / file_size, IEEE CRC32 over [0x00..0xA0), 28 zero bytes.
+  - EntryRec[entry_count] (12B: u32 word_off, u16 word_len, u16 flags, u32 freq)
+  - word_lex[entry_count] (u32, sorted by unsigned UTF-8 byte order)
+  - BucketRec (12B: u32 key_off, u16 key_len, u16 count, u32 post_off) + u32 postings
+    for rkey, nn (nasal-delta), hdkey, and fixkey
+  - SnapRec (12B: u32 key_off, u16 key_len, u16 reserved, u32 entry_id) for cbsnap
+  - Deduplicated UTF-8 string_pool
+
 Uses only the Python 3 standard library and is invoked at iOS build/test time so Android
 assets and release APK size remain completely unaffected.
 """
 import re
+import struct
 import sys
 import unicodedata
 import zlib
 from pathlib import Path
+
+TLX2_MAGIC = b"TLX2"
+TLX2_VERSION = 2
+TLX2_HEADER_SIZE = 192
+
+TLX2_FLAG_RKEY = 1 << 0
+TLX2_FLAG_NN = 1 << 1
+TLX2_FLAG_HDKEY = 1 << 2
+TLX2_FLAG_FIXKEY = 1 << 3
+TLX2_FLAG_CBSNAP = 1 << 4
+TLX2_ALL_FLAGS = (
+    TLX2_FLAG_RKEY | TLX2_FLAG_NN | TLX2_FLAG_HDKEY | TLX2_FLAG_FIXKEY | TLX2_FLAG_CBSNAP
+)
+
+ENTRY_HAS_NASAL = 1 << 0
+ENTRY_NODIAC_DIFFERS = 1 << 1
+ENTRY_HAS_CHANDRABINDU = 1 << 2
+
+_HEADER_BODY_FMT = "<4sHHIIIIIIIIIIIIQQQQQQQQQQQQQ"
+assert struct.calcsize(_HEADER_BODY_FMT) == 160
+_ENTRY_STRUCT = struct.Struct("<IHHI")
+_BUCKET_STRUCT = struct.Struct("<IHHI")
+_SNAP_STRUCT = struct.Struct("<IHHI")
+_U32_STRUCT = struct.Struct("<I")
 
 DC = {
     "क": "k", "ख": "K", "ग": "g", "घ": "G", "ङ": "n", "च": "C", "छ": "C",
@@ -30,6 +62,10 @@ LAB = "पफबभम"
 NUK = [("क़", "क"), ("ख़", "ख"), ("ग़", "ग"), ("ज़", "ज"), ("ड़", "ड"), ("ढ़", "ढ"), ("फ़", "फ")]
 HD_NASAL_RE = re.compile("[ङञणन]्")
 HD_TR = str.maketrans({"ी": "ि", "ू": "ु", "ई": "इ", "ऊ": "उ", "ँ": "ं", "श": "स", "ष": "स"})
+
+
+def _align8(n: int) -> int:
+    return (n + 7) & ~7
 
 
 def _finish(s: str) -> str:
@@ -75,159 +111,201 @@ def _hdkey(w0: str) -> str:
     return HD_NASAL_RE.sub("ं", m) if "्" in m else m
 
 
-def _put_varint(buf: bytearray, v: int) -> None:
-    if v < 0:
-        raise ValueError(f"Negative varint: {v}")
-    while v >= 0x80:
-        buf.append((v & 0x7F) | 0x80)
-        v >>= 7
-    buf.append(v)
+class _StringPool:
+    __slots__ = ("_map", "_chunks", "_size")
+
+    def __init__(self) -> None:
+        self._map: dict[bytes, tuple[int, int]] = {}
+        self._chunks: list[bytes] = []
+        self._size = 0
+
+    def intern(self, b: bytes) -> tuple[int, int]:
+        hit = self._map.get(b)
+        if hit is not None:
+            return hit
+        blen = len(b)
+        if blen > 0xFFFF:
+            raise ValueError(f"TLX2 string exceeds 65535 bytes: len={blen}")
+        off = self._size
+        self._chunks.append(b)
+        self._size = off + blen
+        res = (off, blen)
+        self._map[b] = res
+        return res
+
+    def to_bytes(self) -> bytes:
+        return b"".join(self._chunks)
 
 
-def _put_utf8(buf: bytearray, s: str) -> None:
-    b = s.encode("utf-8")
-    _put_varint(buf, len(b))
-    buf += b
+def _pack_buckets(
+    bucket_map: dict[str, list[int]],
+    pool: _StringPool,
+) -> tuple[bytes, bytes, int, int]:
+    items = [(k.encode("utf-8"), ids) for k, ids in bucket_map.items()]
+    items.sort(key=lambda kv: kv[0])
+    n_buckets = len(items)
+    n_postings = sum(len(ids) for _, ids in items)
+    b_buf = bytearray(n_buckets * 12)
+    p_buf = bytearray(n_postings * 4)
+    b_pos = 0
+    p_idx = 0
+    for kb, ids in items:
+        cnt = len(ids)
+        if cnt > 0xFFFF:
+            raise ValueError(f"TLX2 bucket count {cnt} exceeds 65535")
+        k_off, k_len = pool.intern(kb)
+        _BUCKET_STRUCT.pack_into(b_buf, b_pos, k_off, k_len, cnt, p_idx)
+        b_pos += 12
+        for eid in ids:
+            _U32_STRUCT.pack_into(p_buf, p_idx * 4, eid)
+            p_idx += 1
+    return bytes(b_buf), bytes(p_buf), n_buckets, n_postings
 
 
 def pack_lexicon(src_path: str, dst_path: str) -> int:
     raw = Path(src_path).read_bytes()
-    source_crc = zlib.crc32(raw) & 0xFFFFFFFF
-    rows = []
+    freq_map: dict[str, int] = {}
     for line in raw.decode("utf-8").splitlines():
         parts = line.split("\t")
-        if len(parts) < 2:
+        if len(parts) < 2 or not parts[0]:
             continue
         try:
             freq = int(parts[1])
         except ValueError:
             continue
-        rows.append((parts[0], freq))
-    rows.sort(key=lambda item: (-item[1], item[0]))
+        if freq >= 0:
+            freq_map[parts[0]] = freq
 
-    full: dict[str, list[int]] = {}
-    nn: dict[str, list[int]] = {}
-    snap: dict[str, int] = {}
-    for wid, (w, _) in enumerate(rows):
-        k = _dkey(w)
-        full.setdefault(k, []).append(wid)
-        nn.setdefault(k.replace("n", ""), []).append(wid)
+    rows = sorted(freq_map.items(), key=lambda item: (-item[1], item[0]))
+    entry_count = len(rows)
+
+    pool = _StringPool()
+    entries_buf = bytearray(entry_count * 12)
+    word_bytes_list: list[tuple[bytes, int]] = []
+    rkey_map: dict[str, list[int]] = {}
+    nn_map: dict[str, list[int]] = {}
+    hdkey_map: dict[str, list[int]] = {}
+    fixkey_map: dict[str, list[int]] = {}
+    cbsnap_map: dict[str, int] = {}
+
+    for eid, (w, f) in enumerate(rows):
+        wb = w.encode("utf-8")
+        w_off, w_len = pool.intern(wb)
+
+        eflags = 0
+        if "ँ" in w:
+            eflags |= ENTRY_HAS_NASAL | ENTRY_HAS_CHANDRABINDU
+            cbk = w.replace("ँ", "")
+            if cbk not in cbsnap_map:
+                cbsnap_map[cbk] = eid
+        elif "ं" in w:
+            eflags |= ENTRY_HAS_NASAL
+
+        rk = _dkey(w)
+        nk = rk.replace("n", "")
+        if nk != rk:
+            eflags |= ENTRY_NODIAC_DIFFERS
+            nn_map.setdefault(nk, []).append(eid)
+
+        _ENTRY_STRUCT.pack_into(entries_buf, eid * 12, w_off, w_len, eflags, f)
+        word_bytes_list.append((wb, eid))
+
+        rkey_map.setdefault(rk, []).append(eid)
         hk = _hdkey(w)
-        if hk not in snap:
-            snap[hk] = wid
+        hdkey_map.setdefault(hk, []).append(eid)
+        fixkey_map.setdefault(hk.replace("ब", "व"), []).append(eid)
 
-    buf = bytearray(b"TLX2")
-    buf += len(raw).to_bytes(4, "little")
-    buf += source_crc.to_bytes(4, "little")
+    word_bytes_list.sort(key=lambda pair: pair[0])
+    word_lex_buf = bytearray(entry_count * 4)
+    for idx, (_, eid) in enumerate(word_bytes_list):
+        _U32_STRUCT.pack_into(word_lex_buf, idx * 4, eid)
 
-    word_offsets: list[tuple[int, int]] = []
-    _put_varint(buf, len(rows))
-    if rows:
-        prev_freq = rows[0][1]
-        _put_varint(buf, prev_freq)
-        for i, (w, f) in enumerate(rows):
-            word_offsets.append((len(buf), f))
-            _put_utf8(buf, w)
-            if i > 0:
-                _put_varint(buf, prev_freq - f)
-                prev_freq = f
+    rkey_b, rkey_p, rkey_bc, rkey_pc = _pack_buckets(rkey_map, pool)
+    nn_b, nn_p, nn_bc, nn_pc = _pack_buckets(nn_map, pool)
+    hd_b, hd_p, hd_bc, hd_pc = _pack_buckets(hdkey_map, pool)
+    fix_b, fix_p, fix_bc, fix_pc = _pack_buckets(fixkey_map, pool)
 
-    sorted_full = sorted(full.keys())
-    same_as_full = {k for k in sorted_full if "n" not in k and nn.get(k) == full[k]}
-    full_offsets: list[int] = []
-    _put_varint(buf, len(sorted_full))
-    _put_varint(buf, len(nn))
-    for k in sorted_full:
-        full_offsets.append(len(buf))
-        _put_utf8(buf, k)
-        ids = full[k]
-        _put_varint(buf, (len(ids) << 1) | (1 if k in same_as_full else 0))
-        prev = 0
-        for wid in ids:
-            _put_varint(buf, wid - prev)
-            prev = wid
+    cb_items = [(k.encode("utf-8"), eid) for k, eid in cbsnap_map.items()]
+    cb_items.sort(key=lambda kv: kv[0])
+    cbsnap_buf = bytearray(len(cb_items) * 12)
+    for idx, (kb, eid) in enumerate(cb_items):
+        k_off, k_len = pool.intern(kb)
+        _SNAP_STRUCT.pack_into(cbsnap_buf, idx * 12, k_off, k_len, 0, eid)
 
-    extra_nn = sorted(k for k in nn.keys() if k not in same_as_full)
-    extra_nn_offsets: list[int] = []
-    _put_varint(buf, len(extra_nn))
-    for k in extra_nn:
-        extra_nn_offsets.append(len(buf))
-        _put_utf8(buf, k)
-        ids = nn[k]
-        _put_varint(buf, len(ids))
-        prev = 0
-        for wid in ids:
-            _put_varint(buf, wid - prev)
-            prev = wid
+    pool_bytes = pool.to_bytes()
 
-    snap_entries = sorted(snap.items(), key=lambda item: item[1])
-    snap_key_records: list[tuple[bytes, int, int]] = []
-    _put_varint(buf, len(snap_entries))
-    prev_wid = -1
-    for k, wid in snap_entries:
-        _put_varint(buf, wid - prev_wid - 1)
-        prev_wid = wid
-        if k == rows[wid][0]:
-            key_offset = word_offsets[wid][0]
-            _put_varint(buf, 0)
-        else:
-            key_offset = len(buf)
-            _put_utf8(buf, k)
-        snap_key_records.append((k.encode("utf-8"), wid, key_offset))
+    sections = [
+        bytes(entries_buf),
+        bytes(word_lex_buf),
+        rkey_b,
+        rkey_p,
+        nn_b,
+        nn_p,
+        hd_b,
+        hd_p,
+        fix_b,
+        fix_p,
+        bytes(cbsnap_buf),
+        pool_bytes,
+    ]
 
-    payload_end = len(buf)
+    offsets: list[int] = []
+    cur = TLX2_HEADER_SIZE
+    for sec in sections:
+        cur = _align8(cur)
+        offsets.append(cur)
+        cur += len(sec)
+    file_size = _align8(cur)
 
-    # Fixed-stride sorted offset tables for zero-copy mmap binary search (little-endian uint32).
-    word_offsets_pos = len(buf)
-    for offset, freq in word_offsets:
-        buf += offset.to_bytes(4, "little")
-        buf += freq.to_bytes(4, "little")
+    header_body = struct.pack(
+        _HEADER_BODY_FMT,
+        TLX2_MAGIC,
+        TLX2_VERSION,
+        TLX2_HEADER_SIZE,
+        TLX2_ALL_FLAGS,
+        entry_count,
+        rkey_bc,
+        rkey_pc,
+        nn_bc,
+        nn_pc,
+        hd_bc,
+        hd_pc,
+        fix_bc,
+        fix_pc,
+        len(cb_items),
+        len(pool_bytes),
+        offsets[0],
+        offsets[1],
+        offsets[2],
+        offsets[3],
+        offsets[4],
+        offsets[5],
+        offsets[6],
+        offsets[7],
+        offsets[8],
+        offsets[9],
+        offsets[10],
+        offsets[11],
+        file_size,
+    )
+    header_crc = zlib.crc32(header_body) & 0xFFFFFFFF
+    header = header_body + struct.pack("<I", header_crc) + (b"\x00" * 28)
+    assert len(header) == TLX2_HEADER_SIZE
 
-    words_by_text = sorted(range(len(rows)), key=lambda wid: rows[wid][0].encode("utf-8"))
-    words_by_text_pos = len(buf)
-    for wid in words_by_text:
-        buf += wid.to_bytes(4, "little")
+    out = bytearray(file_size)
+    out[0:TLX2_HEADER_SIZE] = header
+    for off, sec in zip(offsets, sections):
+        if sec:
+            out[off:off + len(sec)] = sec
 
-    full_offsets_pos = len(buf)
-    for offset in full_offsets:
-        buf += offset.to_bytes(4, "little")
-
-    extra_nn_offsets_pos = len(buf)
-    for offset in extra_nn_offsets:
-        buf += offset.to_bytes(4, "little")
-
-    snap_key_records.sort(key=lambda item: item[0])
-    snap_by_key_pos = len(buf)
-    for _, wid, key_offset in snap_key_records:
-        buf += wid.to_bytes(4, "little")
-        buf += key_offset.to_bytes(4, "little")
-
-    # 44-byte IDX2 directory immediately preceding the 4-byte CRC32 footer.
-    for val in (
-        payload_end,
-        len(rows),
-        len(sorted_full),
-        len(extra_nn),
-        len(snap_entries),
-        word_offsets_pos,
-        words_by_text_pos,
-        full_offsets_pos,
-        extra_nn_offsets_pos,
-        snap_by_key_pos,
-    ):
-        buf += val.to_bytes(4, "little")
-    buf += b"IDX2"
-
-    crc = zlib.crc32(buf) & 0xFFFFFFFF
-    buf += crc.to_bytes(4, "little")
     out_path = Path(dst_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_bytes(bytes(buf))
+    out_path.write_bytes(bytes(out))
     print(
-        f"Packed {dst_path} (TLX2): {len(rows)} words, {len(sorted_full)} full, "
-        f"{len(nn)} nn ({len(same_as_full)} shared), {len(snap_entries)} snap, {len(buf)} bytes"
+        f"Packed {dst_path} (TLX2 v2): {entry_count} words, {rkey_bc} rkey, "
+        f"{nn_bc} nn-delta, {hd_bc} hdkey, {fix_bc} fixkey, {len(cb_items)} cbsnap, {file_size} bytes"
     )
-    return len(buf)
+    return file_size
 
 
 if __name__ == "__main__":
