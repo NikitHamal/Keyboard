@@ -939,9 +939,9 @@ public final class ByakaranModel: @unchecked Sendable {
         let maxPasses = max(1, opts.maxPasses)
 
         var current = srcIds
-        var lastSent: Float = 0
-        var lastMaxTok: Float = 0
-        var lastTokErr: [Float] = []
+        var firstSent: Float = 0
+        var firstMaxTok: Float = 0
+        var firstTokErr: [Float] = []
         var lastPCopy: [Float] = []
         var lastMargin: [Float] = []
         var earlyExit = false
@@ -951,9 +951,11 @@ public final class ByakaranModel: @unchecked Sendable {
             passesRun = pass + 1
             let enc = encode(current)
             let (sentProb, maxTokProb, tokProbs) = detectErrors(enc: enc, srcIds: current)
-            lastSent = sentProb
-            lastMaxTok = maxTokProb
-            lastTokErr = tokProbs
+            if pass == 0 {
+                firstSent = sentProb
+                firstMaxTok = maxTokProb
+                firstTokErr = tokProbs
+            }
 
             if !policy.shouldDecode(sentProb: sentProb, maxTokProb: maxTokProb) {
                 if pass == 0 {
@@ -961,9 +963,9 @@ public final class ByakaranModel: @unchecked Sendable {
                     let content = current.filter { $0 != cfg.bosId && $0 != cfg.eosId && $0 != cfg.padId }
                     return ByakaranIdResult(
                         outIds: content,
-                        sentProb: sentProb,
-                        maxTokProb: maxTokProb,
-                        tokErrProbs: tokProbs,
+                        sentProb: firstSent,
+                        maxTokProb: firstMaxTok,
+                        tokErrProbs: firstTokErr,
                         stepPCopy: [],
                         stepTop1Margin: [],
                         earlyExit: true,
@@ -978,12 +980,12 @@ public final class ByakaranModel: @unchecked Sendable {
             lastMargin = decoded.stepTop1Margin
 
             let prevContent = current.filter { $0 != cfg.bosId && $0 != cfg.eosId && $0 != cfg.padId }
-            if decoded.outIds == prevContent || pass + 1 == maxPasses {
+            if decoded.outIds.isEmpty || decoded.outIds == prevContent || pass + 1 == maxPasses {
                 return ByakaranIdResult(
                     outIds: decoded.outIds,
-                    sentProb: sentProb,
-                    maxTokProb: maxTokProb,
-                    tokErrProbs: tokProbs,
+                    sentProb: firstSent,
+                    maxTokProb: firstMaxTok,
+                    tokErrProbs: firstTokErr,
                     stepPCopy: lastPCopy,
                     stepTop1Margin: lastMargin,
                     earlyExit: false,
@@ -999,9 +1001,9 @@ public final class ByakaranModel: @unchecked Sendable {
         let content = current.filter { $0 != cfg.bosId && $0 != cfg.eosId && $0 != cfg.padId }
         return ByakaranIdResult(
             outIds: content,
-            sentProb: lastSent,
-            maxTokProb: lastMaxTok,
-            tokErrProbs: lastTokErr,
+            sentProb: firstSent,
+            maxTokProb: firstMaxTok,
+            tokErrProbs: firstTokErr,
             stepPCopy: lastPCopy,
             stepTop1Margin: lastMargin,
             earlyExit: earlyExit,

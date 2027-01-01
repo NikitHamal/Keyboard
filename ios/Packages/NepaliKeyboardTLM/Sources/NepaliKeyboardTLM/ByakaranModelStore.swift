@@ -198,7 +198,7 @@ public enum ByakaranModelStore {
 
         let tmpURL = targetURL.appendingPathExtension("tmp")
         try? FileManager.default.removeItem(at: tmpURL)
-        FileManager.default.createFile(atPath: tmpURL.path, contents: nil)
+        _ = FileManager.default.createFile(atPath: tmpURL.path, contents: nil)
         let handle = try FileHandle(forWritingTo: tmpURL)
         defer { try? handle.close() }
 
