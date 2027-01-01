@@ -150,7 +150,7 @@ final class TlmParityTests: XCTestCase {
         let loadResult = try await TlmLoader.load(from: dir)
         let engine = loadResult.engine
         XCTAssertNotNil(engine.prefixes, "Prefix table should load cleanly: \(loadResult.notes)")
-        XCTAssertEqual(engine.prefixes?.count, 4726)
+        XCTAssertEqual(engine.prefixes?.count, 4763)
 
         // Fingerprint & checksum validation
         var prefixBytes = try Data(contentsOf: dir.appendingPathComponent("prefixes.bin"))
@@ -2317,6 +2317,51 @@ final class TlmParityTests: XCTestCase {
         }
     }
 
+    func testUppercaseLatinGuardAcronymsVsNepaliWords() async throws {
+        let engine = try await TlmLoader.load(from: Self.assetsDirURL(), usePrefixes: false).engine
+        let acronyms = [
+            "PM", "QR", "NPL", "AI", "CAN", "NTA", "RSP", "NEA", "IME",
+            "OTP", "NEPSE", "COVID", "CCTV", "HTTP", "HTTPS", "JSON", "HTML", "USA",
+        ]
+        for tok in acronyms {
+            XCTAssertTrue(engine.keepsLatin(tok), "Expected acronym \(tok) to stay Latin")
+            XCTAssertEqual(try engine.transliterate(tok), tok, "Expected acronym \(tok) to remain Latin")
+        }
+
+        let nepaliCaps = [
+            "NAMASTE", "KATHMANDU", "NEPAL", "SAHAKARI", "GAJEDI",
+            "NATAK", "CHEPARE", "DEUBA", "BALEN", "CHHA", "KO",
+        ]
+        for tok in nepaliCaps {
+            XCTAssertFalse(engine.keepsLatin(tok), "Expected uppercase Nepali word \(tok) not to stay Latin")
+        }
+        let directExpected: [(String, String)] = [
+            ("NAMASTE", "नमस्ते"),
+            ("KATHMANDU", "काठमाडौँ"),
+            ("NEPAL", "नेपाल"),
+            ("NATAK", "नाटक"),
+            ("CHHA", "छ"),
+            ("KO", "को"),
+        ]
+        for (tok, expected) in directExpected {
+            XCTAssertEqual(try engine.transliterate(tok), expected, "Expected \(tok) -> \(expected)")
+        }
+
+        // Short 2-4 letter uppercase words absent from direct_ne.tsv stay Latin; pure digits fail ASCII letter check
+        XCTAssertTrue(engine.keepsLatin("ABA"))
+        XCTAssertTrue(engine.keepsLatin("THUG"))
+        XCTAssertFalse(engine.keepsLatin("2080"))
+
+        // Chat-keep uppercase tokens check keep before direct
+        XCTAssertTrue(engine.keepsLatin("BRO"))
+        XCTAssertTrue(engine.keepsLatin("VAT"))
+        engine.chatKeepEnabled = false
+        XCTAssertFalse(engine.keepsLatin("BRO"))
+        XCTAssertFalse(engine.keepsLatin("VAT"))
+        XCTAssertEqual(try engine.transliterate("BRO"), "ब्रो")
+        XCTAssertEqual(try engine.transliterate("VAT"), "भात")
+    }
+
     func testLayer3MaAndKiDisambiguation() async throws {
         let engine = try await TlmLoader.load(from: Self.assetsDirURL(), usePrefixes: false).engine
         let cases: [(String, String)] = [
@@ -2536,5 +2581,61 @@ final class TlmParityTests: XCTestCase {
         XCTAssertEqual(try engine.transliterate("ma bholi auxu"), "म भोलि आउँछु")
         XCTAssertEqual(try engine.transliterate("timi kahile auxau"), "तिमी कहिले आउँछौ")
         XCTAssertEqual(try engine.transliterate("timi geet gauxau"), "तिमी गीत गाउँछौ")
+    }
+
+    func testUnifiedKeepPolicyChatTermsDirectStemPrecedenceAndOovGuards() async throws {
+        // altRoman v -> bh guard
+        for enV in ["live", "service", "active", "device", "server", "delivery", "level", "positive"] {
+            XCTAssertEqual(altRoman(enV), enV, "English v-word \(enV) must skip v->bh")
+        }
+        XCTAssertFalse(altRoman("survey").contains("bh"))
+        for (neV, want) in [
+            ("vanda", "bhanda"),
+            ("vayo", "bhayo"),
+            ("vannu", "bhannu"),
+            ("gharvanda", "gharbhanda"),
+            ("vayerw", "bhayera"),
+        ] {
+            XCTAssertEqual(altRoman(neV), want, "Nepali v-word \(neV) should rewrite to \(want)")
+        }
+
+        let engine = try await TlmLoader.load(from: Self.assetsDirURL(), usePrefixes: false).engine
+        engine.chatKeepEnabled = true
+
+        let chatTech = ["app", "link", "online", "offline", "internet", "password", "file", "video", "photo"]
+        let nepalSupport = [
+            "gen", "recharge", "offer", "technician", "service", "live",
+            "complaint", "customer", "balance", "website", "subscription", "ime",
+        ]
+        for tok in chatTech + nepalSupport {
+            XCTAssertTrue(engine.keepsLatin(tok), "Expected \(tok) to stay Latin when chatKeepEnabled=true")
+            XCTAssertEqual(try engine.transliterate(tok), tok)
+        }
+
+        // Inflected forms in chat mode
+        XCTAssertEqual(engine.keepStemSplit("appma")?.0, "app")
+        XCTAssertEqual(engine.keepStemSplit("appma")?.1, "मा")
+        XCTAssertEqual(engine.keepStemSplit("linkko")?.0, "link")
+        XCTAssertEqual(engine.keepStemSplit("linkko")?.1, "को")
+        XCTAssertEqual(try engine.transliterate("appma"), "appमा")
+        XCTAssertEqual(try engine.transliterate("linkko"), "linkको")
+
+        // Formal mode (chatKeepEnabled = false)
+        engine.chatKeepEnabled = false
+        for (rom, want) in [
+            ("file", "फाइल"),
+            ("app", "एप"),
+            ("link", "लिङ्क"),
+            ("internet", "इन्टरनेट"),
+            ("offline", "अफलाइन"),
+            ("password", "पासवर्ड"),
+            ("computer", "कम्प्युटर"),
+            ("appma", "एपमा"),
+            ("linkko", "लिङ्कको"),
+            ("fileko", "फाइलको"),
+            ("sitale", "सीताले"),
+        ] {
+            XCTAssertEqual(try engine.transliterate(rom), want, "Formal mode \(rom) -> \(want)")
+        }
     }
 }

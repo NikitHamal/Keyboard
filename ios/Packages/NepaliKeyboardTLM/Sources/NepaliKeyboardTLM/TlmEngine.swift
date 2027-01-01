@@ -1006,6 +1006,38 @@ private func splitNepaliNumSuf(_ w: String) -> (String, String)? {
 }
 private let WORD_RE = compileRegex("^(?:[0-9]+(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_'\u{2019}]*$")
 private let EN_CONTRACTION_RE = compileRegex("^(?:[a-z]+n't+|[a-z]+'(?:s+|m+|re+|ve+|ll+|d+)|y'a+ll+)$")
+private let EN_CLAUSE_WORD_RE = compileRegex("^[A-Za-z][A-Za-z0-9_'\u{2019}-]*$")
+internal let EN_CLAUSE_FUNC: Set<String> = [
+    "a", "about", "after", "all", "also", "am", "an", "and", "another", "any", "are", "as", "at",
+    "be", "because", "been", "before", "being", "between", "both", "but", "by",
+    "can", "cannot", "could",
+    "did", "do", "does",
+    "each", "every",
+    "for", "from",
+    "go",
+    "had", "has", "have", "he", "here", "him", "his", "how",
+    "i", "if", "in", "into", "is", "it", "its",
+    "just",
+    "know",
+    "let",
+    "many", "may", "me", "might", "more", "most", "much", "must", "my",
+    "no", "not", "now",
+    "of", "off", "on", "only", "or", "other", "our", "out", "over",
+    "please",
+    "ready",
+    "shall", "she", "should", "some", "such",
+    "than", "thank", "thanks", "that", "the", "their", "them", "then", "there", "these", "they", "this", "those", "through", "to", "too",
+    "under", "until", "up",
+    "very",
+    "was", "we", "well", "were", "what", "when", "where", "which", "while", "who", "why", "will", "with", "without", "would",
+    "you", "your", "yours",
+]
+internal let EN_CLAUSE_VETO: Set<String> = [
+    "ma", "ko", "ka", "ki", "le", "lai", "ta", "na", "ni", "ra", "xa", "chha", "ho", "hun",
+    "thiyo", "pani", "haru", "timi", "hami", "mero", "tapai", "haina", "hola",
+    "chhan", "chhaina", "xaina", "bhayo", "vayo", "hamro", "timro", "malai",
+    "bata", "dekhi", "sanga", "kasto", "ramro", "garna", "garchha", "raicha",
+]
 private let NUM_RE = compileRegex("^\\d+(?:[.,]\\d+)*$")
 private let TOKEN_RE = compileRegex(
     #"[Hh][Tt][Tt][Pp][Ss]?://\S+|[Ww][Ww][Ww]\.\S+|[\p{L}\p{M}\p{N}_.+-]+@[\p{L}\p{M}\p{N}_-]+\.[\p{L}\p{M}\p{N}_.-]+|[#@][\p{L}\p{M}\p{N}_]+|(?:[0-9]+(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_]*(?:(?:['\u2019]+|-)[A-Za-z0-9_]+)*|\d+(?:[.,]\d+)*|\s+|[\s\S]"#
@@ -1053,6 +1085,34 @@ public func normRoman(_ w: String) -> String {
     regexReplace(NORM_RUN_RE, w, "$1")
 }
 
+private let EN_V_SUFFIXES: [String] = [
+    "ive", "ice", "ve", "ves", "ved", "ving", "ver", "vers", "very", "vel", "vey",
+    "ment", "tion", "sion", "ble", "ous", "ity", "ize", "ise", "vent", "view",
+]
+private let EN_V_PREFIXES: [String] = [
+    "over", "ever", "very", "video", "visit", "value", "valid", "verify",
+    "virtual", "visual", "virus", "voice", "vote",
+]
+private let EN_V_CLUSTERS: [String] = ["lv", "nv", "cv", "dv", "vl", "vr", "vt"]
+private let EN_COMP2_SUFFIXES: [String] = [
+    "tion", "sion", "ment", "ness", "able", "ible", "ical", "ious", "eous",
+    "tial", "cial", "ual", "ist", "ism", "ity", "ive", "ize", "ise", "ing",
+    "ous", "ful", "less", "ship", "ward",
+]
+private let COMP2_MIN_FREQ = 50
+
+private func isEnglishVWord(_ w: String) -> Bool {
+    let al = w.lowercased()
+    if EN_V_SUFFIXES.contains(where: { al.hasSuffix($0) }) || EN_V_PREFIXES.contains(where: { al.hasPrefix($0) }) {
+        return true
+    }
+    return EN_V_CLUSTERS.contains(where: { al.contains($0) })
+}
+
+private func isEnglishComp2(_ rl: String) -> Bool {
+    EN_COMP2_SUFFIXES.contains(where: { rl.hasSuffix($0) })
+}
+
 public func altRoman(_ w: String) -> String {
     if regexMatchesWhole(NEPALI_NUM_WORD_RE, w), let first = w.utf8.first, let stem = NEPALI_NUM_WORDS[first] {
         let rawSuf = String(w.dropFirst()).lowercased()
@@ -1074,7 +1134,8 @@ public func altRoman(_ w: String) -> String {
     }
     if a.scalarCount >= 4 {
         let s1 = regexReplace(ALT_YE_RE, a, "ya")
-        let s2 = regexReplace(ALT_VH_RE, regexReplace(ALT_TE_RE, s1, "tya"), "bh")
+        let s1b = regexReplace(ALT_TE_RE, s1, "tya")
+        let s2 = isEnglishVWord(s1b) ? s1b : regexReplace(ALT_VH_RE, s1b, "bh")
         a = regexReplace(ALT_IRAKHE_RE, s2, "irahe").scalarReplacing("eo", with: "yo")
     }
     if a.scalarCount >= 3 {
@@ -1278,7 +1339,7 @@ public final class HybridEngine {
         for (sr, sd) in suffixes {
             if rl.scalarEnds(with: sr) && rl.scalarCount - sr.scalarCount >= 3 {
                 let stemR = rl.dropLastScalars(sr.scalarCount)
-                if activeKeep.contains(stemR) && direct[stemR] == nil && sr.scalarCount > bestSr.scalarCount {
+                if activeKeep.contains(stemR) && (chatKeepEnabled || direct[stemR] == nil) && sr.scalarCount > bestSr.scalarCount {
                     bestSr = sr
                     bestStem = stemR
                     bestSd = sd
@@ -1309,19 +1370,30 @@ public final class HybridEngine {
                 out[w] = ("lex_nn", lexicon.frequency(of: w) ?? 0)
             }
         }
+        let topLexFreq: Int = {
+            if let topLex = lexicon.fullWords(for: k, limit: 1).first {
+                return lexicon.frequency(of: topLex) ?? 0
+            }
+            return 0
+        }()
         for (sr, sd) in suffixes {
             if rl.scalarEnds(with: sr) && rl.scalarCount - sr.scalarCount >= 2 {
                 let stemR = rl.dropLastScalars(sr.scalarCount)
                 let sk = TlmKeys.rkey(stemR)
                 if sk.isEmpty { continue }
-                var stems: [String] = lexicon.fullWords(for: sk, limit: p.nStem)
+                let dirStems = direct[stemR] ?? []
+                var stems: [String] = []
+                for w in dirStems where !stems.contains(w) {
+                    stems.append(w)
+                }
+                for w in lexicon.fullWords(for: sk, limit: p.nStem) where !stems.contains(w) {
+                    stems.append(w)
+                }
                 for w in lexicon.nnWords(for: TlmKeys.nokey(sk), limit: 2) where !stems.contains(w) {
                     stems.append(w)
                 }
-                for w in (direct[stemR] ?? []) where !stems.contains(w) {
-                    stems.append(w)
-                }
                 let srk = TlmKeys.rkey(sr)
+                let promoteDirect = !dirStems.isEmpty && stemR.scalarCount >= 3 && direct[rl] == nil && topLexFreq < 100
                 for st in stems {
                     if join.contains(st) { continue }
                     if (sd.scalarStarts(with: "हरू") && (st.scalarEnds(with: "हरू") || st.scalarEnds(with: "हरु"))) ||
@@ -1329,8 +1401,16 @@ public final class HybridEngine {
                         continue
                     }
                     let w = st + sd
-                    let sf = lexicon.frequency(of: st) ?? 500
-                    if !out.contains(w) {
+                    if promoteDirect, let dirIdx = dirStems.firstIndex(of: st) {
+                        if let existing = out[w] {
+                            if existing.0 != "direct" {
+                                out[w] = ("direct", dirIdx)
+                            }
+                        } else {
+                            out[w] = ("direct", dirIdx)
+                        }
+                    } else if !out.contains(w) {
+                        let sf = lexicon.frequency(of: st) ?? 500
                         let eff = lexicon.frequency(of: w).map { max($0, sf) } ?? sf
                         out[w] = ("comp", eff)
                     }
@@ -1347,7 +1427,7 @@ public final class HybridEngine {
         let rl = asciiLower(roman)
         var out = OrderedMap<String, (String, Int)>()
         let len = rl.scalarCount
-        if len < 9 { return out }
+        if len < 9 || isEnglishComp2(rl) { return out }
         for i in 3..<(len - 2) {
             let left = rl.scalarSubstring(0, i)
             let right = rl.scalarSubstring(from: i)
@@ -1355,9 +1435,10 @@ public final class HybridEngine {
             let ys = lexicon.fullWords(for: TlmKeys.rkey(right), limit: 2)
             for x in xs where x.scalarCount >= 2 {
                 for y in ys where y.scalarCount >= 2 {
+                    let mf = min(lexicon.frequency(of: x) ?? 0, lexicon.frequency(of: y) ?? 0)
                     let xy = x + y
-                    if !out.contains(xy) && fsmOk(xy) {
-                        out[xy] = ("comp2", min(lexicon.frequency(of: x) ?? 0, lexicon.frequency(of: y) ?? 0))
+                    if mf >= COMP2_MIN_FREQ && !out.contains(xy) && fsmOk(xy) {
+                        out[xy] = ("comp2", mf)
                     }
                 }
             }
@@ -1679,7 +1760,7 @@ public final class HybridEngine {
             let m = lang == "ne" ? canon(n, x.kind, w, l) : n
             let fEff = (lang == "ne" && w == "pani" && n == "पानी" && x.kind == "direct" && x.f == 0) ? 1 : x.f
             var sc: Double
-            if let ft = ft, x.kind != "direct" {
+            if let ft = ft, x.kind != "direct" && x.kind != "keep_comp" {
                 let lf = ft.logf(n)
                 let ftTerm: Double
                 if !lf.isNaN {
@@ -1786,15 +1867,90 @@ public final class HybridEngine {
         return out
     }
 
+    internal func englishClauseIndices(_ toks: [String], keepSet: Set<String>? = nil) -> Set<Int> {
+        struct SpanItem {
+            let idx: Int
+            let key: String
+            let isC: Bool
+            let isF: Bool
+            let isSig: Bool
+        }
+        let active = keepSet ?? activeKeep
+        var preserved: Set<Int> = []
+        var span: [SpanItem] = []
+
+        func flush() {
+            let n = span.count
+            if n < 2 {
+                span.removeAll(keepingCapacity: true)
+                return
+            }
+            var condA = false
+            var funcCnt = 0
+            var sigCnt = 0
+            var distinctSig: Set<String> = []
+            for j in 0..<n {
+                let item = span[j]
+                if item.isC && ((j > 0 && span[j - 1].isSig) || (j + 1 < n && span[j + 1].isSig)) {
+                    condA = true
+                }
+                if item.isF { funcCnt += 1 }
+                if item.isSig {
+                    sigCnt += 1
+                    distinctSig.insert(item.key)
+                }
+            }
+            let condB = funcCnt >= 1 && distinctSig.count >= 2 && sigCnt * 5 >= n * 2
+            if condA || condB {
+                for item in span { preserved.insert(item.idx) }
+            }
+            span.removeAll(keepingCapacity: true)
+        }
+
+        for (i, t) in toks.enumerated() {
+            let isBoundary = t == "." || t == "?" || t == "!" || t == "।" || t == "॥"
+                || t.contains("\n") || t.contains("\r")
+                || t.unicodeScalars.contains(where: isDeva)
+            if isBoundary {
+                flush()
+                continue
+            }
+            if !regexMatchesWhole(EN_CLAUSE_WORD_RE, t) { continue }
+            let key = normalizeKeepKey(t)
+            if key.isEmpty { continue }
+            if EN_CLAUSE_VETO.contains(key) {
+                flush()
+                continue
+            }
+            let isC = key.contains("'") && regexMatchesWhole(EN_CONTRACTION_RE, key)
+            let isF = EN_CLAUSE_FUNC.contains(key)
+            var isK = active.contains(key)
+            if !isK && key.contains("-") {
+                let stripped = key.replacingOccurrences(of: "-", with: "")
+                if !stripped.isEmpty && active.contains(stripped) { isK = true }
+            }
+            span.append(SpanItem(idx: i, key: key, isC: isC, isF: isF, isSig: isF || isK || isC))
+        }
+        flush()
+        return preserved
+    }
+
+    internal func englishClauseTokens(_ text: String, keepSet: Set<String>? = nil) -> [String] {
+        let toks = expandTokens(regexFindAll(TOKEN_RE, text))
+        let enIdx = englishClauseIndices(toks, keepSet: keepSet)
+        return toks.enumerated().compactMap { enIdx.contains($0.offset) ? $0.element : nil }
+    }
+
     // MARK: - Layer 3
 
     public func analyze(_ text: String, byakaran: Bool = true, lang: String = "ne") throws -> [TlmSeg] {
         let toks = expandTokens(regexFindAll(TOKEN_RE, text))
+        let enIdx = englishClauseIndices(toks)
         var segs: [TlmSeg] = []
         var ranked: [Int: TlmRanked] = [:]
         // v11: numbers and Latin words around a word are context too, and a word on its own has no context to rescore it with
-        let sent = toks.filter { t in
-            isWord(t) || (freqTab != nil && (t.firstScalar.map { sc in
+        let sent = toks.enumerated().filter { (i, t) in
+            (!enIdx.contains(i) && isWord(t)) || (freqTab != nil && (t.firstScalar.map { sc in
                 (sc.value >= 0x30 && sc.value <= 0x39)
                     || (sc.value >= 0x41 && sc.value <= 0x5A)
                     || (sc.value >= 0x61 && sc.value <= 0x7A)
@@ -1803,7 +1959,7 @@ public final class HybridEngine {
         let devaDigits: [Character] = ["०", "१", "२", "३", "४", "५", "६", "७", "८", "९"]
 
         for (i, t) in toks.enumerated() {
-            if isWord(t) {
+            if !enIdx.contains(i) && isWord(t) {
                 let r = try rankWord(t, topn: 5, lang: lang, sent: sent, deep: true)
                 ranked[segs.count] = r
                 let o = r.first?.word ?? t
@@ -2286,8 +2442,14 @@ public final class HybridEngine {
             let stripped = k.replacingOccurrences(of: "-", with: "")
             if !stripped.isEmpty && activeKeep.contains(stripped) { return true }
         }
-        return (k.contains("'") && regexMatchesWhole(EN_CONTRACTION_RE, k))
-            || (t.scalarCount >= 2 && t == t.uppercased())
+        if k.contains("'") && regexMatchesWhole(EN_CONTRACTION_RE, k) { return true }
+        if t.scalarCount >= 2 && t == t.uppercased() && t.unicodeScalars.contains(where: { $0.value >= 0x41 && $0.value <= 0x5A }) {
+            if direct[k] != nil { return false }
+            return k.scalarCount <= 4 || !k.unicodeScalars.contains(where: {
+                $0 == "a" || $0 == "e" || $0 == "i" || $0 == "o" || $0 == "u"
+            })
+        }
+        return false
     }
 
     public func transliterate(_ text: String, byakaran: Bool = true) throws -> String {

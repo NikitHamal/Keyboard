@@ -86,6 +86,39 @@ public struct RomanCommitResult: Equatable, Sendable {
     }
 }
 
+/// Single in-memory snapshot of the immediately preceding Romanized Nepali commit,
+/// enabling immediate Backspace commit revert with Padayog space restoration.
+/// Never persisted to disk and cleared on any subsequent edit or external text change.
+public struct LastCommitSnapshot: Equatable, Sendable {
+    public let romanBuffer: String
+    public let committedWord: String
+    public let trailingText: String
+    public let didJoinPrev: Bool
+    public let currentSuggestion: TlmSuggestion
+    public let keepsLatinCurrent: Bool
+
+    public init(
+        romanBuffer: String,
+        committedWord: String,
+        trailingText: String,
+        didJoinPrev: Bool,
+        currentSuggestion: TlmSuggestion,
+        keepsLatinCurrent: Bool
+    ) {
+        self.romanBuffer = romanBuffer
+        self.committedWord = committedWord
+        self.trailingText = trailingText
+        self.didJoinPrev = didJoinPrev
+        self.currentSuggestion = currentSuggestion
+        self.keepsLatinCurrent = keepsLatinCurrent
+    }
+
+    /// Full suffix inserted into the host text field (`committedWord + trailingText`).
+    public var committedSuffix: String {
+        committedWord + trailingText
+    }
+}
+
 /// Pure-Swift Romanized Nepali composing controller for iOS `UIInputViewController`.
 ///
 /// Enforces the Android `CompositionController` invariants adapted for `UITextDocumentProxy`:
@@ -102,6 +135,7 @@ public final class RomanComposer {
     public private(set) var currentSuggestion: TlmSuggestion = TlmSuggestion(words: [], joins: [])
     public private(set) var keepsLatinCurrent: Bool = false
     public private(set) var activeShortcutExpansion: String? = nil
+    public private(set) var lastCommitSnapshot: LastCommitSnapshot? = nil
     public var joinPadayog: Bool = true
     public var isRomanizedNepali: Bool = true
 
@@ -158,6 +192,7 @@ public final class RomanComposer {
 
     /// Inserts a typed ASCII letter into the Roman buffer and updates the in-field preview.
     public func typeRomanLetter(_ letter: String, into proxy: TextDocumentSink) {
+        lastCommitSnapshot = nil
         guard isRomanizedNepali else {
             proxy.insertText(letter)
             return
@@ -186,60 +221,118 @@ public final class RomanComposer {
         replaceDisplayed(with: preview, in: proxy)
     }
 
-    /// Handles Backspace cleanly: edits 1 Roman letter when composing, or deletes 1 character outside composition.
-    /// When `allowReopen` is `true` and a trailing space immediately after a recently committed Romanized word
-    /// is deleted, reopens the word's Roman buffer and returns `true` so suggestions are refreshed.
-    /// Returns `true` if a new suggestion should be requested for the active Roman buffer.
+    /// Handles Backspace cleanly: edits 1 Roman letter when composing, reverts an immediate commit
+    /// when `allowReopen` is `true` and `documentContextBeforeInput` still ends with the committed suffix,
+    /// reopens a recently committed word after its trailing space, or deletes 1 character outside composition.
+    /// Returns `true` if a new suggestion should be requested for the remaining Roman buffer.
     @discardableResult
     public func handleBackspace(in proxy: TextDocumentSink, allowReopen: Bool = true) -> Bool {
-        guard isComposing else {
-            let hasSelection = !(proxy.selectedText?.isEmpty ?? true)
-            let beforeDelete = proxy.documentContextBeforeInput
-            let candidateReopen: (word: String, roman: String)?
-            if allowReopen,
-               isRomanizedNepali,
-               !hasSelection,
-               let last = recentCommits.last,
-               let before = beforeDelete,
-               before.scalarEnds(with: last.word + " ") {
-                candidateReopen = last
-            } else {
-                candidateReopen = nil
+        if isComposing {
+            lastCommitSnapshot = nil
+            romanBuffer.removeLast()
+            activeShortcutExpansion = nil
+            if romanBuffer.isEmpty {
+                replaceDisplayed(with: "", in: proxy)
+                currentSuggestion = TlmSuggestion(words: [], joins: [])
+                keepsLatinCurrent = false
+                return false
             }
-
-            proxy.deleteBackward()
-
-            if let match = candidateReopen,
-               let afterDelete = proxy.documentContextBeforeInput,
-               afterDelete.scalarEnds(with: match.word) {
-                recentCommits.removeLast()
-                romanBuffer = match.roman
-                displayedText = match.word
-                if match.word == match.roman {
-                    keepsLatinCurrent = true
-                    currentSuggestion = TlmSuggestion(words: [], joins: [])
-                } else {
-                    keepsLatinCurrent = false
-                    currentSuggestion = TlmSuggestion(words: [match.word], joins: [false])
-                }
-                return true
-            }
-            return false
-        }
-        romanBuffer.removeLast()
-        activeShortcutExpansion = nil
-        if romanBuffer.isEmpty {
-            replaceDisplayed(with: "", in: proxy)
+            // Clear stale suggestion from the previous buffer length before showing
+            // the shortened Roman buffer until the updated suggestion arrives.
             currentSuggestion = TlmSuggestion(words: [], joins: [])
             keepsLatinCurrent = false
+            replaceDisplayed(with: romanBuffer, in: proxy)
+            return true
+        }
+        let hasSelection = !(proxy.selectedText?.isEmpty ?? true)
+        if allowReopen, isRomanizedNepali, !hasSelection {
+            if revertLastCommit(in: proxy) {
+                if !recentCommits.isEmpty {
+                    recentCommits.removeLast()
+                }
+                return currentSuggestion.words.isEmpty
+            }
+            if let last = recentCommits.last,
+               let before = proxy.documentContextBeforeInput,
+               before.scalarEnds(with: last.word + " ") {
+                proxy.deleteBackward()
+                if let afterDelete = proxy.documentContextBeforeInput,
+                   afterDelete.scalarEnds(with: last.word) {
+                    recentCommits.removeLast()
+                    romanBuffer = last.roman
+                    displayedText = last.word
+                    if last.word == last.roman {
+                        keepsLatinCurrent = true
+                        currentSuggestion = TlmSuggestion(words: [], joins: [])
+                    } else {
+                        keepsLatinCurrent = false
+                        currentSuggestion = TlmSuggestion(words: [last.word], joins: [false])
+                    }
+                    return true
+                }
+                return false
+            }
+        } else {
+            lastCommitSnapshot = nil
+        }
+        proxy.deleteBackward()
+        return false
+    }
+
+    /// Reverts the immediately preceding Romanized Nepali commit if `documentContextBeforeInput`
+    /// still ends with `committedWord + trailingText`, restoring any removed Padayog space and
+    /// reopening the Roman composition buffer and candidate chips.
+    ///
+    /// Always consumes `lastCommitSnapshot`. Returns `false` if no snapshot exists or the host
+    /// document context no longer matches (so callers can fall back to single-character deletion).
+    @discardableResult
+    public func revertLastCommit(in proxy: TextDocumentSink) -> Bool {
+        guard !isComposing, let snapshot = lastCommitSnapshot else {
             return false
         }
-        // Clear stale suggestion from the previous buffer length before showing
-        // the shortened Roman buffer until the updated suggestion arrives.
-        currentSuggestion = TlmSuggestion(words: [], joins: [])
-        keepsLatinCurrent = false
-        replaceDisplayed(with: romanBuffer, in: proxy)
+        lastCommitSnapshot = nil
+
+        let suffix = snapshot.committedSuffix
+        guard !suffix.isEmpty,
+              let before = proxy.documentContextBeforeInput,
+              before.scalarEnds(with: suffix) else {
+            return false
+        }
+
+        deleteSuffix(suffix, from: before, in: proxy)
+
+        if snapshot.didJoinPrev {
+            proxy.insertText(" ")
+        }
+
+        romanBuffer = snapshot.romanBuffer
+        currentSuggestion = snapshot.currentSuggestion
+        keepsLatinCurrent = snapshot.keepsLatinCurrent
+        let preview = bestPreviewForm()
+        if !preview.isEmpty {
+            proxy.insertText(preview)
+        }
+        displayedText = preview
         return true
+    }
+
+    /// Appends additional trailing text (such as a space inserted by `InputErgonomicsController.handleSpace`)
+    /// to the active `lastCommitSnapshot` so immediate Backspace can still revert the full committed suffix.
+    public func appendTrailingToLastCommit(_ extra: String) {
+        guard !extra.isEmpty, let snapshot = lastCommitSnapshot else { return }
+        lastCommitSnapshot = LastCommitSnapshot(
+            romanBuffer: snapshot.romanBuffer,
+            committedWord: snapshot.committedWord,
+            trailingText: snapshot.trailingText + extra,
+            didJoinPrev: snapshot.didJoinPrev,
+            currentSuggestion: snapshot.currentSuggestion,
+            keepsLatinCurrent: snapshot.keepsLatinCurrent
+        )
+    }
+
+    /// Clears any retained commit-revert snapshot without altering active composition.
+    public func clearLastCommitSnapshot() {
+        lastCommitSnapshot = nil
     }
 
     /// Commits the current primary pick (Text Replacement expansion if active, otherwise TLM primary pick
@@ -300,19 +393,21 @@ public final class RomanComposer {
         if isComposing {
             commitPrimary(trailing: "", in: proxy)
         }
+        lastCommitSnapshot = nil
         guard offset != 0 else { return }
         proxy.adjustTextPosition(byCharacterOffset: offset)
         resetState()
     }
 
-    /// Resets composition state and clears recorded commit history
+    /// Resets composition, commit history, and commit-revert state
     /// (e.g., on external caret move, editor change, secure-field entry, or script switch).
     public func resetState() {
-        clearActiveComposition()
+        clearComposingState()
         recentCommits.removeAll()
+        lastCommitSnapshot = nil
     }
 
-    private func clearActiveComposition() {
+    private func clearComposingState() {
         romanBuffer = ""
         displayedText = ""
         currentSuggestion = TlmSuggestion(words: [], joins: [])
@@ -334,19 +429,35 @@ public final class RomanComposer {
     }
 
     private func commitWord(_ word: String, joinPrev: Bool, trailing: String, in proxy: TextDocumentSink) {
-        let committedRoman = romanBuffer
+        let snapshotRomanBuffer = romanBuffer
+        let snapshotSuggestion = currentSuggestion
+        let snapshotKeepsLatin = keepsLatinCurrent
         // Delete currently displayed preview in place.
         deleteDisplayed(in: proxy)
         // Padayog join: delete exactly one ordinary space immediately before the composing word.
+        var didJoinPrev = false
         if joinPrev {
             let before = proxy.documentContextBeforeInput ?? ""
             if before.hasSuffix(" ") {
                 proxy.deleteBackward()
+                didJoinPrev = true
             }
         }
         proxy.insertText(word + trailing)
-        recordCommit(word: word, roman: committedRoman)
-        clearActiveComposition()
+        recordCommit(word: word, roman: snapshotRomanBuffer)
+        clearComposingState()
+        if !snapshotRomanBuffer.isEmpty {
+            lastCommitSnapshot = LastCommitSnapshot(
+                romanBuffer: snapshotRomanBuffer,
+                committedWord: word,
+                trailingText: trailing,
+                didJoinPrev: didJoinPrev,
+                currentSuggestion: snapshotSuggestion,
+                keepsLatinCurrent: snapshotKeepsLatin
+            )
+        } else {
+            lastCommitSnapshot = nil
+        }
     }
 
     private func replaceDisplayed(with newText: String, in proxy: TextDocumentSink) {
@@ -362,30 +473,7 @@ public final class RomanComposer {
         guard !displayedText.isEmpty else { return }
         let scalarCount = displayedText.unicodeScalars.count
         if let before = proxy.documentContextBeforeInput, before.scalarEnds(with: displayedText) {
-            let expectedPrefix = before.dropLastScalars(scalarCount)
-            let maxDeletes = scalarCount + 4
-            var prev = before
-            var deleted = 0
-            while deleted < maxDeletes {
-                proxy.deleteBackward()
-                deleted += 1
-                guard let current = proxy.documentContextBeforeInput else {
-                    // Host app stopped returning context mid-deletion; finish with scalar-count fallback.
-                    if deleted < scalarCount {
-                        for _ in deleted..<scalarCount {
-                            proxy.deleteBackward()
-                        }
-                    }
-                    break
-                }
-                if expectedPrefix.isEmpty {
-                    if current.isEmpty { break }
-                } else if current == expectedPrefix || (current.scalarCount >= expectedPrefix.scalarCount && current.scalarEnds(with: expectedPrefix)) {
-                    break
-                }
-                if current == prev { break }
-                prev = current
-            }
+            deleteSuffix(displayedText, from: before, in: proxy)
         } else {
             // Fallback when documentContextBeforeInput is nil or truncated by the host app.
             for _ in 0..<scalarCount {
@@ -426,6 +514,35 @@ public final class RomanComposer {
             for _ in 0..<scalarCount {
                 proxy.deleteBackward()
             }
+        }
+    }
+
+    private func deleteSuffix(_ suffix: String, from before: String, in proxy: TextDocumentSink) {
+        let scalarCount = suffix.unicodeScalars.count
+        guard scalarCount > 0 else { return }
+        let expectedPrefix = before.dropLastScalars(scalarCount)
+        let maxDeletes = scalarCount + 4
+        var prev = before
+        var deleted = 0
+        while deleted < maxDeletes {
+            proxy.deleteBackward()
+            deleted += 1
+            guard let current = proxy.documentContextBeforeInput else {
+                // Host app stopped returning context mid-deletion; finish with scalar-count fallback.
+                if deleted < scalarCount {
+                    for _ in deleted..<scalarCount {
+                        proxy.deleteBackward()
+                    }
+                }
+                break
+            }
+            if expectedPrefix.isEmpty {
+                if current.isEmpty { break }
+            } else if current == expectedPrefix || (current.scalarCount >= expectedPrefix.scalarCount && current.scalarEnds(with: expectedPrefix)) {
+                break
+            }
+            if current == prev { break }
+            prev = current
         }
     }
 }

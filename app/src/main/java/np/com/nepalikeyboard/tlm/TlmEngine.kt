@@ -651,6 +651,38 @@ private fun splitNepaliNumSuf(w: String): Pair<String, String>? {
 }
 private val WORD_RE = Regex("^(?:[0-9]+(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_'\u2019]*$")
 private val EN_CONTRACTION_RE = Regex("^(?:[a-z]+n't+|[a-z]+'(?:s+|m+|re+|ve+|ll+|d+)|y'a+ll+)$")
+private val EN_CLAUSE_WORD_RE = Regex("^[A-Za-z][A-Za-z0-9_'\u2019-]*$")
+internal val EN_CLAUSE_FUNC: Set<String> = hashSetOf(
+    "a", "about", "after", "all", "also", "am", "an", "and", "another", "any", "are", "as", "at",
+    "be", "because", "been", "before", "being", "between", "both", "but", "by",
+    "can", "cannot", "could",
+    "did", "do", "does",
+    "each", "every",
+    "for", "from",
+    "go",
+    "had", "has", "have", "he", "here", "him", "his", "how",
+    "i", "if", "in", "into", "is", "it", "its",
+    "just",
+    "know",
+    "let",
+    "many", "may", "me", "might", "more", "most", "much", "must", "my",
+    "no", "not", "now",
+    "of", "off", "on", "only", "or", "other", "our", "out", "over",
+    "please",
+    "ready",
+    "shall", "she", "should", "some", "such",
+    "than", "thank", "thanks", "that", "the", "their", "them", "then", "there", "these", "they", "this", "those", "through", "to", "too",
+    "under", "until", "up",
+    "very",
+    "was", "we", "well", "were", "what", "when", "where", "which", "while", "who", "why", "will", "with", "without", "would",
+    "you", "your", "yours",
+)
+internal val EN_CLAUSE_VETO: Set<String> = hashSetOf(
+    "ma", "ko", "ka", "ki", "le", "lai", "ta", "na", "ni", "ra", "xa", "chha", "ho", "hun",
+    "thiyo", "pani", "haru", "timi", "hami", "mero", "tapai", "haina", "hola",
+    "chhan", "chhaina", "xaina", "bhayo", "vayo", "hamro", "timro", "malai",
+    "bata", "dekhi", "sanga", "kasto", "ramro", "garna", "garchha", "raicha",
+)
 private val NUM_RE = Regex("^\\d+(?:[.,]\\d+)*$")
 private val TOKEN_RE = Regex(
     """[Hh][Tt][Tt][Pp][Ss]?://\S+|[Ww][Ww][Ww]\.\S+|[\p{L}\p{M}\p{N}_.+-]+@[\p{L}\p{M}\p{N}_-]+\.[\p{L}\p{M}\p{N}_.-]+|[#@][\p{L}\p{M}\p{N}_]+|(?:[0-9]+(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_]*(?:(?:['\u2019]+|-)[A-Za-z0-9_]+)*|\d+(?:[.,]\d+)*|\s+|[\s\S]""",
@@ -675,6 +707,31 @@ private fun isNepaliAbbrev(run: String): Boolean =
 /** s14 informal typing: collapse 3+ repeated ASCII letter runs to one character (paraaaa -> para, merooo -> mero). */
 fun normRoman(w: String): String = NORM_RUN_RE.replace(w, "$1")
 
+private val EN_V_SUFFIXES = listOf(
+    "ive", "ice", "ve", "ves", "ved", "ving", "ver", "vers", "very", "vel", "vey",
+    "ment", "tion", "sion", "ble", "ous", "ity", "ize", "ise", "vent", "view",
+)
+private val EN_V_PREFIXES = listOf(
+    "over", "ever", "very", "video", "visit", "value", "valid", "verify",
+    "virtual", "visual", "virus", "voice", "vote",
+)
+private val EN_V_CLUSTERS = listOf("lv", "nv", "cv", "dv", "vl", "vr", "vt")
+private val EN_COMP2_SUFFIXES = listOf(
+    "tion", "sion", "ment", "ness", "able", "ible", "ical", "ious", "eous",
+    "tial", "cial", "ual", "ist", "ism", "ity", "ive", "ize", "ise", "ing",
+    "ous", "ful", "less", "ship", "ward",
+)
+private const val COMP2_MIN_FREQ = 50
+
+private fun isEnglishVWord(w: String): Boolean {
+    val al = w.lowercase()
+    return EN_V_SUFFIXES.any { al.endsWith(it) } ||
+        EN_V_PREFIXES.any { al.startsWith(it) } ||
+        EN_V_CLUSTERS.any { it in al }
+}
+
+private fun isEnglishComp2(rl: String): Boolean = EN_COMP2_SUFFIXES.any { rl.endsWith(it) }
+
 /** s14 chat conventions (ye->ya, te->tya, v->bh, -ey->-e, eo->yo, 6->chh/chha, -Cw->-Ca, digit-suffix) so the model can score words typed the way people text. */
 fun altRoman(w: String): String {
     val numMatch = NEPALI_NUM_WORD_RE.matchEntire(w)
@@ -695,7 +752,9 @@ fun altRoman(w: String): String {
         a = ALT_SIX_TRAIL_RE.replace(a, "$1chha")
     }
     if (a.length >= 4) {
-        a = ALT_IRAKHE_RE.replace(ALT_VH_RE.replace(ALT_TE_RE.replace(ALT_YE_RE.replace(a, "ya"), "tya"), "bh"), "irahe").replace("eo", "yo")
+        a = ALT_TE_RE.replace(ALT_YE_RE.replace(a, "ya"), "tya")
+        if (!isEnglishVWord(a)) a = ALT_VH_RE.replace(a, "bh")
+        a = ALT_IRAKHE_RE.replace(a, "irahe").replace("eo", "yo")
     }
     if (a.length >= 3) {
         a = ALT_EY_RE.replace(a, "$1e")
@@ -845,7 +904,7 @@ class HybridEngine(
         for ((sr, sd) in suffixes) {
             if (rl.endsWith(sr) && rl.length - sr.length >= 3) {
                 val stemR = rl.dropLast(sr.length)
-                if (stemR in keepSet && stemR !in direct && sr.length > bestSr.length) {
+                if (stemR in keepSet && (chatKeepEnabled || stemR !in direct) && sr.length > bestSr.length) {
                     bestSr = sr
                     bestStem = stemR
                     bestSd = sd
@@ -868,21 +927,31 @@ class HybridEngine(
             for (w in (lex.full[kk] ?: emptyList<String>()).take(p.nFull)) if (w !in out) out[w] = "lex" to lex.freq[w]!!
             for (w in (lex.nn[Keys.nokey(kk)] ?: emptyList<String>()).take(p.nNn)) if (w !in out) out[w] = "lex_nn" to lex.freq[w]!!
         }
+        val topLex = lex.full[k]?.firstOrNull()
+        val topLexFreq = if (topLex != null) (lex.freq[topLex] ?: 0) else 0
         for ((sr, sd) in suffixes) {
             if (rl.endsWith(sr) && rl.length - sr.length >= 2) {
                 val stemR = rl.dropLast(sr.length)
                 val sk = Keys.rkey(stemR); if (sk.isEmpty()) continue
-                val stems = (lex.full[sk] ?: emptyList<String>()).take(p.nStem).toMutableList()
+                val dirStems = direct[stemR] ?: emptyList()
+                val stems = ArrayList<String>()
+                for (w in dirStems) if (w !in stems) stems.add(w)
+                for (w in (lex.full[sk] ?: emptyList<String>()).take(p.nStem)) if (w !in stems) stems.add(w)
                 for (w in (lex.nn[Keys.nokey(sk)] ?: emptyList<String>()).take(2)) if (w !in stems) stems.add(w)
-                for (w in (direct[stemR] ?: emptyList())) if (w !in stems) stems.add(w)
                 val srk = Keys.rkey(sr)
+                val promoteDirect = dirStems.isNotEmpty() && stemR.length >= 3 && rl !in direct && topLexFreq < 100
                 for (st in stems) {
                     if (st in join) continue
                     if ((sd.startsWith("हरू") && (st.endsWith("हरू") || st.endsWith("हरु"))) ||
                         (st.endsWith(sd) && (srk.isEmpty() || !sk.endsWith(srk)))) continue
                     val w = st + sd
-                    val sf = lex.freq[st] ?: 500
-                    if (w !in out) out[w] = "comp" to (if (lex.freq.containsKey(w)) max(lex.freq[w]!!, sf) else sf)
+                    val dirIdx = if (promoteDirect) dirStems.indexOf(st) else -1
+                    if (dirIdx >= 0) {
+                        if (w !in out || out[w]!!.first != "direct") out[w] = "direct" to dirIdx
+                    } else if (w !in out) {
+                        val sf = lex.freq[st] ?: 500
+                        out[w] = "comp" to (if (lex.freq.containsKey(w)) max(lex.freq[w]!!, sf) else sf)
+                    }
                 }
             }
         }
@@ -893,9 +962,11 @@ class HybridEngine(
 
     internal fun comp2Cands(roman: String): LinkedHashMap<String, Pair<String, Int>> {
         val rl = roman.lowercase().filter { it in 'a'..'z' }; val out = LinkedHashMap<String, Pair<String, Int>>()
-        if (rl.length < 9) return out
-        for (i in 3 until rl.length - 2) for (x in (lex.full[Keys.rkey(rl.substring(0, i))] ?: emptyList<String>()).take(2)) for (y in (lex.full[Keys.rkey(rl.substring(i))] ?: emptyList<String>()).take(2))
-            if (x.length >= 2 && y.length >= 2 && (x + y) !in out && fsmOk(x + y)) out[x + y] = "comp2" to min(lex.freq[x]!!, lex.freq[y]!!)
+        if (rl.length < 9 || isEnglishComp2(rl)) return out
+        for (i in 3 until rl.length - 2) for (x in (lex.full[Keys.rkey(rl.substring(0, i))] ?: emptyList<String>()).take(2)) for (y in (lex.full[Keys.rkey(rl.substring(i))] ?: emptyList<String>()).take(2)) {
+            val mf = min(lex.freq[x]!!, lex.freq[y]!!)
+            if (mf >= COMP2_MIN_FREQ && x.length >= 2 && y.length >= 2 && (x + y) !in out && fsmOk(x + y)) out[x + y] = "comp2" to mf
+        }
         return out
     }
 
@@ -1086,7 +1157,7 @@ class HybridEngine(
             val l = x.lp ?: -1e9
             val m = if (lang == "ne") canon(n, x.kind, w, l) else n
             val fEff = if (lang == "ne" && w == "pani" && n == "पानी" && x.kind == "direct" && x.f == 0) 1 else x.f
-            var sc = if (ft != null && x.kind != "direct") {
+            var sc = if (ft != null && x.kind != "direct" && x.kind != "keep_comp") {
                 val lf = ft.logf(n)
                 l + p.ftOff + (if (!lf.isNaN()) p.ftLam * lf else if (x.kind == "comp" && x.f >= p.ftCmin) p.ftCmp else p.ftUnk) + (if (lex.freq.containsKey(n)) p.ftLex else 0.0) - p.ftGate * maxOf(0.0, gmx - l - p.ftGap)
             } else {
@@ -1144,15 +1215,82 @@ class HybridEngine(
         return out
     }
 
+    internal fun englishClauseIndices(toks: List<String>, keepSet: Set<String> = activeKeep): Set<Int> {
+        class SpanItem(val idx: Int, val key: String, val isC: Boolean, val isF: Boolean, val isSig: Boolean)
+        val preserved = HashSet<Int>()
+        val span = ArrayList<SpanItem>()
+
+        fun flush() {
+            val n = span.size
+            if (n < 2) {
+                span.clear()
+                return
+            }
+            var condA = false
+            var funcCnt = 0
+            var sigCnt = 0
+            val distinctSig = HashSet<String>()
+            for (j in 0 until n) {
+                val item = span[j]
+                if (item.isC && ((j > 0 && span[j - 1].isSig) || (j + 1 < n && span[j + 1].isSig))) {
+                    condA = true
+                }
+                if (item.isF) funcCnt++
+                if (item.isSig) {
+                    sigCnt++
+                    distinctSig.add(item.key)
+                }
+            }
+            val condB = funcCnt >= 1 && distinctSig.size >= 2 && sigCnt * 5 >= n * 2
+            if (condA || condB) {
+                for (item in span) preserved.add(item.idx)
+            }
+            span.clear()
+        }
+
+        for ((i, t) in toks.withIndex()) {
+            val isBoundary = t == "." || t == "?" || t == "!" || t == "।" || t == "॥" ||
+                '\n' in t || '\r' in t || t.any { isDeva(it) }
+            if (isBoundary) {
+                flush()
+                continue
+            }
+            if (!EN_CLAUSE_WORD_RE.matches(t)) continue
+            val key = t.replace('\u2019', '\'').lowercase().trimEnd('\'')
+            if (key.isEmpty()) continue
+            if (key in EN_CLAUSE_VETO) {
+                flush()
+                continue
+            }
+            val isC = '\'' in key && EN_CONTRACTION_RE.matches(key)
+            val isF = key in EN_CLAUSE_FUNC
+            var isK = key in keepSet
+            if (!isK && '-' in key) {
+                val stripped = key.replace("-", "")
+                if (stripped.isNotEmpty() && stripped in keepSet) isK = true
+            }
+            span.add(SpanItem(i, key, isC, isF, isF || isK || isC))
+        }
+        flush()
+        return preserved
+    }
+
+    internal fun englishClauseTokens(text: String, keepSet: Set<String> = activeKeep): List<String> {
+        val toks = expandTokens(TOKEN_RE.findAll(text).map { it.value }.toList())
+        val enIdx = englishClauseIndices(toks, keepSet)
+        return toks.withIndex().filter { it.index in enIdx }.map { it.value }
+    }
+
     // ---- layer 3
     @Synchronized
     fun analyze(text: String, byakaran: Boolean = true, lang: String = "ne"): List<Seg> {
         val toks = expandTokens(TOKEN_RE.findAll(text).map { it.value }.toList()); val segs = ArrayList<Seg>(); val ranked = HashMap<Int, TlmRanked>()
+        val enIdx = englishClauseIndices(toks)
         // v11: numbers and Latin words around a word are context too, and a word on its own has no context to rescore it with
-        val sent = toks.count { isWord(it) || (freqTab != null && (it[0] in '0'..'9' || it[0] in 'a'..'z' || it[0] in 'A'..'Z')) } >= 2
+        val sent = toks.withIndex().count { (i, t) -> (i !in enIdx && isWord(t)) || (freqTab != null && (t[0] in '0'..'9' || t[0] in 'a'..'z' || t[0] in 'A'..'Z')) } >= 2
         for ((i, t) in toks.withIndex()) {
             when {
-                isWord(t) -> {
+                i !in enIdx && isWord(t) -> {
                     val r = rankWord(t, 5, lang, sent); ranked[segs.size] = r
                     val o = r.firstOrNull()?.first ?: t
                     segs.add(Seg(t, o, true, listOf(o) + r.map { it.first }.filter { it != o }, !lex.freq.containsKey(o)))
@@ -1464,7 +1602,12 @@ class HybridEngine(
             val stripped = k.replace("-", "")
             if (stripped.isNotEmpty() && stripped in activeKeep) return true
         }
-        return ('\'' in k && EN_CONTRACTION_RE.matches(k)) || (t.length >= 2 && t == t.uppercase())
+        if ('\'' in k && EN_CONTRACTION_RE.matches(k)) return true
+        if (t.length >= 2 && t == t.uppercase() && t.any { it in 'A'..'Z' }) {
+            if (k in direct) return false
+            return k.length <= 4 || k.none { it == 'a' || it == 'e' || it == 'i' || it == 'o' || it == 'u' }
+        }
+        return false
     }
 
     fun transliterate(text: String, byakaran: Boolean = true): String = analyze(text, byakaran).joinToString("") { it.out }

@@ -344,4 +344,19 @@ final class KeyboardPreferencesTests: XCTestCase {
         XCTAssertEqual(reenabledPrefs.theme, .parchment)
         XCTAssertFalse(reenabledPrefs.devanagariNumerals)
     }
+
+    func testSwipeDeleteEnabledDefaultsToTruePersistsAndReloads() {
+        let writer = KeyboardPreferences(defaults: isolatedDefaults)
+        XCTAssertTrue(writer.swipeDeleteEnabled)
+
+        writer.swipeDeleteEnabled = false
+        XCTAssertEqual(isolatedDefaults.object(forKey: KeyboardPreferences.swipeDeleteKey) as? Bool, false)
+
+        let reader = KeyboardPreferences(defaults: isolatedDefaults)
+        XCTAssertFalse(reader.swipeDeleteEnabled)
+
+        isolatedDefaults.set(true, forKey: KeyboardPreferences.swipeDeleteKey)
+        reader.reload()
+        XCTAssertTrue(reader.swipeDeleteEnabled)
+    }
 }
