@@ -1,6 +1,7 @@
 package np.com.nepalikeyboard.asr
 
 import androidx.work.BackoffPolicy
+import androidx.work.Constraints
 import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
@@ -8,7 +9,9 @@ import androidx.work.WorkInfo
 import androidx.work.workDataOf
 import np.com.nepalikeyboard.ime.VoiceErrorCode
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
 import java.util.UUID
@@ -312,10 +315,51 @@ class AsrModelDownloadWorkerTest {
         assertNull(runningProgress.errorCode)
     }
 
+    @Test
+    fun mapWorkInfo_propagatesQueuedNetworkConstraint() {
+        val unmeteredInfo = workInfo(
+            state = WorkInfo.State.ENQUEUED,
+            constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED).build(),
+        )
+        val unmeteredProgress = AsrModelDownloadWorker.mapWorkInfo(
+            info = unmeteredInfo,
+            ready = false,
+            downloadedModelSizeBytes = 0L,
+            partialOnDisk = 0L,
+        )
+        assertEquals(true, unmeteredProgress.requiresUnmeteredNetwork)
+        assertTrue(unmeteredProgress.isWaitingForWifi(wifiOnlyFallback = false))
+        assertFalse(unmeteredProgress.isWaitingForNetwork(wifiOnlyFallback = false))
+
+        val connectedInfo = workInfo(
+            state = WorkInfo.State.ENQUEUED,
+            constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build(),
+        )
+        val connectedProgress = AsrModelDownloadWorker.mapWorkInfo(
+            info = connectedInfo,
+            ready = false,
+            downloadedModelSizeBytes = 0L,
+            partialOnDisk = 0L,
+        )
+        assertEquals(false, connectedProgress.requiresUnmeteredNetwork)
+        assertFalse(connectedProgress.isWaitingForWifi(wifiOnlyFallback = true))
+        assertTrue(connectedProgress.isWaitingForNetwork(wifiOnlyFallback = true))
+
+        val unspecifiedInfo = workInfo(state = WorkInfo.State.ENQUEUED)
+        val unspecifiedProgress = AsrModelDownloadWorker.mapWorkInfo(
+            info = unspecifiedInfo,
+            ready = false,
+            downloadedModelSizeBytes = 0L,
+            partialOnDisk = 0L,
+        )
+        assertNull(unspecifiedProgress.requiresUnmeteredNetwork)
+    }
+
     private fun workInfo(
         state: WorkInfo.State,
         outputData: Data = Data.EMPTY,
         progress: Data = Data.EMPTY,
+        constraints: Constraints = Constraints.NONE,
     ): WorkInfo = WorkInfo(
         id = UUID.randomUUID(),
         state = state,
@@ -324,5 +368,6 @@ class AsrModelDownloadWorkerTest {
         progress = progress,
         runAttemptCount = 1,
         generation = 0,
+        constraints = constraints,
     )
 }

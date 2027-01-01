@@ -57,6 +57,7 @@
     <string name="voice_status_download_needed">Model not downloaded</string>
     <string name="voice_status_downloading">Downloading %1$d%%</string>
     <string name="voice_status_waiting_wifi">Waiting for Wi-Fi</string>
+    <string name="voice_status_waiting_network">Waiting for network</string>
     <string name="voice_status_loading">Loading voice typing…</string>
     <string name="voice_status_listening">Listening…</string>
     <string name="voice_status_processing">Finishing…</string>
@@ -69,6 +70,7 @@
     <string name="voice_downloading_progress">Downloading voice model… %1$d / %2$d MB</string>
     <string name="voice_downloading_hint">You can switch back to ABC while this finishes.</string>
     <string name="voice_waiting_wifi_hint">Connect to Wi-Fi or continue on mobile data.</string>
+    <string name="voice_waiting_network_hint">Connect to the internet to start downloading.</string>
     <string name="voice_use_mobile_data">Use mobile data</string>
     <string name="voice_open_settings">Voice settings</string>
     <string name="voice_cancel_download">Cancel download</string>
@@ -92,6 +94,7 @@
     <string name="voice_accuracy_download_action">Download accuracy boost (4.8 MB)</string>
     <string name="voice_accuracy_downloading_progress">Downloading accuracy boost… %1$s / %2$s</string>
     <string name="voice_accuracy_status_waiting_wifi">Waiting for Wi-Fi… %1$s / %2$s</string>
+    <string name="voice_accuracy_status_waiting_network">Waiting for network… %1$s / %2$s</string>
     <string name="voice_accuracy_delete_action">Delete accuracy boost</string>
     <string name="voice_accuracy_delete_confirm">Remove the downloaded accuracy boost pack from this phone to free storage? Your main Nepali voice model will stay installed.</string>
     <string name="voice_accuracy_deleted">Accuracy boost deleted</string>
@@ -309,6 +312,7 @@
     <string name="voice_model_status_not_downloaded">Not downloaded yet</string>
     <string name="voice_model_status_partial">Paused (%1$s saved on disk)</string>
     <string name="voice_model_status_waiting_wifi">Waiting for Wi-Fi… %1$d / %2$d MB</string>
+    <string name="voice_model_status_waiting_network">Waiting for network… %1$d / %2$d MB</string>
     <string name="voice_model_background_hint">Continues in background if you switch apps</string>
     <string name="voice_model_download_action">Download voice model (~30 MB)</string>
     <string name="voice_model_resume_action">Resume download</string>
