@@ -637,6 +637,38 @@ private fun splitNepaliNumSuf(w: String): Pair<String, String>? {
 }
 private val WORD_RE = Regex("^(?:[0-9]+(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_'\u2019]*$")
 private val EN_CONTRACTION_RE = Regex("^(?:[a-z]+n't+|[a-z]+'(?:s+|m+|re+|ve+|ll+|d+)|y'a+ll+)$")
+private val EN_CLAUSE_WORD_RE = Regex("^[A-Za-z][A-Za-z0-9_'\u2019-]*$")
+internal val EN_CLAUSE_FUNC: Set<String> = hashSetOf(
+    "a", "about", "after", "all", "also", "am", "an", "and", "another", "any", "are", "as", "at",
+    "be", "because", "been", "before", "being", "between", "both", "but", "by",
+    "can", "cannot", "could",
+    "did", "do", "does",
+    "each", "every",
+    "for", "from",
+    "go",
+    "had", "has", "have", "he", "here", "him", "his", "how",
+    "i", "if", "in", "into", "is", "it", "its",
+    "just",
+    "know",
+    "let",
+    "many", "may", "me", "might", "more", "most", "much", "must", "my",
+    "no", "not", "now",
+    "of", "off", "on", "only", "or", "other", "our", "out", "over",
+    "please",
+    "ready",
+    "shall", "she", "should", "some", "such",
+    "than", "thank", "thanks", "that", "the", "their", "them", "then", "there", "these", "they", "this", "those", "through", "to", "too",
+    "under", "until", "up",
+    "very",
+    "was", "we", "well", "were", "what", "when", "where", "which", "while", "who", "why", "will", "with", "without", "would",
+    "you", "your", "yours",
+)
+internal val EN_CLAUSE_VETO: Set<String> = hashSetOf(
+    "ma", "ko", "ka", "ki", "le", "lai", "ta", "na", "ni", "ra", "xa", "chha", "ho", "hun",
+    "thiyo", "pani", "haru", "timi", "hami", "mero", "tapai", "haina", "hola",
+    "chhan", "chhaina", "xaina", "bhayo", "vayo", "hamro", "timro", "malai",
+    "bata", "dekhi", "sanga", "kasto", "ramro", "garna", "garchha", "raicha",
+)
 private val NUM_RE = Regex("^\\d+(?:[.,]\\d+)*$")
 private val TOKEN_RE = Regex(
     """[Hh][Tt][Tt][Pp][Ss]?://\S+|[Ww][Ww][Ww]\.\S+|[\p{L}\p{M}\p{N}_.+-]+@[\p{L}\p{M}\p{N}_-]+\.[\p{L}\p{M}\p{N}_.-]+|[#@][\p{L}\p{M}\p{N}_]+|(?:[0-9]+(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_]*(?:(?:['\u2019]+|-)[A-Za-z0-9_]+)*|\d+(?:[.,]\d+)*|\s+|[\s\S]""",
@@ -1084,15 +1116,82 @@ class HybridEngine(
         return out
     }
 
+    internal fun englishClauseIndices(toks: List<String>, keepSet: Set<String> = activeKeep): Set<Int> {
+        class SpanItem(val idx: Int, val key: String, val isC: Boolean, val isF: Boolean, val isSig: Boolean)
+        val preserved = HashSet<Int>()
+        val span = ArrayList<SpanItem>()
+
+        fun flush() {
+            val n = span.size
+            if (n < 2) {
+                span.clear()
+                return
+            }
+            var condA = false
+            var funcCnt = 0
+            var sigCnt = 0
+            val distinctSig = HashSet<String>()
+            for (j in 0 until n) {
+                val item = span[j]
+                if (item.isC && ((j > 0 && span[j - 1].isSig) || (j + 1 < n && span[j + 1].isSig))) {
+                    condA = true
+                }
+                if (item.isF) funcCnt++
+                if (item.isSig) {
+                    sigCnt++
+                    distinctSig.add(item.key)
+                }
+            }
+            val condB = funcCnt >= 1 && distinctSig.size >= 2 && sigCnt * 5 >= n * 2
+            if (condA || condB) {
+                for (item in span) preserved.add(item.idx)
+            }
+            span.clear()
+        }
+
+        for ((i, t) in toks.withIndex()) {
+            val isBoundary = t == "." || t == "?" || t == "!" || t == "।" || t == "॥" ||
+                '\n' in t || '\r' in t || t.any { isDeva(it) }
+            if (isBoundary) {
+                flush()
+                continue
+            }
+            if (!EN_CLAUSE_WORD_RE.matches(t)) continue
+            val key = t.replace('\u2019', '\'').lowercase().trimEnd('\'')
+            if (key.isEmpty()) continue
+            if (key in EN_CLAUSE_VETO) {
+                flush()
+                continue
+            }
+            val isC = '\'' in key && EN_CONTRACTION_RE.matches(key)
+            val isF = key in EN_CLAUSE_FUNC
+            var isK = key in keepSet
+            if (!isK && '-' in key) {
+                val stripped = key.replace("-", "")
+                if (stripped.isNotEmpty() && stripped in keepSet) isK = true
+            }
+            span.add(SpanItem(i, key, isC, isF, isF || isK || isC))
+        }
+        flush()
+        return preserved
+    }
+
+    internal fun englishClauseTokens(text: String, keepSet: Set<String> = activeKeep): List<String> {
+        val toks = expandTokens(TOKEN_RE.findAll(text).map { it.value }.toList())
+        val enIdx = englishClauseIndices(toks, keepSet)
+        return toks.withIndex().filter { it.index in enIdx }.map { it.value }
+    }
+
     // ---- layer 3
     @Synchronized
     fun analyze(text: String, byakaran: Boolean = true, lang: String = "ne"): List<Seg> {
         val toks = expandTokens(TOKEN_RE.findAll(text).map { it.value }.toList()); val segs = ArrayList<Seg>(); val ranked = HashMap<Int, TlmRanked>()
+        val enIdx = englishClauseIndices(toks)
         // v11: numbers and Latin words around a word are context too, and a word on its own has no context to rescore it with
-        val sent = toks.count { isWord(it) || (freqTab != null && (it[0] in '0'..'9' || it[0] in 'a'..'z' || it[0] in 'A'..'Z')) } >= 2
+        val sent = toks.withIndex().count { (i, t) -> (i !in enIdx && isWord(t)) || (freqTab != null && (t[0] in '0'..'9' || t[0] in 'a'..'z' || t[0] in 'A'..'Z')) } >= 2
         for ((i, t) in toks.withIndex()) {
             when {
-                isWord(t) -> {
+                i !in enIdx && isWord(t) -> {
                     val r = rankWord(t, 5, lang, sent); ranked[segs.size] = r
                     val o = r.firstOrNull()?.first ?: t
                     segs.add(Seg(t, o, true, listOf(o) + r.map { it.first }.filter { it != o }, !lex.freq.containsKey(o)))
