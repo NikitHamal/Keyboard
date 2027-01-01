@@ -955,7 +955,7 @@ final class TlmSeq2Seq {
         var sc: [Float]
         var rowScratch: [Float]
         let dec: Dec
-        var lp: [[Float]]
+        var lp: [Float]
         var consumed: [Int]
         var consumedLen: Int = 0
 
@@ -979,7 +979,7 @@ final class TlmSeq2Seq {
             self.sc = [Float](repeating: 0, count: 64)
             self.rowScratch = [Float](repeating: 0, count: max(d, ffDim))
             self.dec = Dec(layers: nDec, positions: maxPos, d: d)
-            self.lp = (0..<maxPos).map { _ in [Float](repeating: 0, count: nTgt) }
+            self.lp = [Float](repeating: 0, count: maxPos * nTgt)
             self.consumed = [Int](repeating: 0, count: maxPos)
         }
 
@@ -1274,6 +1274,121 @@ final class TlmSeq2Seq {
             }
         }
     }
+
+    /// Causal batched decoder step for `count` consecutive positions `[startPos ..< startPos + count]`.
+    /// Runs all int8 decoder projections and `outL` via `TlmLin.mm` in a single weight pass, writing
+    /// self-attention K/V directly into `st.k[li]` / `st.v[li]` at `startPos * d` and log-probabilities
+    /// into `out[outOffset ..< outOffset + count * nTgt]`.
+    func stepCausalBatch(
+        _ e: Enc,
+        _ st: Dec,
+        tokens: [Int],
+        tokenOffset: Int,
+        startPos: Int,
+        count: Int,
+        _ r: Scr,
+        out: inout [Float],
+        outOffset: Int,
+        stale: (() -> Bool)? = nil
+    ) throws {
+        guard count > 0 else { return }
+        let L = count
+        let ld = L * d
+        let lff = L * ffDim
+        r.ensureBatchCapacity(L, d: d, ffDim: ffDim)
+
+        let s = e.ids.count
+        let neededSc = max(s, startPos + L)
+        if r.sc.count < neededSc {
+            r.sc = [Float](repeating: 0, count: neededSc)
+        }
+
+        for p in 0..<L {
+            let tokBase = tokens[tokenOffset + p] * d
+            let posBase = (startPos + p) * d
+            let off = p * d
+            for j in 0..<d {
+                r.bx[off + j] = te[tokBase + j] * sqrtD + tp[posBase + j]
+            }
+        }
+
+        let kvOffset = startPos * d
+        for li in 0..<nDec {
+            if stale?() == true { throw TlmStaleError() }
+            let l = dec[li]
+            for p in 0..<L {
+                let off = p * d
+                l.n1.apply(r.bx, off, &r.by, off)
+            }
+            l.sq.mm(r.by, 0, batch: L, &r.bq, 0, stripScratch: &encStripScratch)
+            l.sk.mm(r.by, 0, batch: L, &st.k[li], kvOffset, stripScratch: &encStripScratch)
+            l.sv.mm(r.by, 0, batch: L, &st.v[li], kvOffset, stripScratch: &encStripScratch)
+            for p in 0..<L {
+                let off = p * d
+                TlmNn.attend(
+                    q: r.bq, qo: off,
+                    k: st.k[li], v: st.v[li],
+                    n: startPos + p + 1,
+                    out: &r.ba, oo: off,
+                    heads: heads, d: d,
+                    sc: &r.sc
+                )
+            }
+            l.so.mm(r.ba, 0, batch: L, &r.btmp, 0, stripScratch: &encStripScratch)
+            for i in 0..<ld { r.bx[i] += r.btmp[i] }
+
+            for p in 0..<L {
+                let off = p * d
+                l.n2.apply(r.bx, off, &r.by, off)
+            }
+            l.cq.mm(r.by, 0, batch: L, &r.bq, 0, stripScratch: &encStripScratch)
+            for p in 0..<L {
+                let off = p * d
+                TlmNn.attend(
+                    q: r.bq, qo: off,
+                    k: e.crossK[li], v: e.crossV[li],
+                    n: s,
+                    out: &r.ba, oo: off,
+                    heads: heads, d: d,
+                    sc: &r.sc
+                )
+            }
+            l.co.mm(r.ba, 0, batch: L, &r.btmp, 0, stripScratch: &encStripScratch)
+            for i in 0..<ld { r.bx[i] += r.btmp[i] }
+
+            for p in 0..<L {
+                let off = p * d
+                l.n3.apply(r.bx, off, &r.by, off)
+            }
+            l.fa.mm(r.by, 0, batch: L, &r.bff, 0, stripScratch: &encStripScratch)
+            TlmNn.geluInPlace(&r.bff, lff)
+            l.fb.mm(r.bff, 0, batch: L, &r.btmp, 0, stripScratch: &encStripScratch)
+            for i in 0..<ld { r.bx[i] += r.btmp[i] }
+        }
+
+        if stale?() == true { throw TlmStaleError() }
+        for p in 0..<L {
+            let off = p * d
+            nd.apply(r.bx, off, &r.by, off)
+        }
+        outL.mm(r.by, 0, batch: L, &out, outOffset, stripScratch: &encStripScratch)
+        for p in 0..<L {
+            let outOff = outOffset + p * nTgt
+            var mx = out[outOff]
+            for i in 1..<nTgt {
+                let v = out[outOff + i]
+                if v > mx { mx = v }
+            }
+            var z: Float = 0
+            for i in 0..<nTgt {
+                z += expf(out[outOff + i] - mx)
+            }
+            let lz = mx + logf(z)
+            for i in 0..<nTgt {
+                out[outOff + i] -= lz
+            }
+        }
+    }
 }
 
 /// Pure-Swift Stage-1 seq2seq neural backend (port of `KtNeural`).
@@ -1379,24 +1494,35 @@ public final class SwiftNeural: TlmNeuralProtocol, @unchecked Sendable {
         }
 
         let r = scr
+        let nTgt = net.nTgt
         r.consumedLen = 0
         for ci in order {
             if stale?() == true { throw TlmStaleError() }
             let t = seqs[ci]!
+            let steps = t.count - 1
             var common = 0
             let cl = r.consumedLen
-            while common < cl && common < t.count - 1 && r.consumed[common] == t[common] {
+            while common < cl && common < steps && r.consumed[common] == t[common] {
                 common += 1
             }
-            for j in common..<(t.count - 1) {
-                if stale?() == true { throw TlmStaleError() }
-                net.step(e, r.dec, token: t[j], pos: j, r, out: &r.lp[j])
-                r.consumed[j] = t[j]
+            let rem = steps - common
+            if rem > 0 {
+                try net.stepCausalBatch(
+                    e, r.dec,
+                    tokens: t, tokenOffset: common,
+                    startPos: common, count: rem,
+                    r,
+                    out: &r.lp, outOffset: common * nTgt,
+                    stale: stale
+                )
+                for j in common..<steps {
+                    r.consumed[j] = t[j]
+                }
             }
-            r.consumedLen = t.count - 1
+            r.consumedLen = steps
             var s: Float = 0
-            for j in 0..<(t.count - 1) {
-                s += r.lp[j][t[j + 1]]
+            for j in 0..<steps {
+                s += r.lp[j * nTgt + t[j + 1]]
             }
             out[ci] = s
         }
