@@ -26,6 +26,10 @@
 #include <wasm_simd128.h>
 #endif
 
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
+
 namespace gguf_common {
 
 constexpr uint32_t GGUF_MAGIC = 0x46554747u; // "GGUF"
@@ -433,6 +437,28 @@ inline float hsum_ps_256(__m256 v) {
 inline int32_t hsum_i32x4(v128_t v) {
     return wasm_i32x4_extract_lane(v, 0) + wasm_i32x4_extract_lane(v, 1) +
            wasm_i32x4_extract_lane(v, 2) + wasm_i32x4_extract_lane(v, 3);
+}
+#endif
+
+#if defined(__ARM_NEON)
+inline int32_t hsum_s32_neon(int32x4_t v) {
+#if defined(__aarch64__)
+    return vaddvq_s32(v);
+#else
+    int32x2_t s = vadd_s32(vget_low_s32(v), vget_high_s32(v));
+    s = vpadd_s32(s, s);
+    return vget_lane_s32(s, 0);
+#endif
+}
+
+inline float hsum_f32_neon(float32x4_t v) {
+#if defined(__aarch64__)
+    return vaddvq_f32(v);
+#else
+    float32x2_t s = vadd_f32(vget_low_f32(v), vget_high_f32(v));
+    s = vpadd_f32(s, s);
+    return vget_lane_f32(s, 0);
+#endif
 }
 #endif
 
