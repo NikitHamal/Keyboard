@@ -175,4 +175,162 @@ final class KeyboardPreferencesTests: XCTestCase {
         }
         XCTAssertTrue(prefs.activeDefaults === initialDefaults)
     }
+
+    func testAllSevenPreferencesAndRecentEmojisSurviveFalseToTrueAndTrueToFalseTransitions() {
+        let groupSuiteName = "np.com.nepalikeyboard.tests.migration.group.\(UUID().uuidString)"
+        let groupDefaults = UserDefaults(suiteName: groupSuiteName)!
+        groupDefaults.removePersistentDomain(forName: groupSuiteName)
+        defer { groupDefaults.removePersistentDomain(forName: groupSuiteName) }
+
+        let standardDefaults = isolatedDefaults!
+        let resolver: (Bool) -> UserDefaults = { hasFullAccess in
+            hasFullAccess ? groupDefaults : standardDefaults
+        }
+
+        // Start with Full Access disabled and customize all seven preferences + recent emojis.
+        let prefs = KeyboardPreferences(
+            hasFullAccess: false,
+            localDefaults: standardDefaults,
+            defaultsResolver: resolver
+        )
+        prefs.theme = .parchment
+        prefs.joinPadayog = false
+        prefs.chatKeepEnabled = false
+        prefs.hapticsEnabled = false
+        prefs.devanagariNumerals = true
+        prefs.defaultLanguageMode = .traditionalDevanagari
+        prefs.recordRecentEmoji("🙏")
+        prefs.recordRecentEmoji("🇳🇵")
+        prefs.recordRecentEmoji("❤️")
+
+        // App Group store must remain untouched while Full Access is false.
+        XCTAssertNil(groupDefaults.object(forKey: KeyboardPreferences.themeKey))
+        XCTAssertNil(groupDefaults.object(forKey: KeyboardPreferences.recentEmojisKey))
+
+        // Transition false -> true via reload: all seven preferences + recent emojis migrate.
+        prefs.reload(hasFullAccess: true)
+        XCTAssertTrue(prefs.activeDefaults === groupDefaults)
+        XCTAssertEqual(prefs.theme, .parchment)
+        XCTAssertFalse(prefs.joinPadayog)
+        XCTAssertFalse(prefs.chatKeepEnabled)
+        XCTAssertFalse(prefs.hapticsEnabled)
+        XCTAssertTrue(prefs.devanagariNumerals)
+        XCTAssertEqual(prefs.defaultLanguageMode, .traditionalDevanagari)
+        XCTAssertEqual(prefs.recentEmojis, ["❤️", "🇳🇵", "🙏"])
+
+        // Simulated extension restart with Full Access enabled reads migrated values from App Group.
+        let restartedWithFullAccess = KeyboardPreferences(
+            hasFullAccess: true,
+            localDefaults: standardDefaults,
+            defaultsResolver: resolver
+        )
+        XCTAssertEqual(restartedWithFullAccess.theme, .parchment)
+        XCTAssertFalse(restartedWithFullAccess.joinPadayog)
+        XCTAssertFalse(restartedWithFullAccess.chatKeepEnabled)
+        XCTAssertFalse(restartedWithFullAccess.hapticsEnabled)
+        XCTAssertTrue(restartedWithFullAccess.devanagariNumerals)
+        XCTAssertEqual(restartedWithFullAccess.defaultLanguageMode, .traditionalDevanagari)
+        XCTAssertEqual(restartedWithFullAccess.recentEmojis, ["❤️", "🇳🇵", "🙏"])
+
+        // Mutate all seven preferences while Full Access is enabled (must mirror to standardDefaults).
+        restartedWithFullAccess.theme = .dark
+        restartedWithFullAccess.joinPadayog = true
+        restartedWithFullAccess.chatKeepEnabled = true
+        restartedWithFullAccess.hapticsEnabled = true
+        restartedWithFullAccess.devanagariNumerals = false
+        restartedWithFullAccess.defaultLanguageMode = .english
+        restartedWithFullAccess.recordRecentEmoji("🔥")
+
+        // Transition true -> false via reload: mirrored values survive revocation.
+        restartedWithFullAccess.reload(hasFullAccess: false)
+        XCTAssertTrue(restartedWithFullAccess.activeDefaults === standardDefaults)
+        XCTAssertEqual(restartedWithFullAccess.theme, .dark)
+        XCTAssertTrue(restartedWithFullAccess.joinPadayog)
+        XCTAssertTrue(restartedWithFullAccess.chatKeepEnabled)
+        XCTAssertTrue(restartedWithFullAccess.hapticsEnabled)
+        XCTAssertFalse(restartedWithFullAccess.devanagariNumerals)
+        XCTAssertEqual(restartedWithFullAccess.defaultLanguageMode, .english)
+        XCTAssertEqual(restartedWithFullAccess.recentEmojis, ["🔥", "❤️", "🇳🇵", "🙏"])
+
+        // Simulated extension restart with Full Access disabled reads mirrored values from standardDefaults.
+        let restartedWithoutFullAccess = KeyboardPreferences(
+            hasFullAccess: false,
+            localDefaults: standardDefaults,
+            defaultsResolver: resolver
+        )
+        XCTAssertEqual(restartedWithoutFullAccess.theme, .dark)
+        XCTAssertTrue(restartedWithoutFullAccess.joinPadayog)
+        XCTAssertTrue(restartedWithoutFullAccess.chatKeepEnabled)
+        XCTAssertTrue(restartedWithoutFullAccess.hapticsEnabled)
+        XCTAssertFalse(restartedWithoutFullAccess.devanagariNumerals)
+        XCTAssertEqual(restartedWithoutFullAccess.defaultLanguageMode, .english)
+        XCTAssertEqual(restartedWithoutFullAccess.recentEmojis, ["🔥", "❤️", "🇳🇵", "🙏"])
+    }
+
+    func testInitializationMigratesLocalPreferencesAndMergesRecentEmojisOnFullAccessEnable() {
+        let groupSuiteName = "np.com.nepalikeyboard.tests.initmigration.group.\(UUID().uuidString)"
+        let groupDefaults = UserDefaults(suiteName: groupSuiteName)!
+        groupDefaults.removePersistentDomain(forName: groupSuiteName)
+        defer { groupDefaults.removePersistentDomain(forName: groupSuiteName) }
+
+        let standardDefaults = isolatedDefaults!
+        let resolver: (Bool) -> UserDefaults = { hasFullAccess in
+            hasFullAccess ? groupDefaults : standardDefaults
+        }
+
+        // Pre-populate groupDefaults with some recent emojis and localDefaults with user choices.
+        let groupEmojis = (1...20).map { "G\($0)" }
+        groupDefaults.set(groupEmojis, forKey: KeyboardPreferences.recentEmojisKey)
+
+        let localPrefs = KeyboardPreferences(
+            hasFullAccess: false,
+            localDefaults: standardDefaults,
+            defaultsResolver: resolver
+        )
+        localPrefs.theme = .light
+        localPrefs.joinPadayog = false
+        localPrefs.chatKeepEnabled = false
+        localPrefs.hapticsEnabled = false
+        localPrefs.devanagariNumerals = true
+        localPrefs.defaultLanguageMode = .english
+        // Include overlapping and new emojis exceeding maxRecentEmojis when combined.
+        for idx in (1...18).reversed() {
+            localPrefs.recordRecentEmoji("L\(idx)")
+        }
+        localPrefs.recordRecentEmoji("G1")
+
+        // Simulate extension restarting directly with hasFullAccess == true.
+        let fullAccessPrefs = KeyboardPreferences(
+            hasFullAccess: true,
+            localDefaults: standardDefaults,
+            defaultsResolver: resolver
+        )
+        XCTAssertEqual(fullAccessPrefs.theme, .light)
+        XCTAssertFalse(fullAccessPrefs.joinPadayog)
+        XCTAssertFalse(fullAccessPrefs.chatKeepEnabled)
+        XCTAssertFalse(fullAccessPrefs.hapticsEnabled)
+        XCTAssertTrue(fullAccessPrefs.devanagariNumerals)
+        XCTAssertEqual(fullAccessPrefs.defaultLanguageMode, .english)
+
+        // Merged recent emojis deduplicate "G1", keep local recents first, preserve group items, and cap at maxRecentEmojis.
+        XCTAssertEqual(fullAccessPrefs.recentEmojis.count, KeyboardPreferences.maxRecentEmojis)
+        XCTAssertEqual(fullAccessPrefs.recentEmojis.first, "G1")
+        XCTAssertEqual(Set(fullAccessPrefs.recentEmojis).count, KeyboardPreferences.maxRecentEmojis)
+        XCTAssertTrue(fullAccessPrefs.recentEmojis.contains("L1"))
+        XCTAssertTrue(fullAccessPrefs.recentEmojis.contains("L18"))
+        XCTAssertTrue(fullAccessPrefs.recentEmojis.contains("G2"))
+
+        // Subsequent edit while Full Access is off, followed by re-enabling Full Access, preserves the local edit.
+        fullAccessPrefs.reload(hasFullAccess: false)
+        fullAccessPrefs.theme = .parchment
+        fullAccessPrefs.devanagariNumerals = false
+
+        let reenabledPrefs = KeyboardPreferences(
+            hasFullAccess: true,
+            localDefaults: standardDefaults,
+            defaultsResolver: resolver
+        )
+        XCTAssertEqual(reenabledPrefs.theme, .parchment)
+        XCTAssertFalse(reenabledPrefs.devanagariNumerals)
+    }
 }

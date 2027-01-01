@@ -76,6 +76,30 @@ final class DictationHandoffAndKeepTests: XCTestCase {
         XCTAssertEqual(store.sessionState, .idle)
     }
 
+    func testDictationHandoffStoreTracksVerifiedFullAccessMarker() {
+        let suiteName = "np.com.nepalikeyboard.test.fullaccess.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let extensionStore = DictationHandoffStore(defaults: defaults)
+        let hostAppStore = DictationHandoffStore(defaults: defaults)
+
+        XCTAssertFalse(extensionStore.isFullAccessVerified)
+        XCTAssertFalse(hostAppStore.isFullAccessVerified)
+
+        extensionStore.recordFullAccessVerified()
+        XCTAssertTrue(extensionStore.isFullAccessVerified)
+        XCTAssertTrue(hostAppStore.isFullAccessVerified)
+
+        // Clearing pending transcripts must not wipe the verified Full Access marker.
+        _ = hostAppStore.saveFinalTranscript(text: "नमस्ते", ttl: 60)
+        extensionStore.clearPendingTranscript()
+        XCTAssertTrue(hostAppStore.isFullAccessVerified)
+
+        extensionStore.clearFullAccessVerified()
+        XCTAssertFalse(hostAppStore.isFullAccessVerified)
+    }
+
     func testKeepStemSuffixSplittingAndInformalSuffixes() throws {
         final class SpyNeural: TlmNeuralProtocol {
             var stale: (() -> Bool)?

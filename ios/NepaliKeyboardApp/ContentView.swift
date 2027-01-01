@@ -4,6 +4,7 @@ import UIKit
 struct ContentView: View {
     @Binding var isDictationPresented: Bool
     @Binding var autoStartDictation: Bool
+    @Binding var dictationRequestID: UInt64
     @Environment(\.scenePhase) private var scenePhase
     @FocusState private var isSandboxFocused: Bool
     @State private var sandboxText: String = ""
@@ -11,10 +12,12 @@ struct ContentView: View {
 
     init(
         isDictationPresented: Binding<Bool> = .constant(false),
-        autoStartDictation: Binding<Bool> = .constant(false)
+        autoStartDictation: Binding<Bool> = .constant(false),
+        dictationRequestID: Binding<UInt64> = .constant(0)
     ) {
         self._isDictationPresented = isDictationPresented
         self._autoStartDictation = autoStartDictation
+        self._dictationRequestID = dictationRequestID
     }
 
     var body: some View {
@@ -36,7 +39,10 @@ struct ContentView: View {
             }
             .navigationTitle("Nepali Keyboard")
             .sheet(isPresented: $isDictationPresented) {
-                DictationView(autoStart: autoStartDictation)
+                DictationView(
+                    autoStart: autoStartDictation,
+                    dictationRequestID: dictationRequestID
+                )
             }
             .toolbar {
                 ToolbarItemGroup(placement: .keyboard) {
@@ -109,6 +115,7 @@ struct ContentView: View {
 
             Button {
                 autoStartDictation = true
+                dictationRequestID &+= 1
                 isDictationPresented = true
             } label: {
                 Label("Start Voice Dictation", systemImage: "mic.fill")
