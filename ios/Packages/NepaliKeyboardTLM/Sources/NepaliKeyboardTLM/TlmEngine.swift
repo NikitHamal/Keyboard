@@ -938,6 +938,9 @@ private let TRAIL_VV_RE = compileRegex("([aeiou])\\1$")
 private let ALT_YE_RE = compileRegex("^ye(?=[a-z]{2})")
 private let ALT_TE_RE = compileRegex("^te(?=[sht])")
 private let ALT_IRAKHE_RE = compileRegex("irakhe")
+private let ALT_AYERA_RE = compileRegex("([bcdfghjklmnpqrstvwxz])ayera$")
+private let ALT_IYENA_RE = compileRegex("([bcdfghjklmnpqrstvwxz])iyena(n?)$")
+private let ALT_NUBHAKO_RE = compileRegex("nubhak([oai])$")
 private let ALT_EY_RE = compileRegex("([bcdfghjklmnpqrstvwxz])ey(?=$|[bcdfghjklmnpqrstvwxz])")
 private let ALT_AY_AE_RE = compileRegex("([bcdfghjklmnpqrstvwxz])(?:ay|ae)$")
 private let ALT_CONS_W_RE = compileRegex("([bcdfghjklmnpqrstvxz])w$")
@@ -1150,6 +1153,9 @@ public func altRoman(_ w: String) -> String {
         let s1b = regexReplace(ALT_TE_RE, s1, "tya")
         let s2 = isEnglishVWord(s1b) ? s1b : regexReplace(ALT_VH_RE, s1b, "bh")
         a = regexReplace(ALT_IRAKHE_RE, s2, "irahe").scalarReplacing("eo", with: "yo")
+        a = regexReplace(ALT_AYERA_RE, a, "$1aera")
+        a = regexReplace(ALT_IYENA_RE, a, "$1iena$2")
+        a = regexReplace(ALT_NUBHAKO_RE, a, "nubhaek$1")
     }
     if a.scalarCount >= 3 {
         a = regexReplace(ALT_EY_RE, a, "$1e")
@@ -1375,6 +1381,25 @@ public final class HybridEngine {
                 keys.append(x.dropLastScalars(1) + "o")
             }
         }
+        if rl.scalarCount >= 4 && rl.scalarEnds(with: "am") {
+            let ka = TlmKeys.rkey(rl.dropLastScalars(2) + "aun")
+            if !ka.isEmpty && !keys.contains(ka) {
+                keys.append(ka)
+            }
+            if ka.scalarEnds(with: "n") && ka.scalarCount > 1 {
+                let kn = ka.dropLastScalars(1)
+                if !keys.contains(kn) {
+                    keys.append(kn)
+                }
+            }
+        }
+        if rl.scalarCount >= 4 && rl.scalarEnds(with: "em") {
+            for altK in [TlmKeys.rkey(rl.dropLastScalars(2) + "yaun"), TlmKeys.rkey(rl.dropLastScalars(2) + "en")] {
+                if !altK.isEmpty && !keys.contains(altK) {
+                    keys.append(altK)
+                }
+            }
+        }
         for kk in keys {
             for w in lexicon.fullWords(for: kk, limit: p.nFull) where !out.contains(w) {
                 out[w] = ("lex", lexicon.frequency(of: w) ?? 0)
@@ -1389,6 +1414,23 @@ public final class HybridEngine {
             }
             return 0
         }()
+        if rl.scalarCount >= 5 && rl.scalarEnds(with: "nus") {
+            let nk = TlmKeys.rkey(rl.dropLastScalars(3) + "nuhos")
+            if !nk.isEmpty {
+                var nhHits = lexicon.fullWords(for: nk, limit: p.nFull)
+                for w in lexicon.nnWords(for: TlmKeys.nokey(nk), limit: p.nNn) where !nhHits.contains(w) {
+                    nhHits.append(w)
+                }
+                let nuhosScalars = "नुहोस्".unicodeScalars.count
+                for w in nhHits where w.scalarEnds(with: "नुहोस्") {
+                    let cw = w.dropLastScalars(nuhosScalars) + "नुस्"
+                    if !out.contains(cw) {
+                        let sf = lexicon.frequency(of: w) ?? 0
+                        out[cw] = ("lex", max(lexicon.frequency(of: cw) ?? 0, sf))
+                    }
+                }
+            }
+        }
         for (sr, sd) in suffixes {
             if rl.scalarEnds(with: sr) && rl.scalarCount - sr.scalarCount >= 2 {
                 let stemR = rl.dropLastScalars(sr.scalarCount)
