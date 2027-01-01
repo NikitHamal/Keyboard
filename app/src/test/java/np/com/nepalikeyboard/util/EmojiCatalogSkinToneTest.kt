@@ -100,4 +100,25 @@ class EmojiCatalogSkinToneTest {
             )
         }
     }
+
+    @Test
+    fun entryForResolvesCatalogKeywordsForDirectAndTintedRecentEmojis() {
+        val direct = EmojiCatalog.entryFor("\uD83D\uDC4D") // 👍
+        assertEquals("\uD83D\uDC4D", direct.emoji)
+        val expectedLabel = EmojiCatalog.labelFor(direct)
+        assertFalse("Catalog entry label should not fall back to raw glyph", expectedLabel == direct.emoji)
+
+        val tintedThumb = EmojiCatalog.entryFor("\uD83D\uDC4D\uD83C\uDFFD") // 👍🏽
+        assertEquals("\uD83D\uDC4D\uD83C\uDFFD", tintedThumb.emoji)
+        assertEquals(expectedLabel, EmojiCatalog.labelFor(tintedThumb))
+
+        val tintedVictory = EmojiCatalog.entryFor("\u270C\uD83C\uDFFE") // ✌🏾
+        val baseVictory = EmojiCatalog.entryFor("\u270C\uFE0F") // ✌️
+        assertEquals("\u270C\uD83C\uDFFE", tintedVictory.emoji)
+        assertEquals(EmojiCatalog.labelFor(baseVictory), EmojiCatalog.labelFor(tintedVictory))
+
+        val unknown = EmojiCatalog.entryFor("\u2753unknown")
+        assertEquals("\u2753unknown", unknown.emoji)
+        assertEquals("\u2753unknown", EmojiCatalog.labelFor(unknown))
+    }
 }

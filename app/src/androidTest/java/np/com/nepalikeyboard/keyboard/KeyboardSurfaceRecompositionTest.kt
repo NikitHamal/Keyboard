@@ -68,6 +68,7 @@ class KeyboardSurfaceRecompositionTest {
         override fun onCycleModeRequested() = Unit
         override fun onModeSelected(mode: KeyboardMode) = Unit
         override fun onSwitchInputMethod() = Unit
+        override fun onVoiceInputRequested() = Unit
     }
 
     private fun sampleLayout(): KeyboardLayout {
