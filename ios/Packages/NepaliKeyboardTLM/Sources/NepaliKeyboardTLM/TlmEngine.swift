@@ -2192,8 +2192,14 @@ public final class HybridEngine {
             let stripped = k.replacingOccurrences(of: "-", with: "")
             if !stripped.isEmpty && activeKeep.contains(stripped) { return true }
         }
-        return (k.contains("'") && regexMatchesWhole(EN_CONTRACTION_RE, k))
-            || (t.scalarCount >= 2 && t == t.uppercased())
+        if k.contains("'") && regexMatchesWhole(EN_CONTRACTION_RE, k) { return true }
+        if t.scalarCount >= 2 && t == t.uppercased() && t.unicodeScalars.contains(where: { $0.value >= 0x41 && $0.value <= 0x5A }) {
+            if direct[k] != nil { return false }
+            return k.scalarCount <= 4 || !k.unicodeScalars.contains(where: {
+                $0 == "a" || $0 == "e" || $0 == "i" || $0 == "o" || $0 == "u"
+            })
+        }
+        return false
     }
 
     public func transliterate(_ text: String, byakaran: Bool = true) throws -> String {

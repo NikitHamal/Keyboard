@@ -1393,7 +1393,12 @@ class HybridEngine(
             val stripped = k.replace("-", "")
             if (stripped.isNotEmpty() && stripped in activeKeep) return true
         }
-        return ('\'' in k && EN_CONTRACTION_RE.matches(k)) || (t.length >= 2 && t == t.uppercase())
+        if ('\'' in k && EN_CONTRACTION_RE.matches(k)) return true
+        if (t.length >= 2 && t == t.uppercase() && t.any { it in 'A'..'Z' }) {
+            if (k in direct) return false
+            return k.length <= 4 || k.none { it == 'a' || it == 'e' || it == 'i' || it == 'o' || it == 'u' }
+        }
+        return false
     }
 
     fun transliterate(text: String, byakaran: Boolean = true): String = analyze(text, byakaran).joinToString("") { it.out }
