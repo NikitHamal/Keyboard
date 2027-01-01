@@ -979,9 +979,17 @@ final class KeyboardExtensionViewModel: ObservableObject {
         }
 
         let cacheURL = Self.lexiconCacheFileURL(hasFullAccess: controller?.hasFullAccess ?? false)
+        let bundleVersion = (bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "1.0"
+        let bundleBuild = (bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? "1"
+        let bundleStamp = "\(bundleVersion):\(bundleBuild)"
         let task = Task.detached(priority: .userInitiated) { [weak self, inference] in
             do {
-                _ = try await inference.load(from: url, usePrefixes: true, lexiconCacheURL: cacheURL)
+                _ = try await inference.load(
+                    from: url,
+                    usePrefixes: true,
+                    lexiconCacheURL: cacheURL,
+                    bundleStamp: bundleStamp
+                )
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
                     guard let self = self, self.loadGeneration == generation, !Task.isCancelled else { return }

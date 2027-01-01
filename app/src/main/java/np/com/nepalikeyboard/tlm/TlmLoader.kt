@@ -2,6 +2,7 @@ package np.com.nepalikeyboard.tlm
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.util.concurrent.Callable
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
@@ -70,6 +71,127 @@ object TlmLoader {
         }
     }
 
+    private fun scheduleLexiconTlx2CacheWrite(
+        lex: TlmLexicon,
+        writeLexiconCache: (ByteArray) -> Unit,
+    ) {
+        try {
+            cacheWriteExecutor(
+                Runnable {
+                    try {
+                        val encoded = Tlx2Format.encode(lex)
+                        writeLexiconCache(encoded)
+                    } catch (error: Throwable) {
+                        notes.add("Binary TLX2 lexicon cache write failed: $error")
+                    }
+                },
+            )
+        } catch (error: Throwable) {
+            notes.add("Binary TLX2 lexicon cache scheduling failed: $error")
+        }
+    }
+
+    private fun scheduleLexiconTlx2CacheWrite(
+        lex: TlmLexicon,
+        cacheFile: File,
+        bundleStamp: String?,
+    ) {
+        scheduleLexiconTlx2CacheWrite(lex) { encoded ->
+            TlmLexiconCache.writeAtomically(cacheFile, encoded, stamp = bundleStamp)
+        }
+    }
+
+    internal data class LexiconLoadOutcome(
+        val tsvBytes: ByteArray?,
+        val lexicon: TlmLexiconLookup,
+    )
+
+    internal fun loadLexiconLookup(
+        read: (String) -> ByteArray,
+        readLexiconCache: (() -> ByteArray?)? = null,
+        writeLexiconCache: ((ByteArray) -> Unit)? = null,
+        lexiconCacheFile: File? = null,
+        bundleStamp: String? = null,
+    ): LexiconLoadOutcome {
+        // Fast path 1: zero-copy mmap of on-device TLX2 v2 cache validated by bundleStamp + O(1) header CRC32.
+        // Never opens or scans lex_ne.tsv (4.06 MB) and allocates zero heap word/bucket objects.
+        if (lexiconCacheFile != null) {
+            val mapped = TlmLexiconCache.openMapped(lexiconCacheFile, expectedStamp = bundleStamp)
+            if (mapped != null) {
+                return LexiconLoadOutcome(tsvBytes = null, lexicon = mapped)
+            }
+        }
+
+        // Fast path 2: byte-array cache hook returning canonical TLX2 v2 bytes.
+        var cacheError: Exception? = null
+        var cachedBytes: ByteArray? = null
+        if (readLexiconCache != null) {
+            try {
+                cachedBytes = readLexiconCache()
+                if (cachedBytes != null && Tlx2Format.isTlx2V2(cachedBytes)) {
+                    return LexiconLoadOutcome(tsvBytes = null, lexicon = MappedTlmLexicon.fromBytes(cachedBytes))
+                }
+            } catch (error: Exception) {
+                cacheError = error
+                cachedBytes = null
+            }
+        }
+
+        // Fast path 3: bundled lex_ne.tlx2 (if present in assets) without touching lex_ne.tsv.
+        if (bundleStamp != null) {
+            try {
+                val bundledTlx2 = read("lex_ne.tlx2")
+                if (Tlx2Format.isTlx2V2(bundledTlx2)) {
+                    return LexiconLoadOutcome(tsvBytes = null, lexicon = MappedTlmLexicon.fromBytes(bundledTlx2))
+                }
+            } catch (_: Exception) {
+                // Bundled lex_ne.tlx2 is optional; fall through to TSV/cache build.
+            }
+        }
+
+        // Fallback: read lex_ne.tsv once.
+        val tsvBytes = read("lex_ne.tsv")
+        val sourceCrc = if (cachedBytes != null || writeLexiconCache != null || lexiconCacheFile == null) {
+            CRC32().apply { update(tsvBytes) }.value.toInt()
+        } else {
+            0
+        }
+
+        if (cachedBytes != null) {
+            try {
+                return LexiconLoadOutcome(tsvBytes, TlmLexicon(cachedBytes, tsvBytes.size, sourceCrc))
+            } catch (error: Exception) {
+                cacheError = error
+            }
+        }
+        if (lexiconCacheFile == null) {
+            try {
+                val bundled = read("lex_ne.tlx")
+                if (Tlx2Format.isTlx2V2(bundled)) {
+                    return LexiconLoadOutcome(tsvBytes, MappedTlmLexicon.fromBytes(bundled))
+                }
+                return LexiconLoadOutcome(tsvBytes, TlmLexicon(bundled, tsvBytes.size, sourceCrc))
+            } catch (error: Exception) {
+                val reason = cacheError ?: error
+                notes.add("Binary lexicon unavailable, using TSV fallback: $reason")
+            }
+        } else {
+            notes.add("Binary lexicon unavailable, using TSV fallback: ${cacheError ?: "cache miss"}")
+        }
+
+        val lex = TlmLexicon(tsvBytes.decodeToString())
+        if (lexiconCacheFile != null) {
+            if (writeLexiconCache != null) {
+                scheduleLexiconTlx2CacheWrite(lex, writeLexiconCache)
+            } else {
+                scheduleLexiconTlx2CacheWrite(lex, lexiconCacheFile, bundleStamp)
+            }
+        } else if (writeLexiconCache != null) {
+            scheduleLexiconCacheWrite(lex, tsvBytes.size, sourceCrc, writeLexiconCache)
+        }
+        return LexiconLoadOutcome(tsvBytes, lex)
+    }
+
     internal fun loadLexicon(
         read: (String) -> ByteArray,
         readLexiconCache: (() -> ByteArray?)? = null,
@@ -122,13 +244,16 @@ object TlmLoader {
     /**
      * [read] returns the bytes of a file under `assets/tlm/` (Android assets in the app, plain files in the JVM harness).
      * Disable [usePrefixes] when regenerating the table so every score comes from the current model.
-     * Optional [readLexiconCache] and [writeLexiconCache] hooks enable on-device `TLX1` caching without blocking startup.
+     * Pass [lexiconCacheFile] and [bundleStamp] in production for zero-copy `TLX2` v2 `mmap` loading
+     * and fast immutable-bundle validation (eliminating ~17 MB full-asset CRC32 scanning on cold start).
      */
     fun load(
         read: (String) -> ByteArray,
         usePrefixes: Boolean = true,
         readLexiconCache: (() -> ByteArray?)? = null,
         writeLexiconCache: ((ByteArray) -> Unit)? = null,
+        lexiconCacheFile: File? = null,
+        bundleStamp: String? = null,
     ): HybridEngine {
         val threadCounter = AtomicInteger(1)
         val pool = Executors.newFixedThreadPool(3) { r ->
@@ -139,8 +264,8 @@ object TlmLoader {
         val cfg: JSONObject
         val s2sBytes: ByteArray
         val neural: KtNeural
-        val lexTsvBytes: ByteArray
-        val lex: TlmLexicon
+        val lexTsvBytes: ByteArray?
+        val lex: TlmLexiconLookup
         val directBytes: ByteArray
         val direct: HashMap<String, List<String>>
         val definitive: HashSet<String>
@@ -148,8 +273,10 @@ object TlmLoader {
         var prefixesBytes: ByteArray? = null
         var prefixesReadError: Exception? = null
         try {
-            // Start the lexicon immediately so its I/O and map population overlap with JSON/neural/ctx setup.
-            val lexFuture = pool.submit(Callable { loadLexicon(read, readLexiconCache, writeLexiconCache) })
+            // Start the lexicon immediately so its I/O overlaps with JSON/neural/ctx setup.
+            val lexFuture = pool.submit(Callable {
+                loadLexiconLookup(read, readLexiconCache, writeLexiconCache, lexiconCacheFile, bundleStamp)
+            })
 
             cfgBytes = read("config.json")
             vocabBytes = read("vocab.json")
@@ -198,25 +325,30 @@ object TlmLoader {
             s2sBytes = neuralResult.first
             neural = neuralResult.second
             val lexResult = lexFuture.await()
-            lexTsvBytes = lexResult.first
-            lex = lexResult.second
+            lexTsvBytes = lexResult.tsvBytes
+            lex = lexResult.lexicon
             ctx = ctxFuture?.await()
         } finally {
             pool.shutdown()
         }
 
-        // Preserve exact deterministic asset hashing order for prefixes.bin validation.
-        val fingerprint = TlmPrefixTable.Fingerprint()
-        fingerprint.add(cfgBytes)
-        fingerprint.add(vocabBytes)
-        fingerprint.add(s2sBytes)
-        fingerprint.add(lexTsvBytes)
-        fingerprint.add(directBytes)
         val hybridCfg = cfg.optJSONObject("hybrid") ?: JSONObject()
+        val fastBundleMode = bundleStamp != null
+        val fingerprint = if (!fastBundleMode) {
+            TlmPrefixTable.Fingerprint().apply {
+                add(cfgBytes)
+                add(vocabBytes)
+                add(s2sBytes)
+                add(lexTsvBytes ?: read("lex_ne.tsv"))
+                add(directBytes)
+            }
+        } else {
+            null
+        }
         val freqTab = hybridCfg.optString("freq_tab", "").takeIf { it.isNotEmpty() }?.let { name ->
             try {
                 val bytes = read(name)
-                TlmFreqTab(bytes).also { fingerprint.add(bytes) }
+                TlmFreqTab(bytes).also { fingerprint?.add(bytes) }
             } catch (error: Exception) {
                 notes.add("Frequency table unavailable, scoring with the lexicon: $error")
                 null
@@ -238,12 +370,22 @@ object TlmLoader {
         val params = paramsFromConfig(hybridCfg)
 
         val engine = HybridEngine(neural, lex, direct, keep, suffixes, join, params, ctx, keepTiers)
-        engine.modelFingerprint = fingerprint.value
+        if (fingerprint != null) {
+            engine.modelFingerprint = fingerprint.value
+        }
         engine.freqTab = freqTab
         if (usePrefixes) {
             try {
                 prefixesReadError?.let { throw it }
-                engine.prefixes = TlmPrefixTable(prefixesBytes!!, fingerprint.value)
+                val table = if (fastBundleMode) {
+                    TlmPrefixTable(prefixesBytes!!, expectedFingerprint = null, verifyChecksum = false)
+                } else {
+                    TlmPrefixTable(prefixesBytes!!, fingerprint!!.value)
+                }
+                engine.prefixes = table
+                if (fastBundleMode) {
+                    engine.modelFingerprint = table.fingerprint
+                }
             } catch (error: Exception) {
                 notes.add("Prefix table unavailable, using live inference: $error")
             }

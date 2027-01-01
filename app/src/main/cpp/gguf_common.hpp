@@ -3,6 +3,7 @@
 // and SIMD horizontal-sum utilities for Shrota ASR and TransliterationLM.
 // Compatible with C++17, -fno-exceptions, and -fno-rtti.
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -35,7 +36,116 @@ namespace gguf_common {
 constexpr uint32_t GGUF_MAGIC = 0x46554747u; // "GGUF"
 constexpr uint32_t GGML_TYPE_F32 = 0;
 constexpr uint32_t GGML_TYPE_F16 = 1;
+constexpr uint32_t GGML_TYPE_Q4_0 = 2;
+constexpr uint32_t GGML_TYPE_Q8_0 = 8;
 constexpr uint32_t GGML_TYPE_I8 = 24;
+constexpr int QK_BLOCK = 32;
+
+// Standard GGML Q8_0 (34 bytes / 32 weights) & Q4_0 (18 bytes / 32 weights) blocks
+struct BlockQ8_0 {
+    uint16_t d;      // IEEE-754 binary16 scale
+    int8_t qs[32];   // symmetric int8 weights
+};
+static_assert(sizeof(BlockQ8_0) == 34, "BlockQ8_0 must be 34 bytes");
+
+struct BlockQ4_0 {
+    uint16_t d;      // IEEE-754 binary16 scale
+    uint8_t qs[16];  // lo nibbles = [0..15] + 8, hi nibbles = [16..31] + 8
+};
+static_assert(sizeof(BlockQ4_0) == 18, "BlockQ4_0 must be 18 bytes");
+
+inline float fp16_to_f32(uint16_t h) noexcept {
+    const uint32_t sign = static_cast<uint32_t>(h & 0x8000u) << 16;
+    const uint32_t exp = (h >> 10) & 0x1Fu;
+    const uint32_t mant = h & 0x03FFu;
+    uint32_t bits = 0;
+    if (exp == 0) {
+        if (mant == 0) {
+            bits = sign;
+        } else {
+            uint32_t m = mant;
+            uint32_t e = 127 - 14;
+            while ((m & 0x0400u) == 0) { m <<= 1; --e; }
+            m &= 0x03FFu;
+            bits = sign | (e << 23) | (m << 13);
+        }
+    } else if (exp == 31) {
+        bits = sign | 0x7F800000u | (mant << 13);
+    } else {
+        bits = sign | ((exp + (127 - 15)) << 23) | (mant << 13);
+    }
+    float out = 0.0f;
+    std::memcpy(&out, &bits, 4);
+    return out;
+}
+
+inline uint16_t f32_to_fp16(float f) noexcept {
+    uint32_t x = 0;
+    std::memcpy(&x, &f, 4);
+    const uint32_t sign = (x >> 16) & 0x8000u;
+    const int32_t exp = static_cast<int32_t>((x >> 23) & 0xFFu) - 127 + 15;
+    uint32_t mant = x & 0x007FFFFFu;
+    if (exp <= 0) {
+        if (exp < -10) return static_cast<uint16_t>(sign);
+        mant |= 0x00800000u;
+        const uint32_t shift = static_cast<uint32_t>(14 - exp);
+        uint32_t round_bit = 1u << (shift - 1);
+        return static_cast<uint16_t>(sign | ((mant + round_bit) >> shift));
+    }
+    if (exp >= 31) {
+        if (exp == 128 + 15 && mant != 0) return static_cast<uint16_t>(sign | 0x7E00u | (mant >> 13));
+        return static_cast<uint16_t>(sign | 0x7C00u);
+    }
+    const uint32_t rounded = mant + 0x00001000u;
+    if (rounded & 0x00800000u) {
+        return static_cast<uint16_t>(sign | (static_cast<uint32_t>(exp + 1) << 10));
+    }
+    return static_cast<uint16_t>(sign | (static_cast<uint32_t>(exp) << 10) | (rounded >> 13));
+}
+
+inline void quantize_row_q8_0(const float* x, BlockQ8_0* out, int K) noexcept {
+    const int nb = K / QK_BLOCK;
+    for (int b = 0; b < nb; ++b) {
+        const float* xb = x + static_cast<size_t>(b) * QK_BLOCK;
+        float amax = 0.0f;
+        for (int i = 0; i < QK_BLOCK; ++i) {
+            float v = std::fabs(xb[i]);
+            if (v > amax) amax = v;
+        }
+        const float d = amax / 127.0f;
+        const float id = (d > 0.0f) ? (1.0f / d) : 0.0f;
+        out[b].d = f32_to_fp16(d);
+        for (int i = 0; i < QK_BLOCK; ++i) {
+            int32_t q = static_cast<int32_t>(std::nearbyintf(xb[i] * id));
+            if (q < -127) q = -127;
+            if (q > 127) q = 127;
+            out[b].qs[i] = static_cast<int8_t>(q);
+        }
+    }
+}
+
+inline void quantize_row_q4_0(const float* x, BlockQ4_0* out, int K) noexcept {
+    const int nb = K / QK_BLOCK;
+    for (int b = 0; b < nb; ++b) {
+        const float* xb = x + static_cast<size_t>(b) * QK_BLOCK;
+        float amax = 0.0f;
+        float maxv = 0.0f;
+        for (int i = 0; i < QK_BLOCK; ++i) {
+            float av = std::fabs(xb[i]);
+            if (av > amax) { amax = av; maxv = xb[i]; }
+        }
+        const float d = maxv / -8.0f;
+        const float id = (d != 0.0f) ? (1.0f / d) : 0.0f;
+        out[b].d = f32_to_fp16(d);
+        for (int i = 0; i < 16; ++i) {
+            int32_t q0 = static_cast<int32_t>(std::truncf(xb[i] * id + 8.5f));
+            int32_t q1 = static_cast<int32_t>(std::truncf(xb[i + 16] * id + 8.5f));
+            if (q0 < 0) q0 = 0; else if (q0 > 15) q0 = 15;
+            if (q1 < 0) q1 = 0; else if (q1 > 15) q1 = 15;
+            out[b].qs[i] = static_cast<uint8_t>((q0 & 0x0F) | ((q1 & 0x0F) << 4));
+        }
+    }
+}
 
 constexpr uint32_t GGUF_TYPE_UINT32 = 4;
 constexpr uint32_t GGUF_TYPE_INT32 = 5;
@@ -236,8 +346,6 @@ struct GGUFFile {
             if (!checked_read(buf, len, pos, &ti.type, 4) || !checked_read(buf, len, pos, &ti.offset, 8)) {
                 err = "truncated tensor meta"; return false;
             }
-            size_t tsz = type_size(ti.type);
-            if (tsz == 0) { err = "unsupported tensor type: " + std::to_string(ti.type); return false; }
             uint64_t nel = 1;
             for (int64_t d : ti.dims) {
                 if (d > 0 && nel > (std::numeric_limits<uint64_t>::max() / static_cast<uint64_t>(d))) {
@@ -245,10 +353,25 @@ struct GGUFFile {
                 }
                 nel *= static_cast<uint64_t>(d);
             }
-            if (nel > (std::numeric_limits<size_t>::max() / tsz)) {
-                err = "tensor byte size overflow"; return false;
+            if (ti.type == GGML_TYPE_Q8_0 || ti.type == GGML_TYPE_Q4_0) {
+                if ((ti.dims[0] % QK_BLOCK) != 0) {
+                    err = "quantized tensor dim[0] not multiple of 32: " + ti.name;
+                    return false;
+                }
+                const size_t blk_sz = (ti.type == GGML_TYPE_Q8_0) ? sizeof(BlockQ8_0) : sizeof(BlockQ4_0);
+                const uint64_t nblk = nel / QK_BLOCK;
+                if (nblk > (std::numeric_limits<size_t>::max() / blk_sz)) {
+                    err = "tensor byte size overflow"; return false;
+                }
+                ti.nbytes = static_cast<size_t>(nblk) * blk_sz;
+            } else {
+                size_t tsz = type_size(ti.type);
+                if (tsz == 0) { err = "unsupported tensor type: " + std::to_string(ti.type); return false; }
+                if (nel > (std::numeric_limits<size_t>::max() / tsz)) {
+                    err = "tensor byte size overflow"; return false;
+                }
+                ti.nbytes = static_cast<size_t>(nel) * tsz;
             }
-            ti.nbytes = static_cast<size_t>(nel) * tsz;
             infos.push_back(std::move(ti));
         }
 
@@ -334,13 +457,16 @@ inline void compute_row_sums(const int8_t* w, int N, int K, std::vector<int32_t>
 }
 
 struct LinearI8Core {
-    const int8_t* w = nullptr;      // [N, K] row-major (when is_f32 == false)
-    const float* wf = nullptr;      // [N, K] row-major (when is_f32 == true)
-    const float* b = nullptr;       // [N] (nullable)
-    std::vector<int32_t> row_sum;   // [N] sum_k w[n, k] for u8 zero-point correction
+    const int8_t* w = nullptr;        // [N, K] row-major (when qtype == GGML_TYPE_I8)
+    const float* wf = nullptr;        // [N, K] row-major (when qtype == GGML_TYPE_F32)
+    const BlockQ8_0* wq8 = nullptr;   // [N, K/32] (when qtype == GGML_TYPE_Q8_0)
+    const BlockQ4_0* wq4 = nullptr;   // [N, K/32] (when qtype == GGML_TYPE_Q4_0)
+    const float* b = nullptr;         // [N] (nullable)
+    std::vector<int32_t> row_sum;     // [N] sum_k w[n, k] for u8 zero-point correction
     float scale = 1.0f;
     int N = 0;
     int K = 0;
+    uint32_t qtype = GGML_TYPE_I8;
     bool is_f32 = false;
 
     bool load_core(
@@ -384,10 +510,41 @@ struct LinearI8Core {
             b = reinterpret_cast<const float*>(tb->ptr);
         }
 
+        qtype = tw->type;
+        w = nullptr;
+        wf = nullptr;
+        wq8 = nullptr;
+        wq4 = nullptr;
+
         if (allow_f32 && tw->type == GGML_TYPE_F32) {
             is_f32 = true;
             wf = reinterpret_cast<const float*>(tw->ptr);
-            w = nullptr;
+            scale = 1.0f;
+            row_sum.clear();
+            if (out_weight_tensor) *out_weight_tensor = tw;
+            return true;
+        }
+
+        if (tw->type == GGML_TYPE_Q8_0) {
+            if ((K % QK_BLOCK) != 0) {
+                err = "Q8_0 K not multiple of 32: " + prefix + ".weight";
+                return false;
+            }
+            is_f32 = false;
+            wq8 = reinterpret_cast<const BlockQ8_0*>(tw->ptr);
+            scale = 1.0f;
+            row_sum.clear();
+            if (out_weight_tensor) *out_weight_tensor = tw;
+            return true;
+        }
+
+        if (tw->type == GGML_TYPE_Q4_0) {
+            if ((K % QK_BLOCK) != 0) {
+                err = "Q4_0 K not multiple of 32: " + prefix + ".weight";
+                return false;
+            }
+            is_f32 = false;
+            wq4 = reinterpret_cast<const BlockQ4_0*>(tw->ptr);
             scale = 1.0f;
             row_sum.clear();
             if (out_weight_tensor) *out_weight_tensor = tw;
@@ -405,7 +562,6 @@ struct LinearI8Core {
         }
 
         is_f32 = false;
-        wf = nullptr;
         w = reinterpret_cast<const int8_t*>(tw->ptr);
         std::memcpy(&scale, ts->ptr, sizeof(float));
         compute_row_sums(w, N, K, row_sum);

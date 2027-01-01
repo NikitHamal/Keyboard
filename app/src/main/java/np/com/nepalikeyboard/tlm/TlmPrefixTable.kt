@@ -5,7 +5,13 @@ import java.io.DataInputStream
 import java.util.zip.CRC32
 
 /** Precomputed word rankings only. Sentence context, agreement and joining still run at the caret. */
-internal class TlmPrefixTable(private val bytes: ByteArray, fingerprint: Long) {
+internal class TlmPrefixTable(
+    private val bytes: ByteArray,
+    expectedFingerprint: Long?,
+    verifyChecksum: Boolean = true,
+) {
+    constructor(bytes: ByteArray, fingerprint: Long) : this(bytes, expectedFingerprint = fingerprint, verifyChecksum = true)
+
     // Bump when rankWord's scoring rules change, then regenerate with GeneratePrefixes.kt.
     class Fingerprint {
         private val crc = CRC32().apply { update(3) }
@@ -13,11 +19,17 @@ internal class TlmPrefixTable(private val bytes: ByteArray, fingerprint: Long) {
         fun add(data: ByteArray) = crc.update(data)
     }
 
+    val fingerprint: Long
+
     // Index once on the loader thread. Decode only the few rows the user actually types.
     private val offsets: Map<String, Int>
     init {
         val input = DataInputStream(ByteArrayInputStream(bytes))
-        require(input.readLong() == fingerprint) { "Prefix rankings are for a different model" }
+        val fileFp = input.readLong()
+        if (expectedFingerprint != null) {
+            require(fileFp == expectedFingerprint) { "Prefix rankings are for a different model" }
+        }
+        fingerprint = fileFp
         val count = input.readInt()
         require(count in 1..100_000)
         val index = HashMap<String, Int>(count * 4 / 3 + 1)
@@ -28,8 +40,11 @@ internal class TlmPrefixTable(private val bytes: ByteArray, fingerprint: Long) {
             require(input.skipBytes(length) == length)
         }
         require(input.available() == 4)
-        val crc = CRC32().apply { update(bytes, 0, bytes.size - 4) }
-        require(input.readInt() == crc.value.toInt()) { "Invalid prefix table checksum" }
+        val storedCrc = input.readInt()
+        if (verifyChecksum) {
+            val crc = CRC32().apply { update(bytes, 0, bytes.size - 4) }
+            require(storedCrc == crc.value.toInt()) { "Invalid prefix table checksum" }
+        }
         offsets = index
     }
 

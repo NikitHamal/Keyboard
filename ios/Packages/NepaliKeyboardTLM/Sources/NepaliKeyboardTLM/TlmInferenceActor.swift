@@ -55,7 +55,8 @@ public actor TlmInferenceActor {
         from directoryURL: URL,
         usePrefixes: Bool = true,
         chatKeepEnabled: Bool? = nil,
-        lexiconCacheURL: URL? = nil
+        lexiconCacheURL: URL? = nil,
+        bundleStamp: String? = nil
     ) async throws -> [String] {
         if let chatKeepEnabled {
             self.chatKeepEnabled = chatKeepEnabled
@@ -66,7 +67,8 @@ public actor TlmInferenceActor {
                 from: directoryURL,
                 usePrefixes: usePrefixes,
                 chatKeepEnabled: effectiveChatKeep,
-                lexiconCacheURL: lexiconCacheURL
+                lexiconCacheURL: lexiconCacheURL,
+                bundleStamp: bundleStamp
             )
             self.engine = result.engine
             self.loadError = nil

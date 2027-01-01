@@ -221,7 +221,7 @@ object Keys {
     }
 }
 
-class TlmLexicon {
+class TlmLexicon : TlmLexiconLookup {
     val freq: HashMap<String, Int>
     val full: HashMap<String, MutableList<String>>
     val nn: HashMap<String, MutableList<String>>
@@ -229,6 +229,22 @@ class TlmLexicon {
 
     /** sorted phonetic skeleton keys for prefix completion */
     val sortedKeys: Array<String>
+
+    override val wordCount: Int get() = freq.size
+    override fun frequency(word: String): Int? = freq[word]
+    override fun fullWords(key: String, limit: Int): List<String> =
+        if (limit <= 0) emptyList() else full[key]?.take(limit) ?: emptyList()
+    override fun nnWords(key: String, limit: Int): List<String> =
+        if (limit <= 0) emptyList() else nn[key]?.take(limit) ?: emptyList()
+    override fun snapWord(key: String): String? = snap[key]
+    override fun forEachHighFreq(minFreq: Int, action: (word: String, freq: Int) -> Unit) {
+        val rows = freq.entries
+            .filter { it.value >= minFreq }
+            .sortedWith(compareBy<Map.Entry<String, Int>>({ -it.value }, { it.key }))
+        for (e in rows) {
+            action(e.key, e.value)
+        }
+    }
 
     constructor(text: String) {
         val rows = ArrayList<Pair<String, Int>>()
@@ -527,7 +543,7 @@ class TlmLexicon {
     }
 
     /** Most frequent words whose skeleton key starts with [key] (excluding exact-key words), best first. */
-    fun completions(key: String, n: Int): List<String> {
+    override fun completions(key: String, n: Int): List<String> {
         val ks = sortedKeys
         var lo = 0; var hi = ks.size
         while (lo < hi) { val mid = (lo + hi) ushr 1; if (ks[mid] < key) lo = mid + 1 else hi = mid }
@@ -829,13 +845,13 @@ internal fun fsmOk(w: String): Boolean {
 }
 
 class HybridEngine(
-    private val neural: Neural, private val lex: TlmLexicon, private val direct: Map<String, List<String>>, keep: Set<String>,
+    private val neural: Neural, private val lex: TlmLexiconLookup, private val direct: Map<String, List<String>>, keep: Set<String>,
     private val suffixes: List<Pair<String, String>>, private val join: Set<String>, private val p: Params = Params(),
     private val ctx: CtxScorer? = null,
     keepTiers: Map<String, Set<String>> = emptyMap(),
 ) {
     /** The word-frequency lexicon, shared read-only with [TextTools]. */
-    val lexicon: TlmLexicon get() = lex
+    val lexicon: TlmLexiconLookup get() = lex
 
     private val baseKeep: Set<String> = keep
     private val chatKeepWords: Set<String> = keepTiers["chat"].orEmpty()
@@ -909,8 +925,8 @@ class HybridEngine(
     internal fun keepStemSplit(roman: String): Pair<String, String>? {
         val rl = roman.lowercase().filter { it in 'a'..'z' || it in '0'..'9' }
         if (rl.length < 5 || rl in direct) return null
-        val topLex = lex.full[Keys.rkey(rl)]?.firstOrNull()
-        if (topLex != null && (lex.freq[topLex] ?: 0) >= 500) return null
+        val topLex = lex.fullWords(Keys.rkey(rl), 1).firstOrNull()
+        if (topLex != null && (lex.frequency(topLex) ?: 0) >= 500) return null
         val keepSet = activeKeep
         var bestSr = ""
         var bestStem = ""
@@ -951,22 +967,22 @@ class HybridEngine(
             }
         }
         for (kk in keys) {
-            for (w in (lex.full[kk] ?: emptyList<String>()).take(p.nFull)) if (w !in out) out[w] = "lex" to lex.freq[w]!!
-            for (w in (lex.nn[Keys.nokey(kk)] ?: emptyList<String>()).take(p.nNn)) if (w !in out) out[w] = "lex_nn" to lex.freq[w]!!
+            for (w in lex.fullWords(kk, p.nFull)) if (w !in out) out[w] = "lex" to (lex.frequency(w) ?: 0)
+            for (w in lex.nnWords(Keys.nokey(kk), p.nNn)) if (w !in out) out[w] = "lex_nn" to (lex.frequency(w) ?: 0)
         }
-        val topLex = lex.full[k]?.firstOrNull()
-        val topLexFreq = if (topLex != null) (lex.freq[topLex] ?: 0) else 0
+        val topLex = lex.fullWords(k, 1).firstOrNull()
+        val topLexFreq = if (topLex != null) (lex.frequency(topLex) ?: 0) else 0
         if (rl.length >= 5 && rl.endsWith("nus")) {
             val nk = Keys.rkey(rl.dropLast(3) + "nuhos")
             if (nk.isNotEmpty()) {
-                val nhHits = (lex.full[nk] ?: emptyList<String>()).take(p.nFull).toMutableList()
-                for (w in (lex.nn[Keys.nokey(nk)] ?: emptyList<String>()).take(p.nNn)) if (w !in nhHits) nhHits.add(w)
+                val nhHits = lex.fullWords(nk, p.nFull).toMutableList()
+                for (w in lex.nnWords(Keys.nokey(nk), p.nNn)) if (w !in nhHits) nhHits.add(w)
                 for (w in nhHits) {
                     if (w.endsWith("नुहोस्")) {
                         val cw = w.dropLast("नुहोस्".length) + "नुस्"
                         if (cw !in out) {
-                            val sf = lex.freq[w] ?: 0
-                            out[cw] = "lex" to max(lex.freq[cw] ?: 0, sf)
+                            val sf = lex.frequency(w) ?: 0
+                            out[cw] = "lex" to max(lex.frequency(cw) ?: 0, sf)
                         }
                     }
                 }
@@ -979,8 +995,8 @@ class HybridEngine(
                 val dirStems = direct[stemR] ?: emptyList()
                 val stems = ArrayList<String>()
                 for (w in dirStems) if (w !in stems) stems.add(w)
-                for (w in (lex.full[sk] ?: emptyList<String>()).take(p.nStem)) if (w !in stems) stems.add(w)
-                for (w in (lex.nn[Keys.nokey(sk)] ?: emptyList<String>()).take(2)) if (w !in stems) stems.add(w)
+                for (w in lex.fullWords(sk, p.nStem)) if (w !in stems) stems.add(w)
+                for (w in lex.nnWords(Keys.nokey(sk), 2)) if (w !in stems) stems.add(w)
                 val srk = Keys.rkey(sr)
                 val promoteDirect = dirStems.isNotEmpty() && stemR.length >= 3 && rl !in direct && topLexFreq < 100
                 for (st in stems) {
@@ -992,8 +1008,9 @@ class HybridEngine(
                     if (dirIdx >= 0) {
                         if (w !in out || out[w]!!.first != "direct") out[w] = "direct" to dirIdx
                     } else if (w !in out) {
-                        val sf = lex.freq[st] ?: 500
-                        out[w] = "comp" to (if (lex.freq.containsKey(w)) max(lex.freq[w]!!, sf) else sf)
+                        val sf = lex.frequency(st) ?: 500
+                        val wf = lex.frequency(w)
+                        out[w] = "comp" to (if (wf != null) max(wf, sf) else sf)
                     }
                 }
             }
@@ -1006,8 +1023,8 @@ class HybridEngine(
     internal fun comp2Cands(roman: String): LinkedHashMap<String, Pair<String, Int>> {
         val rl = roman.lowercase().filter { it in 'a'..'z' }; val out = LinkedHashMap<String, Pair<String, Int>>()
         if (rl.length < 9 || isEnglishComp2(rl)) return out
-        for (i in 3 until rl.length - 2) for (x in (lex.full[Keys.rkey(rl.substring(0, i))] ?: emptyList<String>()).take(2)) for (y in (lex.full[Keys.rkey(rl.substring(i))] ?: emptyList<String>()).take(2)) {
-            val mf = min(lex.freq[x]!!, lex.freq[y]!!)
+        for (i in 3 until rl.length - 2) for (x in lex.fullWords(Keys.rkey(rl.substring(0, i)), 2)) for (y in lex.fullWords(Keys.rkey(rl.substring(i)), 2)) {
+            val mf = min(lex.frequency(x) ?: 0, lex.frequency(y) ?: 0)
             if (mf >= COMP2_MIN_FREQ && x.length >= 2 && y.length >= 2 && (x + y) !in out && fsmOk(x + y)) out[x + y] = "comp2" to mf
         }
         return out
@@ -1026,14 +1043,15 @@ class HybridEngine(
         val mye = MYE_RE.find(n)
         if (mye != null) { // s12: खायेर -> खाएर (ties go to the standard form)
             val alt = mye.groupValues[1] + "ए" + mye.groupValues[2]
-            if ((lex.freq[alt] ?: 0) >= (lex.freq[n] ?: 0)) n = alt
+            if ((lex.frequency(alt) ?: 0) >= (lex.frequency(n) ?: 0)) n = alt
         }
-        if (n.endsWith("द्") && (lex.freq[n.dropLast(1)] ?: 0) >= 2 * (lex.freq[n] ?: 0) && (lex.freq[n.dropLast(1)] ?: 0) >= 200) n = n.dropLast(1)
+        if (n.endsWith("द्") && (lex.frequency(n.dropLast(1)) ?: 0) >= 2 * (lex.frequency(n) ?: 0) && (lex.frequency(n.dropLast(1)) ?: 0) >= 200) n = n.dropLast(1)
         if (HRU_ENDS.any { wl.endsWith(it) } && n.length >= 5 && n.contains("हरु")) n = HRU_RE.replace(n, "हरू\$1")
         if ((LONG_VOWEL_HINTS.any { wl.contains(it) } || NASAL_CLUSTER_RE.containsMatchIn(wl)) && lp > -1.8) return n
         if (wl.contains("sh") && (n.contains("श") || n.contains("ष")) && lp > -1.2) return n
-        val alt = lex.snap[Keys.hdkey(n)]
-        return if (alt != null && alt != n && lex.freq.containsKey(alt) && lex.freq[alt]!! >= p.snapMin && (lex.freq[n] ?: 0) < p.snapRatio * lex.freq[alt]!!) alt else n
+        val alt = lex.snapWord(Keys.hdkey(n))
+        val altFreq = if (alt != null) lex.frequency(alt) else null
+        return if (alt != null && alt != n && altFreq != null && altFreq >= p.snapMin && (lex.frequency(n) ?: 0) < p.snapRatio * altFreq) alt else n
     }
 
     private fun b(f: Int) = if (f >= p.fmin) p.lam * ln1p(f.toDouble()) + p.mu - (if (f <= p.genMax) p.genPen else 0.0) else p.oov
@@ -1045,7 +1063,7 @@ class HybridEngine(
             g = p.gateK * maxOf(0.0, (mx - lp) - p.gateD)
             if (bk != null && Keys.hdkey(n) == bk) g *= p.gateHm
         }
-        if (kind == "beam" && rkW != null && lex.freq.containsKey(n) && !(hasStrongLex && Keys.dkey(n) != rkW) && Keys.dkey(n) != rkW) {
+        if (kind == "beam" && rkW != null && lex.frequency(n) != null && !(hasStrongLex && Keys.dkey(n) != rkW) && Keys.dkey(n) != rkW) {
             g += 1.2 * maxOf(0.0, (mx - lp) - 2.4)
         }
         return g
@@ -1054,18 +1072,25 @@ class HybridEngine(
     /** s35 multi-word split-only shield: never fires on single-word inputs or direct full-word lexicon hits */
     private fun shield(n: String, kind: String, f: Int, pr: Double, lp: Double, mx: Double, sent: Boolean): Double {
         if (!sent || p.shTau.isNaN() || kind == "direct" || pr <= 0.0 || (mx - lp) <= p.shTau) return pr
-        val inLex = lex.freq.containsKey(n)
+        val lexFreq = lex.frequency(n)
+        val inLex = lexFreq != null
         val lock = if (p.shLock.isNaN()) 15.0 else p.shLock
-        return if ((!inLex && (kind == "comp" || kind == "comp2")) || (f < 15 && (mx - lp) > maxOf(p.shTau, 2.2) && !(inLex && (lex.freq[n] ?: 0).toDouble() >= lock))) pr * p.shAtt else pr
+        return if ((!inLex && (kind == "comp" || kind == "comp2")) || (f < 15 && (mx - lp) > maxOf(p.shTau, 2.2) && !(inLex && lexFreq.toDouble() >= lock))) pr * p.shAtt else pr
     }
 
     private fun prior(w: String, kind: String, f: Int, lp: Double, rkW: String?, hasStrongLex: Boolean): Double = when (kind) {
-        "beam" -> if (lex.freq.containsKey(w) && !(hasStrongLex && rkW != null && Keys.dkey(w) != rkW)) b(lex.freq[w]!!) else p.oov + (if (lp >= p.confLp) p.oovConf else 0.0)
+        "beam" -> {
+            val wf = lex.frequency(w)
+            if (wf != null && !(hasStrongLex && rkW != null && Keys.dkey(w) != rkW)) b(wf) else p.oov + (if (lp >= p.confLp) p.oovConf else 0.0)
+        }
         "direct" -> p.direct - p.directStep * f + (if (lp < p.dfloor) p.dfloor - lp else 0.0) // s14: a curated entry cannot be sunk by an overconfident model
         "comp2" -> b(f) - p.comp2Pen
         "lex" -> b(f)
         "lex_nn" -> b(f) - p.nnPen
-        "comp" -> if (lex.freq.containsKey(w)) b(lex.freq[w]!!) else b(f) - p.compPen
+        "comp" -> {
+            val wf = lex.frequency(w)
+            if (wf != null) b(wf) else b(f) - p.compPen
+        }
         "keep_comp" -> p.direct
         else -> 0.0
     }
@@ -1230,7 +1255,7 @@ class HybridEngine(
             val fEff = if (lang == "ne" && w == "pani" && n == "पानी" && x.kind == "direct" && x.f == 0) 1 else x.f
             var sc = if (ft != null && x.kind != "direct" && x.kind != "keep_comp") {
                 val lf = ft.logf(n)
-                l + p.ftOff + (if (!lf.isNaN()) p.ftLam * lf else if (x.kind == "comp" && x.f >= p.ftCmin) p.ftCmp else p.ftUnk) + (if (lex.freq.containsKey(n)) p.ftLex else 0.0) - p.ftGate * maxOf(0.0, gmx - l - p.ftGap)
+                l + p.ftOff + (if (!lf.isNaN()) p.ftLam * lf else if (x.kind == "comp" && x.f >= p.ftCmin) p.ftCmp else p.ftUnk) + (if (lex.frequency(n) != null) p.ftLex else 0.0) - p.ftGate * maxOf(0.0, gmx - l - p.ftGap)
             } else {
                 // inside a sentence a curated entry leaves room for the context scorer
                 val pr = prior(n, x.kind, fEff, l, rkW, hasStrongLex) + (if (sent && x.kind == "direct") p.directSent - p.direct else 0.0)
@@ -1364,7 +1389,7 @@ class HybridEngine(
                 i !in enIdx && isWord(t) -> {
                     val r = rankWord(t, 5, lang, sent); ranked[segs.size] = r
                     val o = r.firstOrNull()?.first ?: t
-                    segs.add(Seg(t, o, true, listOf(o) + r.map { it.first }.filter { it != o }, !lex.freq.containsKey(o)))
+                    segs.add(Seg(t, o, true, listOf(o) + r.map { it.first }.filter { it != o }, lex.frequency(o) == null))
                 }
                 NUM_RE.matches(t) && lang == "ne" -> segs.add(Seg(t, t.map { if (it.isDigit()) "०१२३४५६७८९"[it - '0'] else it }.joinToString(""), false))
                 t == "." -> {
@@ -1494,7 +1519,7 @@ class HybridEngine(
             var bi = 0; for (j in 1 until cs.size) if (sc[j] > sc[bi]) bi = j
             val g = segs[i]
             if (cs[bi].first != g.out) {
-                g.out = cs[bi].first; g.alts = listOf(g.out) + cands.map { it.first }.filter { it != g.out }; g.low = !lex.freq.containsKey(g.out)
+                g.out = cs[bi].first; g.alts = listOf(g.out) + cands.map { it.first }.filter { it != g.out }; g.low = lex.frequency(g.out) == null
                 cClone = null; cJn = null; cSeq = null
             }
         }
@@ -1532,7 +1557,7 @@ class HybridEngine(
 
     /** subject-verb agreement (हामी ..छौं / तिमी ..छौ / म ..एँ), म/मा, कि vs की and the other s14 spelling rules (mirrors Transliterator._agree) */
     private fun agree(segs: List<Seg>) {
-        val F = lex.freq
+        fun freqOf(w: String): Int = lex.frequency(w) ?: 0
         var subj: String? = null; var teach = false; var lastSubj = -9
         for ((i, g) in segs.withIndex()) {
             var t = g.out
@@ -1568,12 +1593,12 @@ class HybridEngine(
             if (t in reset) { if (nextOut(segs, i) !in notSubjNext) subj = null; continue }
             if (subj == "1p" && (t.endsWith("छौ") || t.endsWith("यौ") || t.endsWith("ेनौ"))) g.out = t + "ँ"
             else if (subj == "2" && (t.endsWith("छौं") || t.endsWith("यौं") || t.endsWith("ेनौं") || t.endsWith("छौँ") || t.endsWith("यौँ") || t.endsWith("ेनौँ"))) g.out = t.dropLast(1)
-            else if (subj == "1s" && t.endsWith("ए") && (F[t] ?: 0) >= 3 && (F[t + "ँ"] ?: 0) >= 1) g.out = t + "ँ"
-            else if ((subj == "1s" || nextMa(segs, i)) && t.length >= 3 && t.endsWith("े") && t != "ले" && (F[t + "ँ"] ?: 0) >= 1 &&
-                (!t.endsWith("ने") || (t[t.length - 3] != '्' && (F[t] ?: 0) < 50))
+            else if (subj == "1s" && t.endsWith("ए") && freqOf(t) >= 3 && freqOf(t + "ँ") >= 1) g.out = t + "ँ"
+            else if ((subj == "1s" || nextMa(segs, i)) && t.length >= 3 && t.endsWith("े") && t != "ले" && freqOf(t + "ँ") >= 1 &&
+                (!t.endsWith("ने") || (t[t.length - 3] != '्' && freqOf(t) < 50))
             ) g.out = t + "ँ" // s14: देखे -> देखेँ, भागे म -> भागेँ म
             else if (subj == "1s" && t.length >= 3 && t.endsWith("थे")) g.out = t + "ँ" // s14: बस्थे -> बस्थेँ
-            else if (subj == "1s" && t.endsWith("ये") && (F[t.dropLast(2) + "एँ"] ?: 0) >= 20) g.out = t.dropLast(2) + "एँ"
+            else if (subj == "1s" && t.endsWith("ये") && freqOf(t.dropLast(2) + "एँ") >= 20) g.out = t.dropLast(2) + "एँ"
             if (t == "की" || t == "कि") {
                 val prev = prevOf(segs, i); val nx = nextOut(segs, i)
                 val validPrev = prev.isNotEmpty() && prev !in clauseBreakPunct && prev !in particles && prev !in join && kiVerb.none { prev.endsWith(it) }
@@ -1644,7 +1669,7 @@ class HybridEngine(
         val sent = segs.any { it.word || (freqTab != null && it.out.any { c -> c.isDigit() || c in 'a'..'z' || c in 'A'..'Z' }) }
         val first = rankWord(roman, 12, "ne", sent)
         if (first.isEmpty()) return Suggestion(emptyList(), BooleanArray(0))
-        segs.add(Seg(roman, first[0].first, true, first.map { it.first }, !lex.freq.containsKey(first[0].first)))
+        segs.add(Seg(roman, first[0].first, true, first.map { it.first }, lex.frequency(first[0].first) == null))
         val rk = HashMap<Int, TlmRanked>(); rk[i] = first
         if (byakaran) {
             if ((sent || freqTab == null) && ctx != null && (rk[i]?.size ?: 0) >= 2) ctxPass(segs, rk)
