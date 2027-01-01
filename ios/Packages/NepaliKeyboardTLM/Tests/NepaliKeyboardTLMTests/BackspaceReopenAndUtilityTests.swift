@@ -109,12 +109,12 @@ final class BackspaceReopenAndUtilityTests: XCTestCase {
         XCTAssertEqual(sink.text, "नमश्ते ")
         XCTAssertFalse(composer.isComposing)
 
-        // Tapping Backspace deletes the trailing space and reopens "namaste"
-        XCTAssertTrue(composer.handleBackspace(in: sink))
-        XCTAssertEqual(sink.text, "नमश्ते")
+        // Tapping Backspace reverts the commit, restoring "namaste" and the original suggestion chips
+        XCTAssertFalse(composer.handleBackspace(in: sink))
+        XCTAssertEqual(sink.text, "नमस्ते")
         XCTAssertEqual(composer.romanBuffer, "namaste")
-        XCTAssertEqual(composer.displayedText, "नमश्ते")
-        XCTAssertEqual(composer.chips.map(\.text), ["namaste", "नमश्ते"])
+        XCTAssertEqual(composer.displayedText, "नमस्ते")
+        XCTAssertEqual(composer.chips.map(\.text), ["namaste", "नमस्ते", "नमश्ते"])
     }
 
     func testBackspaceAfterLiteralKeepLatinCommitReopensAsLiteralPrimary() {
@@ -133,11 +133,10 @@ final class BackspaceReopenAndUtilityTests: XCTestCase {
         composer.commitPrimary(trailing: " ", in: sink)
         XCTAssertEqual(sink.text, "ok ")
 
-        XCTAssertTrue(composer.handleBackspace(in: sink))
+        XCTAssertFalse(composer.handleBackspace(in: sink))
         XCTAssertEqual(composer.romanBuffer, "ok")
         XCTAssertEqual(composer.displayedText, "ok")
         XCTAssertTrue(composer.keepsLatinCurrent)
-        XCTAssertEqual(composer.chips.count, 1)
         XCTAssertTrue(composer.chips[0].isLiteral)
         XCTAssertTrue(composer.chips[0].isPrimaryPick)
     }
@@ -200,22 +199,22 @@ final class BackspaceReopenAndUtilityTests: XCTestCase {
         composer.commitPrimary(trailing: " ", in: sink)
         XCTAssertEqual(sink.text, "नेपालमा ")
 
-        // Tap Backspace once: deletes trailing space and reopens "मा" ("ma")
-        XCTAssertTrue(composer.handleBackspace(in: sink))
-        XCTAssertEqual(sink.text, "नेपालमा")
+        // Tap Backspace once: reverts Padayog join, restoring space and reopening "मा" ("ma")
+        XCTAssertFalse(composer.handleBackspace(in: sink))
+        XCTAssertEqual(sink.text, "नेपाल मा")
         XCTAssertEqual(composer.romanBuffer, "ma")
         XCTAssertEqual(composer.displayedText, "मा")
-        XCTAssertEqual(composer.leftContext(from: sink), "नेपाल")
+        XCTAssertEqual(composer.leftContext(from: sink), "नेपाल ")
 
-        // Tap Backspace again: deletes 'a', leaving "नेपालm"
+        // Tap Backspace again: deletes 'a', leaving "नेपाल m"
         XCTAssertTrue(composer.handleBackspace(in: sink))
         XCTAssertEqual(composer.romanBuffer, "m")
-        XCTAssertEqual(sink.text, "नेपालm")
+        XCTAssertEqual(sink.text, "नेपाल m")
 
-        // Tap Backspace again: clears "m", leaving "नेपाल"
+        // Tap Backspace again: clears "m", leaving "नेपाल "
         XCTAssertFalse(composer.handleBackspace(in: sink))
         XCTAssertFalse(composer.isComposing)
-        XCTAssertEqual(sink.text, "नेपाल")
+        XCTAssertEqual(sink.text, "नेपाल ")
     }
 
     func testResetStateAndCursorMoveClearCommitHistory() {
