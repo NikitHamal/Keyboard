@@ -606,6 +606,8 @@ private val SAK_RE = Regex("^सक(ेको|ेका|्यो|ियो|े�
 private val PAR_TAIL_RE = Regex("(्न|ान|उन)$")
 private val PARA_RE = Regex("^paraa?$")
 private val NORM_RUN_RE = Regex("([a-zA-Z])\\1{2,}")
+private val NORM_NON_TRAIL_RUN_RE = Regex("([a-zA-Z])\\1{2,}(?!\\1)[a-zA-Z]")
+private val TRAIL_VV_RE = Regex("([aeiou])\\1$")
 private val ALT_YE_RE = Regex("^ye(?=[a-z]{2})")
 private val ALT_TE_RE = Regex("^te(?=[sht])")
 private val ALT_VH_RE = Regex("vh?")
@@ -732,6 +734,11 @@ private fun isEnglishVWord(w: String): Boolean {
 
 private fun isEnglishComp2(rl: String): Boolean = EN_COMP2_SUFFIXES.any { rl.endsWith(it) }
 
+/** Cap 3+ repeated ASCII letter runs to two characters to preserve Nepali digraphs/geminates (aaako -> aako, pakkka -> pakka). */
+fun normRoman2(w: String): String = NORM_RUN_RE.replace(w, "$1$1")
+
+private fun hasNonTrailingRun3(w: String): Boolean = NORM_NON_TRAIL_RUN_RE.containsMatchIn(w)
+
 /** s14 chat conventions (ye->ya, te->tya, v->bh, -ey->-e, eo->yo, 6->chh/chha, -Cw->-Ca, digit-suffix) so the model can score words typed the way people text. */
 fun altRoman(w: String): String {
     val numMatch = NEPALI_NUM_WORD_RE.matchEntire(w)
@@ -750,6 +757,9 @@ fun altRoman(w: String): String {
         a = ALT_SIX_RE.replace(a, "chh")
         a = ALT_SIX_N_RE.replace(a, "chha")
         a = ALT_SIX_TRAIL_RE.replace(a, "$1chha")
+    }
+    if (a.length >= 3 && TRAIL_VV_RE.containsMatchIn(a)) {
+        a = a.dropLast(1)
     }
     if (a.length >= 4) {
         a = ALT_TE_RE.replace(ALT_YE_RE.replace(a, "ya"), "tya")
@@ -1036,7 +1046,20 @@ class HybridEngine(
      */
     @Synchronized
     fun rankWord(roman: String, topn: Int = 5, lang: String = "ne", sent: Boolean = false): TlmRanked {
-        val w = normRoman(roman.lowercase())
+        val rl = roman.lowercase()
+        val w1 = normRoman(rl)
+        val w2 = normRoman2(rl)
+        var w = w1
+        var elongAlt: String? = null
+        if (w2 != w1 && lang == "ne") {
+            if ((direct.containsKey(w2) && !direct.containsKey(w1)) || (!direct.containsKey(w1) && hasNonTrailingRun3(rl))) {
+                w = w2
+                elongAlt = w1
+            } else {
+                w = w1
+                elongAlt = w2
+            }
+        }
         if (lang == "ne") {
             val sp = splitNepaliNumSuf(w)
             if (sp != null) {
@@ -1054,18 +1077,18 @@ class HybridEngine(
                 if (a != w) return rankWord(a, topn, lang, sent)
             }
         }
-        val ck = cacheKey(lang, sent, w)
+        val ck = if (elongAlt != null) "${cacheKey(lang, sent, w)}|$elongAlt" else cacheKey(lang, sent, w)
         val hit = cache[ck]
         if (hit != null) return hit.take(topn)
-        val precomputed = if (lang == "ne" && keepStemSplit(w) == null) prefixes?.lookup(w, sent) else null
-        val res = precomputed ?: rank(w, lang, sent)
+        val precomputed = if (lang == "ne" && elongAlt == null && keepStemSplit(w) == null) prefixes?.lookup(w, sent) else null
+        val res = precomputed ?: rank(w, lang, sent, elongAlt)
         cache[ck] = res
         return res.take(topn)
     }
 
-    private fun rank(w: String, lang: String, sent: Boolean): TlmRanked {
+    private fun rank(w: String, lang: String, sent: Boolean, elongAlt: String? = null): TlmRanked {
         val e = neural.encode(w, lang)
-        var ea: Any? = null
+        val activeAlts = ArrayList<Pair<String, Any>>()
         val pool = LinkedHashMap<String, E>()
         var mx = -1e9
         var forceBeam = false
@@ -1077,18 +1100,33 @@ class HybridEngine(
                 val names = pool.keys.filter { pool[it]!!.lp == null }
                 if (names.isNotEmpty()) neural.score(e, names).forEachIndexed { i, s -> pool[names[i]]!!.lp = s.toDouble() }
             }
-            // s14 informal-typing view (v->bh, ye->ya, te->tya): candidates from both views, lp = max(lp(w), lp(alt) - alt_pen)
-            var alt: String? = null
+            // s14 informal-typing & elongation views: candidates from all views, lp = max(lp(w), lp(alt) - alt_pen)
+            val altViews = ArrayList<String>()
             if (lang == "ne") {
+                if (elongAlt != null && elongAlt != w) altViews.add(elongAlt)
                 val a = altRoman(w)
-                if (a != w) { alt = a; ea = neural.encode(a, lang) }
+                val isDirectTrailVv = direct.containsKey(w) && w.length >= 3 && TRAIL_VV_RE.containsMatchIn(w) && a == w.dropLast(1)
+                if (a != w && !isDirectTrailVv && a !in altViews) altViews.add(a)
             }
-            if (alt != null && ea != null) {
-                for ((n, kf) in lexCands(alt)) if (n !in pool) pool[n] = E(kf.first, kf.second, if (kf.first == "keep_comp") 0.0 else null)
+            if (altViews.isNotEmpty()) {
+                for (av in altViews) {
+                    for ((n, kf) in lexCands(av)) if (n !in pool) pool[n] = E(kf.first, kf.second, if (kf.first == "keep_comp") 0.0 else null)
+                    (direct[av] ?: emptyList()).forEachIndexed { pos, n ->
+                        if (n !in pool) pool[n] = E("direct", pos, null)
+                    }
+                }
                 val nul = pool.keys.filter { pool[it]!!.lp == null }
                 if (nul.isNotEmpty()) neural.score(e, nul).forEachIndexed { i, s -> pool[nul[i]]!!.lp = s.toDouble() }
-                val all = pool.keys.filter { pool[it]!!.kind != "keep_comp" }
-                if (all.isNotEmpty()) neural.score(ea!!, all).forEachIndexed { i, s -> val v = pool[all[i]]!!; v.lp = max(v.lp ?: -1e9, s.toDouble() - p.altPen) }
+                var mxAlt = -1e9
+                for (v in pool.values) mxAlt = max(mxAlt, v.lp ?: -1e9)
+                for (av in altViews) {
+                    if (pool.isEmpty() || mxAlt < -p.altPen || direct.containsKey(av)) {
+                        val ea = neural.encode(av, lang)
+                        activeAlts.add(av to ea)
+                        val all = pool.keys.filter { pool[it]!!.kind != "keep_comp" }
+                        if (all.isNotEmpty()) neural.score(ea, all).forEachIndexed { i, s -> val v = pool[all[i]]!!; v.lp = max(v.lp ?: -1e9, s.toDouble() - p.altPen) }
+                    }
+                }
             }
             for (v in pool.values) mx = max(mx, v.lp ?: -1e9)
             val thr = if (sent && !p.shBeam.isNaN()) max(p.beamThr, p.shBeam) else p.beamThr
@@ -1105,14 +1143,14 @@ class HybridEngine(
                 for ((n, lp) in neural.beam(e, p.k)) {
                     val x = pool[n]
                     if (x != null) {
-                        x.lp = if (alt != null) max(x.lp ?: -1e9, lp.toDouble()) else lp.toDouble()
+                        x.lp = if (activeAlts.isNotEmpty()) max(x.lp ?: -1e9, lp.toDouble()) else lp.toDouble()
                     } else if (fsmOk(n)) {
                         pool[n] = E("beam", 0, lp.toDouble()); addW.add(n)
                     }
                 }
-                if (alt != null && ea != null) {
+                for ((_, ea) in activeAlts) {
                     val addA = ArrayList<String>()
-                    for ((n, lp) in neural.beam(ea!!, p.k)) {
+                    for ((n, lp) in neural.beam(ea, p.k)) {
                         val x = pool[n]
                         if (x != null) {
                             x.lp = max(x.lp ?: -1e9, lp.toDouble() - p.altPen)
@@ -1121,11 +1159,11 @@ class HybridEngine(
                         }
                     }
                     if (addA.isNotEmpty()) neural.score(e, addA).forEachIndexed { i, s -> val v = pool[addA[i]]!!; v.lp = max(v.lp ?: -1e9, s.toDouble()) }
-                    if (addW.isNotEmpty()) neural.score(ea!!, addW).forEachIndexed { i, s -> val v = pool[addW[i]]!!; v.lp = max(v.lp ?: -1e9, s.toDouble() - p.altPen) }
+                    if (addW.isNotEmpty()) neural.score(ea, addW).forEachIndexed { i, s -> val v = pool[addW[i]]!!; v.lp = max(v.lp ?: -1e9, s.toDouble() - p.altPen) }
                 }
             }
         } finally {
-            neural.releaseEnc(ea)
+            for ((_, ea) in activeAlts) neural.releaseEnc(ea)
             neural.releaseEnc(e)
         }
         // Both sentence modes can reuse this exact pool only when they agree on whether to run beam search.
@@ -1594,13 +1632,24 @@ class HybridEngine(
         return Suggestion(words, joins)
     }
 
+    private fun inKeepNorm(k: String): Boolean {
+        if (k.isEmpty()) return false
+        if (k in activeKeep) return true
+        val n1 = normRoman(k)
+        if (n1 != k) {
+            if (n1 in activeKeep) return true
+            val n2 = normRoman2(k)
+            if (n2 != n1 && n2 in activeKeep) return true
+        }
+        return false
+    }
+
     /** English/technical tokens (email, app, NEB ...) and English contractions/possessives stay Latin: the literal chip leads for these. */
     fun keepsLatin(t: String): Boolean {
         val k = t.replace('\u2019', '\'').lowercase().trimEnd('\'')
-        if (k in activeKeep) return true
+        if (inKeepNorm(k)) return true
         if ('-' in k) {
-            val stripped = k.replace("-", "")
-            if (stripped.isNotEmpty() && stripped in activeKeep) return true
+            if (inKeepNorm(k.replace("-", ""))) return true
         }
         if ('\'' in k && EN_CONTRACTION_RE.matches(k)) return true
         if (t.length >= 2 && t == t.uppercase() && t.any { it in 'A'..'Z' }) {
