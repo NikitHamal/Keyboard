@@ -285,7 +285,8 @@
 
     <!-- Privacy -->
     <string name="privacy_title">Your data</string>
-    <string name="privacy_no_internet">Typing, suggestions, writing tools, and voice recognition all run on your phone with zero telemetry. Internet access is used only if you choose to download the optional Nepali voice model once.</string>
+    <string name="privacy_no_internet">Typing, suggestions, writing tools, and voice recognition all run on your phone with zero telemetry. Internet access is used only over HTTPS if you choose to download the optional Nepali voice model once from Hugging Face.</string>
+    <string name="privacy_no_internet_offline">This offline build has zero network permissions—Android verifies it cannot access the internet. Typing, suggestions, writing tools, handwriting, and voice recognition all run 100%% on this device. Voice models can be imported locally from files.</string>
     <string name="privacy_on_device">Stored on this device</string>
     <string name="privacy_no_retention">Saved words, learned spellings, clipboard history and recent emoji stay here. Practice text is discarded when you leave.</string>
     <string name="privacy_secure_fields">Suggestions, learning and clipboard capture are off in password and other sensitive fields.</string>
@@ -434,4 +435,17 @@
     <string name="voice_keep_english_chip_off">EN: Off</string>
     <string name="voice_revert_to_nepali">Revert to Nepali</string>
     <string name="voice_restore_english">Restore English</string>
+    <string name="home_privacy_offline">Zero network access</string>
+    <string name="home_privacy_detail_offline">Offline build with no internet permission.</string>
+    <string name="voice_settings_summary_offline">Offline Nepali voice model, local file import and storage</string>
+    <string name="voice_model_status_not_installed">Not installed yet. Import model.q8_0.gguf from your device.</string>
+    <string name="voice_accuracy_status_not_installed">Not installed yet. Import aed.q8_0.gguf from your device.</string>
+    <string name="voice_model_import_action">Import local file (model.q8_0.gguf)</string>
+    <string name="voice_accuracy_import_action">Import local file (aed.q8_0.gguf)</string>
+    <string name="voice_model_importing">Importing and verifying file… %1$s</string>
+    <string name="voice_model_imported">Voice model imported and verified</string>
+    <string name="voice_accuracy_imported">Accuracy boost imported and verified</string>
+    <string name="voice_import_error_integrity">File verification failed. Please select an unmodified %1$s file.</string>
+    <string name="voice_import_error_read">Could not read the selected file. Please try again.</string>
+    <string name="voice_offline_panel_body">Voice model not installed. Import model.q8_0.gguf in Settings to enable offline voice typing.</string>
 </resources>

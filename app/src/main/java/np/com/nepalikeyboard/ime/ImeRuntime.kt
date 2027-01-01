@@ -369,6 +369,40 @@ class ImeRuntime private constructor(
         isCancelled = isCancelled,
     )
 
+    /** Imports and SHA-256 verifies a local `model.q8_0.gguf` selected via Storage Access Framework. */
+    fun importAsrModel(
+        uri: android.net.Uri,
+        onProgress: (copiedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+        isCancelled: () -> Boolean = { false },
+    ): java.io.File {
+        cancelVoiceModelDownload()
+        val file = np.com.nepalikeyboard.asr.AsrModelStore.importModelFromUri(
+            context = context,
+            uri = uri,
+            onProgress = onProgress,
+            isCancelled = isCancelled,
+        )
+        markAsrReloadPending()
+        return file
+    }
+
+    /** Imports and SHA-256 verifies a local `aed.q8_0.gguf` selected via Storage Access Framework. */
+    fun importAedModel(
+        uri: android.net.Uri,
+        onProgress: (copiedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+        isCancelled: () -> Boolean = { false },
+    ): java.io.File {
+        cancelAedModelDownload()
+        val file = np.com.nepalikeyboard.asr.AsrModelStore.importAedFromUri(
+            context = context,
+            uri = uri,
+            onProgress = onProgress,
+            isCancelled = isCancelled,
+        )
+        markAsrReloadPending()
+        return file
+    }
+
     /** Marks a streaming ASR session as active so the engine is never closed mid-dictation. */
     fun onAsrSessionStarted() {
         asrHolder.onSessionStarted()

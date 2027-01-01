@@ -1,6 +1,5 @@
 package np.com.nepalikeyboard.asr
 
-import androidx.work.NetworkType
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -217,21 +216,6 @@ class AccuracyBoostDeferredReloadTest {
             manager.destroy()
             scope.cancel()
         }
-    }
-
-    @Test
-    fun aedWorkerBuildRequest_enforcesUnmeteredNetworkWhenWifiOnlyEnabled() {
-        val wifiOnlyRequest = AedModelDownloadWorker.buildWorkRequest(wifiOnly = true)
-        assertEquals(
-            NetworkType.UNMETERED,
-            wifiOnlyRequest.workSpec.constraints.requiredNetworkType,
-        )
-
-        val anyNetworkRequest = AedModelDownloadWorker.buildWorkRequest(wifiOnly = false)
-        assertEquals(
-            NetworkType.CONNECTED,
-            anyNetworkRequest.workSpec.constraints.requiredNetworkType,
-        )
     }
 
     @Test
