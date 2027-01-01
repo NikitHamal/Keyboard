@@ -4,6 +4,7 @@ import NepaliKeyboardTLM
 struct EmojiKeyboardView: View {
     let selectedCategory: EmojiCategory
     let recentEmojis: [String]
+    let lettersButtonLabel: String
     let palette: KeyboardTheme.Palette
     let metrics: KeyboardMetrics
     let onSelectCategory: (EmojiCategory) -> Void
@@ -32,8 +33,10 @@ struct EmojiKeyboardView: View {
             VStack(spacing: 0) {
                 emojiGridArea
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .accessibilityHidden(skinToneTarget != nil)
 
                 bottomBar
+                    .accessibilityHidden(skinToneTarget != nil)
             }
 
             if let target = skinToneTarget {
@@ -100,7 +103,7 @@ struct EmojiKeyboardView: View {
                 skinToneTarget = nil
                 onReturnToLetters()
             } label: {
-                Text("ABC")
+                Text(lettersButtonLabel)
                     .font(.system(size: metrics.functionKeyFontSize, weight: .semibold))
                     .foregroundStyle(palette.keyText)
                     .lineLimit(1)
@@ -169,8 +172,12 @@ struct EmojiKeyboardView: View {
                 .onTapGesture {
                     skinToneTarget = nil
                 }
+                .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Dismiss skin tone picker")
                 .accessibilityAddTraits(.isButton)
+                .accessibilityAction {
+                    skinToneTarget = nil
+                }
 
             HStack(spacing: metrics.isCompactHeight ? 2 : 4) {
                 ForEach(variants, id: \.self) { variant in
@@ -212,6 +219,8 @@ struct EmojiKeyboardView: View {
             .accessibilityLabel("Skin tone variants")
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
     }
 }
 
