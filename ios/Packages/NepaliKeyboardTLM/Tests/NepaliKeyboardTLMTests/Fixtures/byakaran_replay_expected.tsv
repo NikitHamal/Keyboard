@@ -234,7 +234,7 @@
 तपाईं 	ka	[का, क, ख, खा, क्या, को]	[true, false, false, false, false, true]
 तपाईं 	kah	[का, कह, कः, क, काह, कहा]	[true, false, false, false, false, false]
 तपाईं 	kaha	[कहाँ, कहा, कह, काहा, क, कः]	[false, false, false, false, false, false]
-तपाईं 	kahaa	[कहा, कहाँ, कह, कः, कहां, कहना]	[false, false, false, false, false, false]
+तपाईं 	kahaa	[कहाँ, कहा, कह, कः, कहां, कहना]	[false, false, false, false, false, false]
 तपाईं 	kahaan	[कहाँ, कहां, काहाँ, कहा, कह, कहाँन]	[false, false, false, false, false, false]
 तपाईं कहाँ 	b	[वि, बी, बीबी, बिबी, वी, ब]	[false, false, false, false, false, false]
 तपाईं कहाँ 	ba	[बा, ब, वा, व, भा, भ]	[false, false, false, false, false, false]
