@@ -665,6 +665,11 @@ private fun isWs(s: String): Boolean {
 
 private fun isDeva(c: Char) = c in '\u0900'..'\u097F'
 private fun isDevl(c: Char) = c in '\u0900'..'\u0963' || c in '\u0971'..'\u097F'
+private val NE_ABBREV = setOf("डा", "प्रा", "ई", "रू", "रु", "सं", "पं", "नं", "पृ", "स्व")
+private val DOTTED_DEVL_RE = Regex("^[\\u0900-\\u0963\\u0971-\\u097F]+(?:\\.[\\u0900-\\u0963\\u0971-\\u097F]+)+$")
+
+private fun isNepaliAbbrev(run: String): Boolean =
+    run.isNotEmpty() && (run in NE_ABBREV || DOTTED_DEVL_RE.matches(run))
 
 /** s14 informal typing: collapse 3+ repeated ASCII letter runs to one character (paraaaa -> para, merooo -> mero). */
 fun normRoman(w: String): String = NORM_RUN_RE.replace(w, "$1")
@@ -1127,7 +1132,8 @@ class HybridEngine(
                 NUM_RE.matches(t) && lang == "ne" -> segs.add(Seg(t, t.map { if (it.isDigit()) "०१२३४५६७८९"[it - '0'] else it }.joinToString(""), false))
                 t == "." -> {
                     val nxt = toks.getOrElse(i + 1) { "" }; val prev = prevOf(segs, segs.size)
-                    segs.add(Seg(t, if ((nxt.isEmpty() || isWs(nxt)) && prev.isNotEmpty() && isDeva(prev.last())) "।" else t, false))
+                    val isDanda = (nxt.isEmpty() || isWs(nxt)) && prev.isNotEmpty() && isDevl(prev.last()) && !isNepaliAbbrev(prevNonWsRun(segs))
+                    segs.add(Seg(t, if (isDanda) "।" else t, false))
                 }
                 else -> segs.add(Seg(t, t, false))
             }
@@ -1261,6 +1267,15 @@ class HybridEngine(
     private fun prevOf(segs: List<Seg>, i: Int): String {
         for (j in i - 1 downTo 0) { val o = segs[j].out; if (o.contains('\n')) return ""; if (!isWs(o)) return o }
         return ""
+    }
+
+    private fun prevNonWsRun(segs: List<Seg>): String {
+        var start = segs.size
+        while (start > 0 && segs[start - 1].out.isNotEmpty() && !isWs(segs[start - 1].out)) start--
+        if (start == segs.size) return ""
+        val sb = StringBuilder()
+        for (j in start until segs.size) sb.append(segs[j].out)
+        return sb.toString()
     }
 
     private fun nextOut(segs: List<Seg>, i: Int): String {
