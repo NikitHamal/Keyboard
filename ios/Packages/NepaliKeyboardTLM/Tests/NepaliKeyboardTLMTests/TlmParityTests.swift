@@ -2052,6 +2052,28 @@ final class TlmParityTests: XCTestCase {
         XCTAssertEqual(try engine.transliterate("2026"), "२०२६")
     }
 
+    func testDandaDevlAndNepaliAbbreviationGuards() async throws {
+        let engine = try await TlmLoader.load(from: Self.assetsDirURL()).engine
+
+        // Devanagari numbered lists
+        XCTAssertEqual(try engine.transliterate("१. पहिलो बुँदा २. दोस्रो बुँदा"), "१. पहिलो बुँदा २. दोस्रो बुँदा")
+        // ASCII numbered lists with Devanagari digits
+        XCTAssertEqual(try engine.transliterate("1. pahilo kura 2. dosro kura"), "१. पहिलो कुरा २. दोस्रो कुरा")
+        // Single-token Nepali abbreviations
+        for abbrev in ["डा.", "प्रा.", "ई.", "रू.", "रु.", "सं.", "पं.", "नं.", "पृ.", "स्व."] {
+            XCTAssertEqual(try engine.transliterate(abbrev), abbrev, "Expected abbreviation '\(abbrev)' to keep period")
+        }
+        XCTAssertEqual(try engine.transliterate("डा. शर्मा"), "डा. शर्मा")
+        // Dotted Devanagari initialisms
+        XCTAssertEqual(try engine.transliterate("वि.सं."), "वि.सं.")
+        XCTAssertEqual(try engine.transliterate("वि.सं. २०८०"), "वि.सं. २०८०")
+        XCTAssertEqual(try engine.transliterate("ने.क.पा."), "ने.क.पा.")
+        // Standard sentence-final periods (including spaced period)
+        XCTAssertEqual(try engine.transliterate("म घर जान्छु."), "म घर जान्छु।")
+        XCTAssertEqual(try engine.transliterate("ghar ."), "घर ।")
+        XCTAssertEqual(try engine.transliterate("ghar\n."), "घर\n.")
+    }
+
     private static func legacyRkeyReference(_ r: String) -> String {
         let rcl: [(String, String)] = [
             ("kshy", "C"), ("ksh", "C"), ("chh", "C"), ("ch", "C"), ("gny", "J"), ("gy", "J"), ("jny", "J"), ("jn", "J"),
