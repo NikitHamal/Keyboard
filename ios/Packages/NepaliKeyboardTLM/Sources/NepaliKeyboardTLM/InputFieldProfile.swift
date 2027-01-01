@@ -271,6 +271,11 @@ public struct InputFieldProfile: Equatable, Hashable, Sendable {
         !isSecureTextEntry && !keyboardType.suppressesEnglishPredictions && autocorrectionType != .no
     }
 
+    /// True when automatic English spelling replacement is permitted for both the active field and user preference.
+    public func allowsEnglishAutoCorrection(preferenceEnabled: Bool) -> Bool {
+        preferenceEnabled && allowsEnglishPredictions
+    }
+
     /// Contextual Return key descriptor derived from `returnKeyType`.
     public var returnKeyDescriptor: ReturnKeyDescriptor {
         returnKeyType.descriptor

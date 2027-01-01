@@ -399,7 +399,29 @@ struct KeyboardRootView: View {
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    if viewModel.showPasteChip {
+                    if let revert = viewModel.pendingAutoCorrectRevert, !viewModel.isSecureTextEntry {
+                        Button {
+                            viewModel.undoLastAutoCorrection()
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "arrow.uturn.backward")
+                                    .font(.system(size: max(12, metrics.chipFontSize - 2), weight: .semibold))
+                                Text("\"\(revert.originalWord)\"")
+                                    .font(.system(size: metrics.chipFontSize, weight: .medium))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
+                            }
+                            .padding(.horizontal, metrics.isRegularPad ? 14 : 12)
+                            .padding(.vertical, metrics.isCompactHeight ? 4 : 6)
+                            .foregroundStyle(palette.keyText)
+                            .background(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(palette.chipBackground)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Undo auto-correction to \(revert.originalWord)")
+                    } else if viewModel.showPasteChip {
                         PasteControlView(
                             style: .chip(isCompactHeight: metrics.isCompactHeight),
                             palette: palette,
@@ -748,6 +770,17 @@ struct KeyboardRootView: View {
                     metrics: metrics,
                     label: \.displayName,
                     onSelect: { viewModel.setTheme($0) }
+                )
+
+                settingsToggleCard(
+                    title: "Auto-Correction",
+                    subtitle: "(English spelling & contractions)",
+                    isOn: Binding(
+                        get: { viewModel.autoCorrectionEnabled },
+                        set: { viewModel.setAutoCorrectionEnabled($0) }
+                    ),
+                    palette: palette,
+                    verticalPadding: cardVerticalPadding
                 )
 
                 settingsToggleCard(
