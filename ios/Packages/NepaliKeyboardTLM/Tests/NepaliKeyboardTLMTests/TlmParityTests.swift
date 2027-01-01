@@ -2284,4 +2284,24 @@ final class TlmParityTests: XCTestCase {
             XCTAssertEqual(sentTop, expected, "Sentence-mode mismatch for \(roman)")
         }
     }
+
+    func testLayer3MaAndKiDisambiguation() async throws {
+        let engine = try await TlmLoader.load(from: Self.assetsDirURL(), usePrefixes: false).engine
+        let cases: [(String, String)] = [
+            ("thau haru ma gaye", "ठाउँहरूमा गए"),
+            ("kura haru ma dhyan deu", "कुराहरूमा ध्यान देऊ"),
+            ("2100 samma ma PM huna saknu hunchha", "२१०० सम्म मा PM हुन सक्नुहुन्छ"),
+            ("QR ma ki Cash ma?", "QR मा कि क्यासमा?"),
+            ("chiya ki coffee?", "चिया कि कफी?"),
+            ("aaja ki bholi?", "आज कि भोलि?"),
+            ("ramro ki naramro?", "राम्रो कि नराम्रो?"),
+            ("ram ki aama", "रामकी आमा"),
+            ("16 barsa ki thiin", "१६ वर्षकी थिइन्"),
+            ("uslai ma bhanchhu", "उसलाई म भन्छु"),
+            ("sathi haru ma lai", "साथीहरू मलाई"),
+        ]
+        for (roman, expected) in cases {
+            XCTAssertEqual(try engine.transliterate(roman), expected, "Expected \(roman) -> \(expected)")
+        }
+    }
 }

@@ -1122,6 +1122,8 @@ public final class HybridEngine {
     private let verbish: [String] = ["छु", "छ", "छौं", "छौँ", "छौ", "छन्", "यो", "एँ", "ए", "ये", "यौ", "यौं", "यौँ", "एको", "थियो", "हुन्छ", "ेर", "दै", "ने", "ला", "ली", "इन्", "इयो", "ेँ", "होस्", "नुस्", "नुभयो", "नुहुन्छ", "काले", "एपछि", "सकेपछि"]
     private let particles: Set<String> = ["र", "तर", "कि", "अनि", "भने", "जब", "अब", "त", "नि", "पनि", "के", "कसरी", "किन", "भोलि", "आज", "हिजो", "अहिले", "फेरि", "चाहिँ", "बिना", "लागि", "त्यसैले", "किनभने", "किनकि", "जसले", "तैपनि", "अर्थात्", "पछि", "अगाडि", "अघि", "गर्दा", "हुँदा", "भनेर"]
     private let maNext: Set<String> = ["लाई", "ले", "को", "का", "बाट", "भन्दा", "सँग", "सित", "देखि", "सम्म", "प्रति"]
+    private let maJoinExempt: Set<String> = ["हरू", "हरु", "सम्म"]
+    private let maCaseSuffix: [String] = ["लाई", "बाट", "देखि"]
     private let khanNext: Set<String> = ["man", "jana", "jane", "gaye", "gayo", "gayau", "gaya", "janxu", "jaanxu", "janchu", "janchhu", "jaanchhu", "jaanchu", "janxa", "janchha", "jaanchha", "gayeko"]
     private let sangaiNot: [String] = ["मा", "देखि", "बाट", "सम्म", "लाई", "भन्दा", "एर"]
     private let pratiNot: Set<String> = ["एक", "दुई", "तीन", "चार", "पाँच", "छ", "सात", "आठ", "नौ", "दस", "अन्तिम", "डिजिटल", "नयाँ", "अर्को", "पहिलो", "सक्कल", "छाया"]
@@ -1130,7 +1132,19 @@ public final class HybridEngine {
     private let maPunct: Set<String> = ["।", "?", "!", ",", ";", "\"", "'", "“", "‘", "(", ":", "-", "—"]
     private let poss: Set<String> = ["मेरो", "तिम्रो", "हाम्रो", "उसको", "यसको", "उनको", "तपाईंको", "तिनको", "उहाँको"]
     private let notSubjNext: Set<String> = ["लाई", "को", "का", "की", "सँग", "बाट", "देखि", "भन्दा", "सित", "प्रति"]
-    private let kiSubj: Set<String> = ["तिमी", "म", "हामी", "ऊ", "उनी", "तपाईं", "उहाँ", "तिमीले", "हामीले", "मैले", "उनीहरू", "तिनीहरू"]
+    private let clauseBreakPunct: Set<String> = ["।", "?", "!", ",", ";", "\"", "'", "“", "”", "‘", "’", "(", ")", ":", "-", "—"]
+    private let kiFemNext: Set<String> = [
+        "आमा", "दिदी", "बहिनी", "छोरी", "श्रीमती", "पत्नी", "बुहारी", "भाउजू", "भाउजु", "काकी", "माइजू", "माइजु",
+        "फुपू", "फुपु", "सानीमा", "ठूलीआमा", "ठुलीआमा", "हजुरआमा", "बजै", "नातिनी", "भतिजी", "भान्जी", "साली",
+        "सासू", "सासु", "नन्द", "आमाजू", "आमाजु", "प्रेमिका", "केटी", "महिला", "नारी", "स्त्री", "युवती", "बालिका",
+        "रानी", "राजकुमारी", "देवी", "अभिनेत्री", "गायिका", "लेखिका", "शिक्षिका", "नेत्री", "नायिका", "छात्रा",
+        "राम्री", "नराम्री", "सुन्दरी", "प्यारी", "सानी", "ठूली", "ठुली", "काली", "गोरी", "अग्ली", "होची", "मोटी",
+        "पातली", "बुढी", "बूढी", "दुलही", "बेहुली", "कुमारी", "गर्भवती", "जेठी", "माइली", "माहिली", "साइली", "साहिली",
+        "काइली", "काहिली", "कान्छी", "एक्ली", "बाठी", "लाटी",
+        "थिइन्", "थिई", "थिईन्", "छिन्", "हुन्", "रहिछन्", "रहिछिन्", "भइन्", "भई", "भईन्", "भएकी", "गएकी", "आएकी",
+        "बसेकी", "पढेकी", "लेखेकी", "देखेकी", "सुनेकी", "गरेकी", "लिएकी", "दिएकी", "बनेकी", "जन्मेकी", "जन्मिएकी",
+        "हुर्केकी", "हुर्किएकी", "परेकी", "सकेकी", "पाएकी", "रहेकी",
+    ]
     private let kiVerb: [String] = ["यो", "छ", "छन्", "हो", "भो", "थियो", "छु", "छौ", "छौं", "छौँ", "एँ", "ला", "हुन्छ", "यौ", "यौं", "यौँ", "छिन्", "ेँ", "ने"]
     private let par: Set<String> = ["पर्छ", "पर्दैन", "पर्‍यो", "पर्यो", "पर्ने", "पर्नेछ"]
     private let hon: Set<String> = ["हुन्छ", "भयो", "भएको", "हुनुभयो", "हुनुहोस्", "हुनुहुन्छ", "भएन", "हुनेछ", "हुँदैन", "हुनुहुन्न", "पर्छ", "पर्दैन", "पर्‍यो", "पर्ने", "पर्नेछ"]
@@ -2030,7 +2044,7 @@ public final class HybridEngine {
                 let prev = prevOf(segs, i)
                 let nx = nextOut(segs, i)
                 let useMaPronoun = !(prev.scalarEnds(with: "एको") && (nx == "धन्यवाद" || nx == "आभारी")) &&
-                    (maNext.contains(nx) || nx == "र" || prev.isEmpty || maPunct.contains(prev) || particles.contains(prev) || join.contains(prev) || verbish.contains(where: { prev.scalarEnds(with: $0) }))
+                    (maNext.contains(nx) || nx == "र" || prev.isEmpty || maPunct.contains(prev) || particles.contains(prev) || (join.contains(prev) && !maJoinExempt.contains(prev)) || maCaseSuffix.contains(where: { prev.scalarEnds(with: $0) }) || verbish.contains(where: { prev.scalarEnds(with: $0) }))
                 put(useMaPronoun ? "म" : "मा")
             }
             if segs[i].word && regexMatchesWhole(PARA_RE, normRoman(srcL)) && (t == "पर" || t == "परा" || t == "पार" || t == "पारा") {
@@ -2093,7 +2107,8 @@ public final class HybridEngine {
             if t == "की" || t == "कि" {
                 let prev = prevOf(segs, i)
                 let nx = nextOut(segs, i)
-                segs[i].out = (kiVerb.contains(where: { prev.scalarEnds(with: $0) }) || ((prev.isEmpty || punct.contains(prev)) && (nx.isEmpty || kiSubj.contains(nx)))) ? "कि" : "की"
+                let validPrev = !prev.isEmpty && !clauseBreakPunct.contains(prev) && !particles.contains(prev) && !join.contains(prev) && !kiVerb.contains(where: { prev.scalarEnds(with: $0) })
+                segs[i].out = (validPrev && (kiFemNext.contains(nx) || srcL == "kii" || srcL == "kee")) ? "की" : "कि"
             }
             if segs[i].out != t {
                 let newOut = segs[i].out
