@@ -250,7 +250,7 @@ struct KeyboardRootView: View {
                     pendingDictationBanner(pending: pending, palette: palette, metrics: metrics)
                         .zIndex(3)
                 } else if viewModel.showClipboardSetupHint {
-                    clipboardSetupHintBanner(palette: palette)
+                    clipboardSetupHintBanner(palette: palette, metrics: metrics)
                         .zIndex(3)
                 } else if viewModel.showDictationSetupHint {
                     dictationSetupHintBanner(palette: palette, metrics: metrics)
@@ -556,23 +556,73 @@ struct KeyboardRootView: View {
         .dynamicTypeSize(.xSmall ... metrics.maxDynamicTypeSize)
     }
 
+    private func keyboardBanner<TrailingContent: View>(
+        palette: KeyboardTheme.Palette,
+        metrics: KeyboardMetrics,
+        iconName: String,
+        iconSize: CGFloat,
+        message: String,
+        messageFont: Font,
+        lineLimit: Int,
+        truncationMode: Text.TruncationMode = .tail,
+        dismissAccessibilityLabel: String,
+        onDismiss: @escaping () -> Void,
+        @ViewBuilder trailingContent: () -> TrailingContent
+    ) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: iconName)
+                .font(.system(size: iconSize, weight: .semibold))
+                .foregroundStyle(palette.primaryChipBackground)
+
+            Text(message)
+                .font(messageFont)
+                .foregroundStyle(palette.keyText)
+                .lineLimit(lineLimit)
+                .truncationMode(truncationMode)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            trailingContent()
+
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(palette.subtleText)
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(dismissAccessibilityLabel)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(palette.keyFace)
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(palette.calloutBorder)
+                .frame(height: 0.5)
+        }
+        .dynamicTypeSize(.xSmall ... metrics.maxDynamicTypeSize)
+    }
+
     private func pendingDictationBanner(
         pending: DictationPendingTranscript,
         palette: KeyboardTheme.Palette,
         metrics: KeyboardMetrics
     ) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "waveform.circle.fill")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(palette.primaryChipBackground)
-
-            Text(pending.text)
-                .font(.footnote)
-                .foregroundStyle(palette.keyText)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
+        keyboardBanner(
+            palette: palette,
+            metrics: metrics,
+            iconName: "waveform.circle.fill",
+            iconSize: 16,
+            message: pending.text,
+            messageFont: .footnote,
+            lineLimit: 1,
+            truncationMode: .tail,
+            dismissAccessibilityLabel: "Dismiss Dictated Text",
+            onDismiss: {
+                viewModel.dismissPendingDictation()
+            }
+        ) {
             Button {
                 viewModel.insertPendingDictation()
             } label: {
@@ -588,97 +638,47 @@ struct KeyboardRootView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Insert Dictated Text")
-
-            Button {
-                viewModel.dismissPendingDictation()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(palette.subtleText)
-                    .frame(width: 24, height: 24)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Dismiss Dictated Text")
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(palette.keyFace)
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(palette.calloutBorder)
-                .frame(height: 0.5)
-        }
-        .dynamicTypeSize(.xSmall ... metrics.maxDynamicTypeSize)
     }
 
-    private func clipboardSetupHintBanner(palette: KeyboardTheme.Palette) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "doc.on.clipboard")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(palette.primaryChipBackground)
-
-            Text("Enable Full Access in Settings → Keyboards → Nepali Keyboard to use Cut, Copy, and Paste.")
-                .font(.caption2)
-                .foregroundStyle(palette.keyText)
-                .lineLimit(2)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            Button {
+    private func clipboardSetupHintBanner(
+        palette: KeyboardTheme.Palette,
+        metrics: KeyboardMetrics
+    ) -> some View {
+        keyboardBanner(
+            palette: palette,
+            metrics: metrics,
+            iconName: "doc.on.clipboard",
+            iconSize: 14,
+            message: "Enable Full Access in Settings → Keyboards → Nepali Keyboard to use Cut, Copy, and Paste.",
+            messageFont: .caption2,
+            lineLimit: 2,
+            dismissAccessibilityLabel: "Dismiss Clipboard Setup Hint",
+            onDismiss: {
                 viewModel.dismissClipboardSetupHint()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(palette.subtleText)
-                    .frame(width: 24, height: 24)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Dismiss Clipboard Setup Hint")
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(palette.keyFace)
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(palette.calloutBorder)
-                .frame(height: 0.5)
-        }
+            },
+            trailingContent: { EmptyView() }
+        )
     }
 
-    private func dictationSetupHintBanner(palette: KeyboardTheme.Palette, metrics: KeyboardMetrics) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "mic.slash.fill")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(palette.primaryChipBackground)
-
-            Text("Full Access is optional—enable it in Settings → Keyboards → Nepali Keyboard for one-tap voice handoff, or dictate in the Nepali Keyboard app and copy.")
-                .font(.caption2)
-                .foregroundStyle(palette.keyText)
-                .lineLimit(3)
-                .frame(maxWidth: .infinity, alignment: .leading)
-
-            Button {
+    private func dictationSetupHintBanner(
+        palette: KeyboardTheme.Palette,
+        metrics: KeyboardMetrics
+    ) -> some View {
+        keyboardBanner(
+            palette: palette,
+            metrics: metrics,
+            iconName: "mic.slash.fill",
+            iconSize: 14,
+            message: "Full Access is optional—enable it in Settings → Keyboards → Nepali Keyboard for one-tap voice handoff, or dictate in the Nepali Keyboard app and copy.",
+            messageFont: .caption2,
+            lineLimit: 3,
+            dismissAccessibilityLabel: "Dismiss Voice Setup Hint",
+            onDismiss: {
                 viewModel.dismissDictationSetupHint()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(palette.subtleText)
-                    .frame(width: 24, height: 24)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Dismiss Voice Setup Hint")
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(palette.keyFace)
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(palette.calloutBorder)
-                .frame(height: 0.5)
-        }
-        .dynamicTypeSize(.xSmall ... metrics.maxDynamicTypeSize)
+            },
+            trailingContent: { EmptyView() }
+        )
     }
 
     private func settingsHeaderStrip(palette: KeyboardTheme.Palette, metrics: KeyboardMetrics) -> some View {
@@ -725,162 +725,66 @@ struct KeyboardRootView: View {
         let cardVerticalPadding: CGFloat = metrics.isCompactHeight ? 8 : 10
         return ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: metrics.isCompactHeight ? 8 : 10) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Default Input Mode")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(palette.subtleText)
-                        .padding(.horizontal, 2)
+                settingsSegmentedPicker(
+                    title: "Default Input Mode",
+                    selection: viewModel.defaultLanguageMode,
+                    palette: palette,
+                    metrics: metrics,
+                    label: \.displayName,
+                    onSelect: { viewModel.setDefaultLanguageMode($0) }
+                )
 
-                    HStack(spacing: 4) {
-                        ForEach(InputLanguageMode.allCases) { option in
-                            let isSelected = viewModel.defaultLanguageMode == option
-                            Button {
-                                viewModel.setDefaultLanguageMode(option)
-                            } label: {
-                                Text(option.displayName)
-                                    .font(.footnote.weight(isSelected ? .semibold : .medium))
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.8)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, metrics.isCompactHeight ? 6 : 8)
-                                    .padding(.horizontal, 4)
-                                    .foregroundStyle(isSelected ? palette.primaryChipText : palette.keyText)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .fill(isSelected ? palette.primaryChipBackground : Color.clear)
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(4)
-                    .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(palette.stripBackground)
-                    )
-                }
+                settingsSegmentedPicker(
+                    title: "Theme",
+                    selection: viewModel.theme,
+                    palette: palette,
+                    metrics: metrics,
+                    label: \.displayName,
+                    onSelect: { viewModel.setTheme($0) }
+                )
 
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Theme")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(palette.subtleText)
-                        .padding(.horizontal, 2)
-
-                    HStack(spacing: 4) {
-                        ForEach(KeyboardTheme.allCases) { option in
-                            let isSelected = viewModel.theme == option
-                            Button {
-                                viewModel.setTheme(option)
-                            } label: {
-                                Text(option.displayName)
-                                    .font(.footnote.weight(isSelected ? .semibold : .medium))
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.8)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, metrics.isCompactHeight ? 6 : 8)
-                                    .padding(.horizontal, 4)
-                                    .foregroundStyle(isSelected ? palette.primaryChipText : palette.keyText)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                            .fill(isSelected ? palette.primaryChipBackground : Color.clear)
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(4)
-                    .background(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .fill(palette.stripBackground)
-                    )
-                }
-
-                Toggle(
+                settingsToggleCard(
+                    title: "Join Padayog postpositions",
+                    subtitle: "(ghar ko → घरको)",
                     isOn: Binding(
                         get: { viewModel.joinPadayog },
                         set: { viewModel.setJoinPadayog($0) }
-                    )
-                ) {
-                    (Text("Join Padayog postpositions ")
-                        .foregroundColor(palette.keyText)
-                     + Text("(ghar ko → घरको)")
-                        .foregroundColor(palette.subtleText))
-                        .font(.footnote)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .tint(palette.primaryChipBackground)
-                .padding(.horizontal, 12)
-                .padding(.vertical, cardVerticalPadding)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(palette.keyFace)
-                        .shadow(color: palette.keyShadow.opacity(0.35), radius: 0, x: 0, y: 1)
+                    ),
+                    palette: palette,
+                    verticalPadding: cardVerticalPadding
                 )
 
-                Toggle(
+                settingsToggleCard(
+                    title: "Keep English chat slang",
+                    subtitle: "(bro, lol, esewa, lowk)",
                     isOn: Binding(
                         get: { viewModel.chatKeepEnabled },
                         set: { viewModel.setChatKeepEnabled($0) }
-                    )
-                ) {
-                    (Text("Keep English chat slang ")
-                        .foregroundColor(palette.keyText)
-                     + Text("(bro, lol, esewa, lowk)")
-                        .foregroundColor(palette.subtleText))
-                        .font(.footnote)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .tint(palette.primaryChipBackground)
-                .padding(.horizontal, 12)
-                .padding(.vertical, cardVerticalPadding)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(palette.keyFace)
-                        .shadow(color: palette.keyShadow.opacity(0.35), radius: 0, x: 0, y: 1)
+                    ),
+                    palette: palette,
+                    verticalPadding: cardVerticalPadding
                 )
 
-                Toggle(
+                settingsToggleCard(
+                    title: "Haptic feedback",
+                    subtitle: "(Key press vibration)",
                     isOn: Binding(
                         get: { viewModel.hapticsEnabled },
                         set: { viewModel.setHapticsEnabled($0) }
-                    )
-                ) {
-                    (Text("Haptic feedback ")
-                        .foregroundColor(palette.keyText)
-                     + Text("(Key press vibration)")
-                        .foregroundColor(palette.subtleText))
-                        .font(.footnote)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .tint(palette.primaryChipBackground)
-                .padding(.horizontal, 12)
-                .padding(.vertical, cardVerticalPadding)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(palette.keyFace)
-                        .shadow(color: palette.keyShadow.opacity(0.35), radius: 0, x: 0, y: 1)
+                    ),
+                    palette: palette,
+                    verticalPadding: cardVerticalPadding
                 )
 
-                Toggle(
+                settingsToggleCard(
+                    title: "Devanagari numerals",
+                    subtitle: "(१, २, ३ instead of 1, 2, 3)",
                     isOn: Binding(
                         get: { viewModel.devanagariNumerals },
                         set: { viewModel.setDevanagariNumerals($0) }
-                    )
-                ) {
-                    (Text("Devanagari numerals ")
-                        .foregroundColor(palette.keyText)
-                     + Text("(१, २, ३ instead of 1, 2, 3)")
-                        .foregroundColor(palette.subtleText))
-                        .font(.footnote)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .tint(palette.primaryChipBackground)
-                .padding(.horizontal, 12)
-                .padding(.vertical, cardVerticalPadding)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(palette.keyFace)
-                        .shadow(color: palette.keyShadow.opacity(0.35), radius: 0, x: 0, y: 1)
+                    ),
+                    palette: palette,
+                    verticalPadding: cardVerticalPadding
                 )
 
                 HStack(spacing: 4) {
@@ -902,6 +806,75 @@ struct KeyboardRootView: View {
         }
         .frame(height: metrics.panelHeight)
         .dynamicTypeSize(.xSmall ... metrics.maxDynamicTypeSize)
+    }
+
+    private func settingsSegmentedPicker<Option: CaseIterable & Identifiable & Equatable>(
+        title: String,
+        selection: Option,
+        palette: KeyboardTheme.Palette,
+        metrics: KeyboardMetrics,
+        label: @escaping (Option) -> String,
+        onSelect: @escaping (Option) -> Void
+    ) -> some View where Option.AllCases: RandomAccessCollection {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(palette.subtleText)
+                .padding(.horizontal, 2)
+
+            HStack(spacing: 4) {
+                ForEach(Option.allCases) { option in
+                    let isSelected = selection == option
+                    Button {
+                        onSelect(option)
+                    } label: {
+                        Text(label(option))
+                            .font(.footnote.weight(isSelected ? .semibold : .medium))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, metrics.isCompactHeight ? 6 : 8)
+                            .padding(.horizontal, 4)
+                            .foregroundStyle(isSelected ? palette.primaryChipText : palette.keyText)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    .fill(isSelected ? palette.primaryChipBackground : Color.clear)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(4)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(palette.stripBackground)
+            )
+        }
+    }
+
+    private func settingsToggleCard(
+        title: String,
+        subtitle: String,
+        isOn: Binding<Bool>,
+        palette: KeyboardTheme.Palette,
+        verticalPadding: CGFloat
+    ) -> some View {
+        Toggle(isOn: isOn) {
+            (Text("\(title) ")
+                .foregroundColor(palette.keyText)
+             + Text(subtitle)
+                .foregroundColor(palette.subtleText))
+                .font(.footnote)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .tint(palette.primaryChipBackground)
+        .padding(.horizontal, 12)
+        .padding(.vertical, verticalPadding)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(palette.keyFace)
+                .shadow(color: palette.keyShadow.opacity(0.35), radius: 0, x: 0, y: 1)
+        )
     }
 
     private func keyGrid(palette: KeyboardTheme.Palette, metrics: KeyboardMetrics) -> some View {
