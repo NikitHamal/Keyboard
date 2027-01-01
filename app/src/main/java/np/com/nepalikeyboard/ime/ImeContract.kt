@@ -358,6 +358,8 @@ interface KeyboardActionSink : ImeKeySink {
 
     fun onCandidateSelected(candidate: Candidate)
 
+    fun onCandidateRemoved(candidate: Candidate) = Unit
+
     fun onClipboardEntrySelected(entry: ClipboardEntry)
 
     fun onClipboardEntryRemoved(entry: ClipboardEntry)

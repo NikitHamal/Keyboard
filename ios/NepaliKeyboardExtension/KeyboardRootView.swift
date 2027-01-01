@@ -154,6 +154,11 @@ struct KeyboardMetrics: Equatable {
         return min(base * dynamicTypeScale, keyHeight * 0.62)
     }
 
+    var keyHintFontSize: CGFloat {
+        let base: CGFloat = isCompactHeight ? 8 : (isRegularPad ? 11 : 9)
+        return min(base * dynamicTypeScale, keyHeight * 0.26)
+    }
+
     var functionKeyFontSize: CGFloat {
         let base: CGFloat = isCompactHeight ? 13 : (isRegularPad ? 16 : 15)
         return min(base * dynamicTypeScale, keyHeight * 0.45)
@@ -262,6 +267,7 @@ struct KeyboardRootView: View {
                     EmojiKeyboardView(
                         selectedCategory: viewModel.selectedEmojiCategory,
                         recentEmojis: viewModel.recentEmojis,
+                        lettersButtonLabel: viewModel.languageMode.lettersButtonLabel,
                         palette: palette,
                         metrics: metrics,
                         onSelectCategory: { category in
@@ -291,6 +297,7 @@ struct KeyboardRootView: View {
                     .zIndex(2)
                 } else if viewModel.page == .textEditing {
                     TextEditingPanelView(
+                        lettersButtonLabel: viewModel.languageMode.lettersButtonLabel,
                         palette: palette,
                         panelHeight: metrics.panelHeight,
                         isCompactHeight: metrics.isCompactHeight,
@@ -1165,6 +1172,31 @@ private struct KeyCapView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.72)
                     .padding(.horizontal, key.isFunction ? 4 : 2)
+                    .padding(.top, !key.alternates.isEmpty ? (metrics.isCompactHeight ? 2 : 3) : 0)
+            }
+        }
+        .overlay(alignment: .topTrailing) {
+            if !key.alternates.isEmpty {
+                if key.systemImage == nil, let hint = key.hintLabel, !hint.isEmpty {
+                    Text(hint)
+                        .font(.system(size: metrics.keyHintFontSize, weight: .medium))
+                        .foregroundStyle(palette.subtleText.opacity(0.78))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.65)
+                        .frame(maxWidth: max(10, width * 0.44), alignment: .trailing)
+                        .padding(.top, metrics.isCompactHeight ? 1.5 : 2)
+                        .padding(.trailing, metrics.isCompactHeight ? 2.5 : 3.5)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                } else {
+                    Circle()
+                        .fill(palette.subtleText.opacity(0.55))
+                        .frame(width: 4, height: 4)
+                        .padding(.top, 3)
+                        .padding(.trailing, 3)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
             }
         }
         .frame(width: width, height: height)
@@ -1304,6 +1336,7 @@ private struct KeyCapView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(key.accessibilityLabel)
         .accessibilityValueIfPresent(key.accessibilityValue)
+        .accessibilityHintIfPresent(key.accessibilityHint)
         .accessibilityAddTraits(.isKeyboardKey)
         .accessibilityAction {
             onTrigger()
@@ -1483,6 +1516,15 @@ private extension View {
     func accessibilityValueIfPresent(_ value: String?) -> some View {
         if let value {
             self.accessibilityValue(value)
+        } else {
+            self
+        }
+    }
+
+    @ViewBuilder
+    func accessibilityHintIfPresent(_ hint: String?) -> some View {
+        if let hint {
+            self.accessibilityHint(hint)
         } else {
             self
         }

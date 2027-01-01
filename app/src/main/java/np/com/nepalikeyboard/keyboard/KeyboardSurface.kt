@@ -1269,8 +1269,7 @@ internal fun shouldCommitSymbolsSlideRelease(key: KeyDef?): Boolean =
     key != null && key.kind != KeyKind.SYMBOLS
 
 internal fun hasCoreLongPressAction(kind: KeyKind, longPressEnabled: Boolean): Boolean = when (kind) {
-    KeyKind.LAYOUT_SWITCH -> true
-    KeyKind.SHIFT -> longPressEnabled
+    KeyKind.LAYOUT_SWITCH, KeyKind.SHIFT -> true
     else -> false
 }
 

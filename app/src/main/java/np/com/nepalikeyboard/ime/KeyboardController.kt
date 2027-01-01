@@ -101,6 +101,7 @@ internal class KeyboardController(
     private var mode: KeyboardMode = KeyboardMode.ROMAN
     private var activeNepaliMode: KeyboardMode = KeyboardMode.ROMAN
     private var shift: ShiftState = ShiftState.AUTO
+    private var lastShiftTapAtMs: Long = NO_SHIFT_TAP_MS
     private var panel: ImePanel = ImePanel.NONE
     private var showingSymbols = false
     private var symbolsAlt = false
@@ -340,6 +341,7 @@ internal class KeyboardController(
         justInsertedDanda = false
         composer.reset(host.inputConnection)
         voiceInputAvailable = runtime.hasAsrSupport || host.hasVoiceInputMethod()
+        lastShiftTapAtMs = NO_SHIFT_TAP_MS
         shift = initialShift()
         syncClipboardObservation()
         publish(layout = layoutForCurrentState())
@@ -385,6 +387,7 @@ internal class KeyboardController(
         symbolsAlt = false
         composingPreview = ""
         justInsertedDanda = false
+        lastShiftTapAtMs = NO_SHIFT_TAP_MS
         candidates = emptyList()
         generation++
         publish()
@@ -423,6 +426,7 @@ internal class KeyboardController(
         showingSymbols = false
         symbolsAlt = false
         devanagariAlt = false
+        lastShiftTapAtMs = NO_SHIFT_TAP_MS
         shift = initialShift()
         syncClipboardObservation()
         publish(layout = layoutForCurrentState())
@@ -454,6 +458,7 @@ internal class KeyboardController(
         candidates = emptyList()
         composingPreview = ""
         justInsertedDanda = false
+        lastShiftTapAtMs = NO_SHIFT_TAP_MS
         generation++
         syncClipboardObservation()
         publish()
@@ -485,6 +490,7 @@ internal class KeyboardController(
         composingStart: Int,
         composingEnd: Int,
     ) {
+        lastShiftTapAtMs = NO_SHIFT_TAP_MS
         val externalMove = composer.isExternalSelectionUpdate()
         composer.noteSelectionUpdate(selectionStart, selectionEnd)
         val dropped = composer.reconcileSelection(
@@ -539,6 +545,9 @@ internal class KeyboardController(
             applyEmojiSearchStep(searchStep)
             return
         }
+        if (key.kind != KeyKind.SHIFT) {
+            lastShiftTapAtMs = NO_SHIFT_TAP_MS
+        }
         when (key.kind) {
             KeyKind.BACKSPACE -> {
                 if (pendingSpaceGeneration >= 0) {
@@ -558,6 +567,9 @@ internal class KeyboardController(
             return
         }
         flushPendingSpace()
+        if (key.kind != KeyKind.SHIFT) {
+            lastShiftTapAtMs = NO_SHIFT_TAP_MS
+        }
         when (key.kind) {
             KeyKind.CHARACTER -> typeCharacter(key.output)
             KeyKind.COMMA, KeyKind.PERIOD -> typePunctuation(key)
@@ -583,6 +595,7 @@ internal class KeyboardController(
             return
         }
         flushPendingSpace()
+        lastShiftTapAtMs = NO_SHIFT_TAP_MS
         if (option != null) {
             if (key.kind == KeyKind.PERIOD || key.kind == KeyKind.COMMA) {
                 typePunctuationLiteral(option)
@@ -1346,6 +1359,16 @@ internal class KeyboardController(
         refreshCandidates()
     }
 
+    override fun onCandidateRemoved(candidate: Candidate) {
+        if (!np.com.nepalikeyboard.keyboard.isRemovableCandidate(candidate)) return
+        if (!host.editorDescriptor.sensitive) {
+            runtime.learning.forgetWord(candidate.text)
+        }
+        candidates = candidates.filterNot { it == candidate }
+        publish()
+        refreshCandidates()
+    }
+
     // -----------------------------------------------------------------------
     // Script modes, shift and layers
     // -----------------------------------------------------------------------
@@ -1366,6 +1389,7 @@ internal class KeyboardController(
     private fun setMode(next: KeyboardMode) {
         flushPendingSpace()
         justInsertedDanda = false
+        lastShiftTapAtMs = NO_SHIFT_TAP_MS
         if (next == KeyboardMode.ROMAN || next == KeyboardMode.NATIVE) {
             activeNepaliMode = next
         }
@@ -1433,17 +1457,18 @@ internal class KeyboardController(
     }
 
     private fun handleShiftTap() {
-        if (mode == KeyboardMode.NATIVE) {
-            devanagariAlt = !devanagariAlt
-            publish(layout = layoutForCurrentState())
-            return
-        }
-        shift = when (shift) {
-            ShiftState.OFF -> ShiftState.ON
-            ShiftState.AUTO -> ShiftState.ON
-            ShiftState.ON -> ShiftState.OFF
-            ShiftState.LOCKED -> ShiftState.OFF
-        }
+        val outcome = resolveShiftTap(
+            mode = mode,
+            shift = shift,
+            devanagariAlt = devanagariAlt,
+            lastShiftTapAtMs = lastShiftTapAtMs,
+            nowMs = clockMillis(),
+            composer = composer,
+            ic = host.inputConnection,
+        )
+        shift = outcome.shift
+        devanagariAlt = outcome.devanagariAlt
+        lastShiftTapAtMs = outcome.lastShiftTapAtMs
         publish(layout = layoutForCurrentState())
     }
 
@@ -1521,7 +1546,7 @@ internal class KeyboardController(
         if (mode == KeyboardMode.ROMAN) {
             val shown = if (snapshot.autoTransliterate) preview else roman
             val keepLat = keepsLatin(roman)
-            if (!keepLat && shown.isNotEmpty() && shown != roman) {
+            if (!keepLat && shown.isNotEmpty() && shown != roman && !runtime.learning.isSuppressed(shown)) {
                 list += Candidate(
                     text = shown,
                     hint = roman,
@@ -3316,5 +3341,80 @@ internal class KeyboardController(
         }
 
         internal const val PENDING_VOICE_PERMISSION_WINDOW_MS = 60_000L
+        internal const val DOUBLE_TAP_CAPS_LOCK_MS = 350L
+        internal const val NO_SHIFT_TAP_MS = -1L
+
+        internal data class ShiftTapOutcome(
+            val shift: ShiftState,
+            val devanagariAlt: Boolean,
+            val lastShiftTapAtMs: Long,
+            val cycledSelection: Boolean = false,
+        )
+
+        internal fun resolveShiftTap(
+            mode: KeyboardMode,
+            shift: ShiftState,
+            devanagariAlt: Boolean,
+            lastShiftTapAtMs: Long,
+            nowMs: Long,
+            composer: CompositionController,
+            ic: InputConnection?,
+        ): ShiftTapOutcome {
+            if (mode == KeyboardMode.NATIVE) {
+                return ShiftTapOutcome(
+                    shift = shift,
+                    devanagariAlt = !devanagariAlt,
+                    lastShiftTapAtMs = NO_SHIFT_TAP_MS,
+                    cycledSelection = false,
+                )
+            }
+            if (ic != null) {
+                var appliedCase: CompositionController.SelectionCase? = null
+                if (composer.cycleSelectedTextCase(ic) { appliedCase = it }) {
+                    val syncedShift = when (appliedCase) {
+                        CompositionController.SelectionCase.LOWERCASE -> ShiftState.OFF
+                        CompositionController.SelectionCase.TITLE_CASE,
+                        CompositionController.SelectionCase.UPPERCASE,
+                        -> ShiftState.ON
+                        null -> shift
+                    }
+                    return ShiftTapOutcome(
+                        shift = syncedShift,
+                        devanagariAlt = devanagariAlt,
+                        lastShiftTapAtMs = NO_SHIFT_TAP_MS,
+                        cycledSelection = true,
+                    )
+                }
+            }
+            val withinDoubleTapWindow =
+                lastShiftTapAtMs >= 0L && (nowMs - lastShiftTapAtMs) in 0L..DOUBLE_TAP_CAPS_LOCK_MS
+            return when (shift) {
+                ShiftState.OFF, ShiftState.AUTO -> ShiftTapOutcome(
+                    shift = ShiftState.ON,
+                    devanagariAlt = devanagariAlt,
+                    lastShiftTapAtMs = nowMs,
+                )
+
+                ShiftState.ON -> if (withinDoubleTapWindow) {
+                    ShiftTapOutcome(
+                        shift = ShiftState.LOCKED,
+                        devanagariAlt = devanagariAlt,
+                        lastShiftTapAtMs = NO_SHIFT_TAP_MS,
+                    )
+                } else {
+                    ShiftTapOutcome(
+                        shift = ShiftState.OFF,
+                        devanagariAlt = devanagariAlt,
+                        lastShiftTapAtMs = NO_SHIFT_TAP_MS,
+                    )
+                }
+
+                ShiftState.LOCKED -> ShiftTapOutcome(
+                    shift = ShiftState.OFF,
+                    devanagariAlt = devanagariAlt,
+                    lastShiftTapAtMs = NO_SHIFT_TAP_MS,
+                )
+            }
+        }
     }
 }

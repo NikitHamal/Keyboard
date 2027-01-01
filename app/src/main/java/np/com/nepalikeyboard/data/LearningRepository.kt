@@ -7,6 +7,8 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -62,6 +64,7 @@ internal data class LearningSnapshot(
     val personalWords: Map<String, PersonalWord> = emptyMap(),
     val keptLatinWords: Set<String> = emptySet(),
     val romanOverrides: Map<String, Map<String, RomanPickEntry>> = emptyMap(),
+    val suppressedWords: Set<String> = emptySet(),
 )
 
 internal interface LearningStorage {
@@ -132,12 +135,14 @@ class LearningRepository internal constructor(
         data class RecordRomanPick(val key: String, val word: String) : Command
         data class AddPersonalWord(val word: String, val roman: String) : Command
         data class RemovePersonalWord(val word: String, val latinKey: String) : Command
+        data class ForgetWord(val word: String, val suppressedKey: String, val latinKey: String) : Command
         data object ClearLearning : Command
         data class Restore(val payload: LearningPayloadDto) : Command
         data class Barrier(val completed: CompletableDeferred<LearningSnapshot>) : Command
     }
 
     private val snapshotRef = AtomicReference(LearningSnapshot())
+    private val pendingSuppressed: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     private val _personalState = MutableStateFlow<List<PersonalWord>>(emptyList())
     val personalState: StateFlow<List<PersonalWord>> = _personalState.asStateFlow()
@@ -168,6 +173,16 @@ class LearningRepository internal constructor(
         val latinSelectionCounts = HashMap<String, Int>(32)
         val keptLatinWords = HashSet<String>(32)
         val romanOverrides = HashMap<String, Map<String, RomanPickEntry>>(64)
+        val suppressedWords = LinkedHashSet<String>(32)
+
+        fun trimSuppressedWords(limit: Int) {
+            if (suppressedWords.size <= limit) return
+            val iterator = suppressedWords.iterator()
+            while (suppressedWords.size > limit && iterator.hasNext()) {
+                iterator.next()
+                iterator.remove()
+            }
+        }
 
         fun pruneBucket(bucket: HashMap<String, RomanPickEntry>, keepWord: String?) {
             while (bucket.size > MAX_OVERRIDES_PER_KEY) {
@@ -244,6 +259,9 @@ class LearningRepository internal constructor(
             if (romanOverrides.size > maxRomanOverrideKeys) {
                 pruneRomanOverrides(keepKey = null)
             }
+            if (suppressedWords.size > MAX_SUPPRESSED_WORDS) {
+                trimSuppressedWords((MAX_SUPPRESSED_WORDS * KEEP_RATIO).toInt().coerceAtLeast(1))
+            }
         }
 
         fun publishSnapshot(dirtyMask: Int, bumpVersion: Boolean) {
@@ -257,6 +275,11 @@ class LearningRepository internal constructor(
             } else {
                 prev.romanOverrides
             }
+            val nextSuppressed = if ((dirtyMask and DIRTY_SUPPRESSED) != 0) {
+                LinkedHashSet(suppressedWords)
+            } else {
+                prev.suppressedWords
+            }
             val nextVersion = if (bumpVersion) prev.version + 1L else prev.version
 
             snapshotRef.set(
@@ -267,8 +290,12 @@ class LearningRepository internal constructor(
                     personalWords = nextPersonal,
                     keptLatinWords = nextLatin,
                     romanOverrides = nextRomanOverrides,
+                    suppressedWords = nextSuppressed,
                 ),
             )
+            if ((dirtyMask and DIRTY_SUPPRESSED) != 0 && pendingSuppressed.isNotEmpty()) {
+                pendingSuppressed.removeAll(nextSuppressed)
+            }
 
             if ((dirtyMask and DIRTY_PERSONAL) != 0) {
                 _personalState.value = nextPersonal.values.sortedByDescending { it.hits }
@@ -303,7 +330,7 @@ class LearningRepository internal constructor(
                     }
                     if (wordCounts.size > MAX_LEARNED_WORDS) {
                         prune()
-                        dirty = dirty or DIRTY_BIGRAMS or DIRTY_ROMAN_OVERRIDES
+                        dirty = dirty or DIRTY_BIGRAMS or DIRTY_ROMAN_OVERRIDES or DIRTY_SUPPRESSED
                     }
                 }
 
@@ -390,9 +417,13 @@ class LearningRepository internal constructor(
                     )
                     wordCounts[cmd.word] = (wordCounts[cmd.word] ?: 0) + 1
                     dirty = dirty or DIRTY_PERSONAL or DIRTY_WORDS
+                    val suppressedKey = normalizeSuppressedKey(cmd.word)
+                    if (suppressedKey.isNotEmpty() && suppressedWords.remove(suppressedKey)) {
+                        dirty = dirty or DIRTY_SUPPRESSED
+                    }
                     if (wordCounts.size > MAX_LEARNED_WORDS) {
                         prune()
-                        dirty = dirty or DIRTY_BIGRAMS or DIRTY_ROMAN_OVERRIDES
+                        dirty = dirty or DIRTY_BIGRAMS or DIRTY_ROMAN_OVERRIDES or DIRTY_SUPPRESSED
                     }
                 }
 
@@ -425,6 +456,104 @@ class LearningRepository internal constructor(
                     }
                 }
 
+                is Command.ForgetWord -> {
+                    fun matchesTarget(candidate: String): Boolean =
+                        candidate == cmd.word || normalizeSuppressedKey(candidate) == cmd.suppressedKey
+
+                    if (wordCounts.isNotEmpty()) {
+                        val iterator = wordCounts.keys.iterator()
+                        while (iterator.hasNext()) {
+                            if (matchesTarget(iterator.next())) {
+                                iterator.remove()
+                                dirty = dirty or DIRTY_WORDS
+                            }
+                        }
+                    }
+                    if (personalWords.isNotEmpty()) {
+                        val iterator = personalWords.keys.iterator()
+                        while (iterator.hasNext()) {
+                            if (matchesTarget(iterator.next())) {
+                                iterator.remove()
+                                dirty = dirty or DIRTY_PERSONAL
+                            }
+                        }
+                    }
+                    if (bigramsByFirst.isNotEmpty()) {
+                        val iterator = bigramsByFirst.entries.iterator()
+                        while (iterator.hasNext()) {
+                            val entry = iterator.next()
+                            if (matchesTarget(entry.key)) {
+                                iterator.remove()
+                                dirty = dirty or DIRTY_BIGRAMS
+                                continue
+                            }
+                            val bucket = entry.value
+                            var needsFilter = false
+                            for (second in bucket.keys) {
+                                if (matchesTarget(second)) {
+                                    needsFilter = true
+                                    break
+                                }
+                            }
+                            if (needsFilter) {
+                                val filtered = HashMap<String, Int>(bucket.size)
+                                for ((k, v) in bucket) {
+                                    if (!matchesTarget(k)) filtered[k] = v
+                                }
+                                if (filtered.isEmpty()) {
+                                    iterator.remove()
+                                } else {
+                                    entry.setValue(filtered)
+                                }
+                                dirty = dirty or DIRTY_BIGRAMS
+                            }
+                        }
+                    }
+                    if (cmd.latinKey.isNotEmpty()) {
+                        latinSelectionCounts.remove(cmd.latinKey)
+                        if (keptLatinWords.remove(cmd.latinKey)) {
+                            dirty = dirty or DIRTY_LATIN
+                        }
+                    }
+                    if (romanOverrides.isNotEmpty()) {
+                        val iterator = romanOverrides.entries.iterator()
+                        while (iterator.hasNext()) {
+                            val entry = iterator.next()
+                            val bucket = entry.value
+                            var needsFilter = false
+                            for (word in bucket.keys) {
+                                if (matchesTarget(word)) {
+                                    needsFilter = true
+                                    break
+                                }
+                            }
+                            if (needsFilter) {
+                                val copy = HashMap<String, RomanPickEntry>(bucket.size)
+                                for ((k, v) in bucket) {
+                                    if (!matchesTarget(k)) copy[k] = v
+                                }
+                                if (copy.isEmpty()) {
+                                    iterator.remove()
+                                } else {
+                                    entry.setValue(copy)
+                                }
+                                dirty = dirty or DIRTY_ROMAN_OVERRIDES
+                            }
+                        }
+                    }
+                    if (cmd.suppressedKey.isNotEmpty()) {
+                        // Refresh insertion order so most recently suppressed words survive capping.
+                        val existed = suppressedWords.remove(cmd.suppressedKey)
+                        suppressedWords.add(cmd.suppressedKey)
+                        if (suppressedWords.size > MAX_SUPPRESSED_WORDS) {
+                            trimSuppressedWords(MAX_SUPPRESSED_WORDS)
+                        }
+                        if (!existed) {
+                            dirty = dirty or DIRTY_SUPPRESSED
+                        }
+                    }
+                }
+
                 Command.ClearLearning -> {
                     wordCounts.clear()
                     bigramsByFirst.clear()
@@ -432,6 +561,7 @@ class LearningRepository internal constructor(
                     latinSelectionCounts.clear()
                     keptLatinWords.clear()
                     romanOverrides.clear()
+                    suppressedWords.clear()
                     dirty = DIRTY_ALL
                 }
 
@@ -508,6 +638,16 @@ class LearningRepository internal constructor(
                         if (romanOverrides.size > maxRomanOverrideKeys) {
                             pruneRomanOverrides(keepKey = null)
                         }
+                    }
+                    for (rawSuppressed in payload.suppressedWords) {
+                        val key = normalizeSuppressedKey(rawSuppressed)
+                        if (key.isEmpty()) continue
+                        if (suppressedWords.add(key)) {
+                            dirty = dirty or DIRTY_SUPPRESSED
+                        }
+                    }
+                    if (suppressedWords.size > MAX_SUPPRESSED_WORDS) {
+                        trimSuppressedWords(MAX_SUPPRESSED_WORDS)
                     }
                 }
 
@@ -616,6 +756,19 @@ class LearningRepository internal constructor(
     fun hitCount(word: String): Int = snapshotRef.get().wordCounts[word] ?: 0
 
     fun isPersonal(word: String): Boolean = snapshotRef.get().personalWords.containsKey(word)
+
+    /**
+     * Returns true when [word] has been explicitly forgotten/suppressed by the user.
+     *
+     * Wait-free and main-thread safe: returns immediately when no words are suppressed.
+     */
+    fun isSuppressed(word: String): Boolean {
+        val snap = snapshotRef.get().suppressedWords
+        if (snap.isEmpty() && pendingSuppressed.isEmpty()) return false
+        val key = normalizeSuppressedKey(word)
+        if (key.isEmpty()) return false
+        return snap.contains(key) || pendingSuppressed.contains(key)
+    }
 
     /**
      * Returns a read-only point-in-time snapshot of all promoted user-learned Latin words.
@@ -746,6 +899,10 @@ class LearningRepository internal constructor(
     fun addPersonalWord(word: String, roman: String = "") {
         val trimmed = word.trim()
         if (trimmed.isEmpty()) return
+        val suppressedKey = normalizeSuppressedKey(trimmed)
+        if (suppressedKey.isNotEmpty()) {
+            pendingSuppressed.remove(suppressedKey)
+        }
         commands.trySend(Command.AddPersonalWord(trimmed, roman.trim()))
     }
 
@@ -753,8 +910,21 @@ class LearningRepository internal constructor(
         commands.trySend(Command.RemovePersonalWord(word, normalizeLatinKey(word)))
     }
 
+    /**
+     * Forgets all learned signals for [word] and suppresses it from future suggestions
+     * without clearing other learned vocabulary.
+     */
+    fun forgetWord(word: String) {
+        val trimmed = word.trim()
+        val suppressedKey = normalizeSuppressedKey(trimmed)
+        if (suppressedKey.isEmpty()) return
+        pendingSuppressed.add(suppressedKey)
+        commands.trySend(Command.ForgetWord(trimmed, suppressedKey, normalizeLatinKey(trimmed)))
+    }
+
     /** Forgets everything learned and the personal dictionary. */
     fun clearLearning() {
+        pendingSuppressed.clear()
         commands.trySend(Command.ClearLearning)
     }
 
@@ -832,6 +1002,7 @@ class LearningRepository internal constructor(
             bigrams = pairs,
             latinWords = latin,
             romanOverrides = overrides,
+            suppressedWords = snapshot.suppressedWords.take(MAX_SUPPRESSED_WORDS),
         )
     }
 
@@ -854,6 +1025,7 @@ class LearningRepository internal constructor(
         internal const val MAX_ROMAN_OVERRIDE_KEYS = 500
         internal const val MAX_OVERRIDES_PER_KEY = 4
         internal const val MAX_PERSISTED_OVERRIDES = 1_000
+        internal const val MAX_SUPPRESSED_WORDS = 1_000
         internal const val OVERRIDE_MIN_HITS = 1
         internal const val MAX_COMPETITOR_HITS = 2
         internal const val MIN_PERSISTED_BIGRAM = 2
@@ -870,14 +1042,21 @@ class LearningRepository internal constructor(
         private const val DIRTY_PERSONAL = 1 shl 2
         private const val DIRTY_LATIN = 1 shl 3
         private const val DIRTY_ROMAN_OVERRIDES = 1 shl 4
+        private const val DIRTY_SUPPRESSED = 1 shl 5
         private const val DIRTY_ALL =
-            DIRTY_WORDS or DIRTY_BIGRAMS or DIRTY_PERSONAL or DIRTY_LATIN or DIRTY_ROMAN_OVERRIDES
+            DIRTY_WORDS or DIRTY_BIGRAMS or DIRTY_PERSONAL or DIRTY_LATIN or DIRTY_ROMAN_OVERRIDES or DIRTY_SUPPRESSED
 
         @OptIn(ExperimentalCoroutinesApi::class)
         private fun defaultActorDispatcher(): CoroutineDispatcher =
             Dispatchers.IO.limitedParallelism(1)
 
         internal fun normalizeRomanKey(roman: String): String = normalizeLatinKey(roman)
+
+        internal fun normalizeSuppressedKey(word: String): String {
+            val trimmed = word.trim()
+            if (trimmed.isEmpty()) return ""
+            return trimmed.lowercase(Locale.ROOT)
+        }
 
         private fun hasLetter(text: String): Boolean {
             for (index in text.indices) {

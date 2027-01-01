@@ -638,6 +638,120 @@ class CompositionControllerTest {
         )
     }
 
+    @Test
+    fun cycleSelectedTextCase_cyclesLowercaseTitleCaseUppercaseAndPreservesSelectionBounds() {
+        val ic = FakeInputConnection(
+            initialText = "say hello world!",
+            selectionStart = 4,
+            selectionEnd = 15,
+            baseStartOffset = 10,
+        )
+        val controller = CompositionController(FakeImeHost(ic), uptimeMillis = { 1_000L })
+
+        var appliedCase: CompositionController.SelectionCase? = null
+        assertTrue(controller.cycleSelectedTextCase(ic) { appliedCase = it })
+        assertEquals("say Hello World!", ic.text)
+        assertEquals(CompositionController.SelectionCase.TITLE_CASE, appliedCase)
+        assertEquals(4, ic.selectionStart)
+        assertEquals(15, ic.selectionEnd)
+        assertEquals(listOf(14 to 25), ic.selectionCalls)
+        assertEquals(1, ic.batchBeginCount)
+        assertEquals(1, ic.batchEndCount)
+        assertFalse(controller.isExternalSelectionUpdate())
+
+        assertTrue(controller.cycleSelectedTextCase(ic) { appliedCase = it })
+        assertEquals("say HELLO WORLD!", ic.text)
+        assertEquals(CompositionController.SelectionCase.UPPERCASE, appliedCase)
+        assertEquals(4, ic.selectionStart)
+        assertEquals(15, ic.selectionEnd)
+        assertEquals(2, ic.batchBeginCount)
+        assertEquals(2, ic.batchEndCount)
+
+        assertTrue(controller.cycleSelectedTextCase(ic) { appliedCase = it })
+        assertEquals("say hello world!", ic.text)
+        assertEquals(CompositionController.SelectionCase.LOWERCASE, appliedCase)
+        assertEquals(4, ic.selectionStart)
+        assertEquals(15, ic.selectionEnd)
+        assertEquals(3, ic.batchBeginCount)
+        assertEquals(3, ic.batchEndCount)
+    }
+
+    @Test
+    fun cycleSelectedTextCase_handlesContractionsAndReversedSelection() {
+        val ic = FakeInputConnection(
+            initialText = "don't stop",
+            selectionStart = 10,
+            selectionEnd = 0,
+        )
+        val controller = CompositionController(FakeImeHost(ic), uptimeMillis = { 1_000L })
+
+        assertTrue(controller.cycleSelectedTextCase(ic))
+        assertEquals("Don't Stop", ic.text)
+        assertEquals(0, ic.selectionStart)
+        assertEquals(10, ic.selectionEnd)
+
+        assertTrue(controller.cycleSelectedTextCase(ic))
+        assertEquals("DON'T STOP", ic.text)
+        assertEquals(0, ic.selectionStart)
+        assertEquals(10, ic.selectionEnd)
+    }
+
+    @Test
+    fun cycleSelectedTextCase_returnsFalseForDevanagariDigitsPunctuationAndSensitiveFields() {
+        val devanagariIc = FakeInputConnection(initialText = "नमस्ते नेपाल", selectionStart = 0, selectionEnd = 6)
+        val devanagariController = CompositionController(FakeImeHost(devanagariIc))
+        assertFalse(devanagariController.cycleSelectedTextCase(devanagariIc))
+        assertEquals("नमस्ते नेपाल", devanagariIc.text)
+        assertEquals(0, devanagariIc.batchBeginCount)
+
+        val digitsIc = FakeInputConnection(initialText = "12345!@#", selectionStart = 0, selectionEnd = 8)
+        val digitsController = CompositionController(FakeImeHost(digitsIc))
+        assertFalse(digitsController.cycleSelectedTextCase(digitsIc))
+        assertEquals("12345!@#", digitsIc.text)
+
+        val sensitiveIc = FakeInputConnection(initialText = "secret", selectionStart = 0, selectionEnd = 6)
+        val sensitiveController = CompositionController(
+            FakeImeHost(sensitiveIc, editorDescriptor = EditorDescriptor.Text.copy(sensitive = true)),
+        )
+        assertFalse(sensitiveController.cycleSelectedTextCase(sensitiveIc))
+        assertEquals("secret", sensitiveIc.text)
+    }
+
+    @Test
+    fun cycleSelectedTextCase_fallsBackToTrackedSelectionOrSkipsInvalidSetSelection() {
+        // When ExtractedText omits bounds, tracked selection offsets from noteSelectionUpdate are used.
+        val trackedIc = FakeInputConnection(
+            initialText = "hello world",
+            selectionStart = 6,
+            selectionEnd = 11,
+            omitExtractedTextBounds = true,
+        )
+        val trackedController = CompositionController(FakeImeHost(trackedIc))
+        trackedController.noteSelectionUpdate(selectionStart = 6, selectionEnd = 11)
+
+        assertTrue(trackedController.cycleSelectedTextCase(trackedIc))
+        assertEquals("hello World", trackedIc.text)
+        assertEquals(listOf(6 to 11), trackedIc.selectionCalls)
+        assertEquals(6, trackedIc.selectionStart)
+        assertEquals(11, trackedIc.selectionEnd)
+
+        // When ExtractedText omits bounds and tracked offsets are negative (e.g. after reset),
+        // commit the transformed text without calling setSelection on invalid indices.
+        val unknownBoundsIc = FakeInputConnection(
+            initialText = "hello world",
+            selectionStart = 6,
+            selectionEnd = 11,
+            omitExtractedTextBounds = true,
+        )
+        val unknownBoundsController = CompositionController(FakeImeHost(unknownBoundsIc))
+        unknownBoundsController.noteSelectionUpdate(selectionStart = 6, selectionEnd = 11)
+        unknownBoundsController.reset(unknownBoundsIc)
+
+        assertTrue(unknownBoundsController.cycleSelectedTextCase(unknownBoundsIc))
+        assertEquals("hello World", unknownBoundsIc.text)
+        assertTrue(unknownBoundsIc.selectionCalls.isEmpty())
+    }
+
     private class FakeImeHost(
         override val inputConnection: InputConnection?,
         override val editorDescriptor: EditorDescriptor = EditorDescriptor.Text,
@@ -660,6 +774,7 @@ class CompositionControllerTest {
         private val rejectDeleteSurroundingText: Boolean = false,
         private val acceptSendKeyEvent: Boolean = false,
         private val acceptContextMenuActions: Boolean = false,
+        private val omitExtractedTextBounds: Boolean = false,
     ) : InputConnection {
 
         private val buffer = StringBuilder(initialText)
@@ -707,8 +822,8 @@ class CompositionControllerTest {
             return ExtractedText().apply {
                 text = buffer.toString()
                 startOffset = baseStartOffset
-                selectionStart = this@FakeInputConnection.selectionStart
-                selectionEnd = this@FakeInputConnection.selectionEnd
+                selectionStart = if (omitExtractedTextBounds) -1 else this@FakeInputConnection.selectionStart
+                selectionEnd = if (omitExtractedTextBounds) -1 else this@FakeInputConnection.selectionEnd
             }
         }
 
