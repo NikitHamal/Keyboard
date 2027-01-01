@@ -21,6 +21,7 @@ import np.com.nepalikeyboard.engine.Candidate
 import np.com.nepalikeyboard.engine.CandidateEngine
 import np.com.nepalikeyboard.engine.CandidateKind
 import np.com.nepalikeyboard.engine.EnglishLexicon
+import np.com.nepalikeyboard.engine.GlidePath
 import np.com.nepalikeyboard.engine.unicode.Devanagari
 import np.com.nepalikeyboard.keyboard.FeedbackConfig
 import np.com.nepalikeyboard.keyboard.KeyDef
@@ -172,6 +173,8 @@ internal class KeyboardController(
     )
 
     private var undo: UndoSnapshot? = null
+    private var lastGlideCommitWord: String? = null
+    private var lastGlideRomanKey: String? = null
     private var suppressEnglishAutoCorrectForBuffer: String? = null
     private var swipeDeleteGestureActive = false
     private val textEditing = TextEditingSession(
@@ -664,6 +667,35 @@ internal class KeyboardController(
         publish()
     }
 
+    override fun onGlidePathCommitted(path: GlidePath) {
+        if (EmojiSearchRouter.isActive(panel, emojiSearchActive)) return
+        val editor = host.editorDescriptor
+        if (!snapshot.glideTypingEnabled || editor.sensitive) return
+        if (mode != KeyboardMode.ENGLISH && mode != KeyboardMode.ROMAN) return
+        if (path.layoutId != LayoutId.ENGLISH && path.layoutId != LayoutId.ROMAN) return
+        flushPendingSpace()
+        dismissRecentClipboardChip()
+        generation++
+        val request = generation
+        candidatesLoading = true
+        val shiftMode = when (shift) {
+            ShiftState.LOCKED -> CandidateEngine.GLIDE_SHIFT_LOCKED
+            ShiftState.AUTO, ShiftState.ON -> CandidateEngine.GLIDE_SHIFT_TITLE
+            ShiftState.OFF -> CandidateEngine.GLIDE_SHIFT_OFF
+        }
+        engine.submitGlide(
+            generation = request,
+            path = path,
+            englishMode = mode == KeyboardMode.ENGLISH,
+            autoTransliterate = snapshot.autoTransliterate,
+            devanagariDigits = usesDevanagariNumerals(editor),
+            previousWord = contextWordBeforeCaret(),
+            leftContext = leftContext(),
+            shiftMode = shiftMode,
+        )
+        publish()
+    }
+
     // -----------------------------------------------------------------------
     // Hardware / API lane
     // -----------------------------------------------------------------------
@@ -900,6 +932,23 @@ internal class KeyboardController(
                 sensitive = host.editorDescriptor.sensitive,
             ) &&
             revertAutoCorrect(ic, activeUndo!!)
+        ) {
+            composingPreview = ""
+            candidates = emptyList()
+            lastCommittedWord = null
+            updateShiftAfterEdit()
+            refreshCandidates()
+            return
+        }
+        // 0.6. Single-tap Backspace immediately after a glided commit removes the entire
+        //      glided word and its auto-inserted leading space in one step.
+        if (shouldRevertGlideCommitOnBackspace(
+                activeUndo = activeUndo,
+                hasRomanInput = composer.hasRomanInput,
+                hasSelection = composer.hasSelection(ic),
+                sensitive = host.editorDescriptor.sensitive,
+            ) &&
+            revertGlideCommit(composer, ic, activeUndo!!)
         ) {
             composingPreview = ""
             candidates = emptyList()
@@ -1229,6 +1278,8 @@ internal class KeyboardController(
 
     override fun onCandidateSelected(candidate: Candidate) {
         flushPendingSpace()
+        val glideWord = lastGlideCommitWord
+        val glideRoman = lastGlideRomanKey
         clearUndo()
         suppressEnglishAutoCorrectForBuffer = null
         dismissRecentClipboardChip()
@@ -1320,6 +1371,36 @@ internal class KeyboardController(
             composer.replaceBeforeCaret(ic, deleteChars = 1, replacement = ".", addSpaceAfter = false)
             justInsertedDanda = false
             lastCommittedWord = null
+        } else if (glideWord != null && candidate.kind != CandidateKind.PREDICTION) {
+            if (candidate.text != glideWord && composer.leftContextText(ic, glideWord.length) == glideWord) {
+                composer.replaceBeforeCaret(
+                    ic = ic,
+                    deleteChars = glideWord.length,
+                    replacement = candidate.text,
+                    addSpaceAfter = false,
+                )
+            }
+            val previous = lastCommittedWord
+            val editor = host.editorDescriptor
+            if (mode == KeyboardMode.ENGLISH) {
+                learnWord(candidate.text, roman = "")
+            } else {
+                val roman = glideRoman.orEmpty()
+                learnWord(candidate.text, roman)
+                if (roman.isNotEmpty()) {
+                    recordExplicitRomanSelection(
+                        learning = runtime.learning,
+                        roman = roman,
+                        candidate = candidate,
+                        sensitive = editor.sensitive,
+                        noPersonalizedLearning = editor.noPersonalizedLearning,
+                    )
+                }
+            }
+            if (canLearnInEditor(editor) && previous != null && previous != candidate.text) {
+                runtime.learning.recordBigram(previous, candidate.text)
+            }
+            lastCommittedWord = candidate.text
         } else {
             val prefix = if (candidate.kind != CandidateKind.PREDICTION) wordPrefixBeforeCaret() else null
             if (prefix != null) {
@@ -1382,6 +1463,7 @@ internal class KeyboardController(
             if (composer.hasRomanInput) commitRoman(ic, correctedWord = null)
         }
         mode = next
+        clearUndo()
         suppressEnglishAutoCorrectForBuffer = null
         showingSymbols = false
         symbolsAlt = false
@@ -1659,6 +1741,59 @@ internal class KeyboardController(
         publish()
     }
 
+    override fun onGlideCandidatesReady(
+        generation: Long,
+        candidates: List<Candidate>,
+        topRomanKey: String?,
+    ) {
+        if (generation != this.generation) return
+        candidatesLoading = false
+        val editor = host.editorDescriptor
+        if (!snapshot.glideTypingEnabled || editor.sensitive) {
+            publish()
+            return
+        }
+        val top = candidates.firstOrNull()
+        if (top == null || top.text.isEmpty()) {
+            publish()
+            return
+        }
+        val ic = host.inputConnection
+        if (ic == null) {
+            publish()
+            return
+        }
+        if (composer.hasRomanInput) {
+            commitRoman(ic, correctedWord = null, transliterate = mode == KeyboardMode.ROMAN)
+        }
+        val beforeChar = composer.readTextBefore(ic, 1)?.lastOrNull()
+        val leadingSpace = shouldInsertLeadingSpaceBeforeGlide(beforeChar)
+        val committedText = if (leadingSpace) " ${top.text}" else top.text
+        composer.commitText(
+            ic = ic,
+            text = committedText,
+            addSpaceAfter = false,
+            devanagariDigits = false,
+        )
+        val previous = lastCommittedWord
+        val roman = if (mode == KeyboardMode.ROMAN) (topRomanKey ?: top.hint.orEmpty()) else ""
+        learnWord(top.text, roman = roman)
+        if (canLearnInEditor(editor) && previous != null && previous != top.text) {
+            runtime.learning.recordBigram(previous, top.text)
+        }
+        lastCommittedWord = top.text
+        composingPreview = ""
+        justInsertedDanda = false
+        undo = buildGlideCommitUndo(
+            committedTextWithLeadingSpace = committedText,
+            sensitive = editor.sensitive,
+        )
+        lastGlideCommitWord = top.text
+        lastGlideRomanKey = roman.ifEmpty { null }
+        this.candidates = if (snapshot.showSuggestions) candidates else emptyList()
+        updateShiftAfterEdit()
+    }
+
     /**
      * The word immediately before the caret, ignoring our own composing text.
      *
@@ -1788,6 +1923,8 @@ internal class KeyboardController(
 
     private fun clearUndo() {
         undo = null
+        lastGlideCommitWord = null
+        lastGlideRomanKey = null
         swipeDeleteGestureActive = false
     }
 
@@ -1855,6 +1992,10 @@ internal class KeyboardController(
 
             UndoKind.AUTOCORRECT -> {
                 applyAutocorrectUndo(composer, ic, active)
+            }
+
+            UndoKind.GLIDE_COMMIT -> {
+                revertGlideCommit(composer, ic, active)
             }
         }
         lastCommittedWord = null
@@ -2739,6 +2880,8 @@ internal class KeyboardController(
             longPressSymbols = snapshot.longPressSymbols,
             cursorDragEnabled = snapshot.cursorDragEnabled,
             swipeDeleteEnabled = snapshot.swipeDeleteEnabled,
+            glideTypingEnabled = snapshot.glideTypingEnabled,
+            glideTrailEnabled = snapshot.glideTrailEnabled,
             cursorGlideSpeed = snapshot.cursorGlideSpeed,
             feedback = FeedbackConfig(
                 hapticsEnabled = snapshot.hapticsEnabled,
@@ -3201,6 +3344,58 @@ internal class KeyboardController(
                 deleteChars = expected.length,
                 replacement = snapshot.originalText,
                 addSpaceAfter = snapshot.trailingSpace,
+            )
+            return true
+        }
+
+        internal fun shouldInsertLeadingSpaceBeforeGlide(charBeforeCaret: Char?): Boolean {
+            if (charBeforeCaret == null) return false
+            if (charBeforeCaret.isWhitespace()) return false
+            return when (charBeforeCaret) {
+                '(', '[', '{', '"', '\'', '/', '-', '\u2018', '\u201C' -> false
+                else -> true
+            }
+        }
+
+        internal fun buildGlideCommitUndo(
+            committedTextWithLeadingSpace: String,
+            sensitive: Boolean,
+        ): UndoSnapshot? {
+            if (sensitive || committedTextWithLeadingSpace.isEmpty()) return null
+            return UndoSnapshot(
+                kind = UndoKind.GLIDE_COMMIT,
+                originalText = "",
+                replacementText = committedTextWithLeadingSpace,
+                replacementLength = committedTextWithLeadingSpace.length,
+            )
+        }
+
+        internal fun shouldRevertGlideCommitOnBackspace(
+            activeUndo: UndoSnapshot?,
+            hasRomanInput: Boolean,
+            hasSelection: Boolean,
+            sensitive: Boolean,
+        ): Boolean =
+            activeUndo != null &&
+                activeUndo.kind == UndoKind.GLIDE_COMMIT &&
+                !hasRomanInput &&
+                !hasSelection &&
+                !sensitive
+
+        internal fun revertGlideCommit(
+            composer: CompositionController,
+            ic: InputConnection,
+            active: UndoSnapshot,
+        ): Boolean {
+            if (active.kind != UndoKind.GLIDE_COMMIT) return false
+            val expected = active.replacementText
+            if (expected.isEmpty()) return false
+            if (composer.leftContextText(ic, expected.length) != expected) return false
+            composer.replaceBeforeCaret(
+                ic = ic,
+                deleteChars = expected.length,
+                replacement = "",
+                addSpaceAfter = false,
             )
             return true
         }

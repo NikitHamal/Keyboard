@@ -37,6 +37,44 @@ class EnglishLexicon private constructor(
 
     private val frequencyLookup = PayloadFrequencyLookup { frequencies[it] }
 
+    /**
+     * Iterates dictionary words whose first and last ASCII letters match [startMask] and [endMask].
+     * Used by [SpatialGlideDecoder] on `WorkerThreads.inference` without allocating intermediate lists.
+     */
+    internal inline fun forEachGlideCandidate(
+        startMask: Int,
+        endMask: Int,
+        visitor: (word: String, frequency: Int) -> Unit,
+    ) {
+        val count = words.size
+        for (i in 0 until count) {
+            val word = words[i]
+            val len = word.length
+            if (len < 2) continue
+            val firstIdx = firstAsciiLetterIndex(word)
+            if (firstIdx < 0 || (startMask and (1 shl firstIdx)) == 0) continue
+            val lastIdx = lastAsciiLetterIndex(word)
+            if (lastIdx < 0 || (endMask and (1 shl lastIdx)) == 0) continue
+            visitor(word, frequencies[i])
+        }
+    }
+
+    internal fun firstAsciiLetterIndex(word: String): Int {
+        for (i in 0 until word.length) {
+            val c = word[i]
+            if (c in 'a'..'z') return c - 'a'
+        }
+        return -1
+    }
+
+    internal fun lastAsciiLetterIndex(word: String): Int {
+        for (i in word.length - 1 downTo 0) {
+            val c = word[i]
+            if (c in 'a'..'z') return c - 'a'
+        }
+        return -1
+    }
+
     fun isKnownWord(word: String): Boolean {
         if (word.isEmpty()) return false
         val lower = asciiLowercase(word)

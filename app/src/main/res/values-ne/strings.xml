@@ -199,6 +199,10 @@
     <string name="setting_show_toolbar_desc">कुञ्जीमाथि इमोजी, लेखन उपकरण, क्लिपबोर्ड र सेटिङ देखाउनुहोस्।</string>
 
     <!-- Gestures section -->
+    <string name="setting_glide_typing">ग्लाइड टाइपिङ</string>
+    <string name="setting_glide_typing_desc">अङ्ग्रेजी र रोमनाइज्ड नेपालीमा शब्द टाइप गर्न अक्षरहरूमा औँला सार्नुहोस्।</string>
+    <string name="setting_glide_trail">स्वाइप रेखा देखाउनुहोस्</string>
+    <string name="setting_glide_trail_desc">कुञ्जीहरूमा औँला सार्दा हराउँदै जाने रेखा देखाउनुहोस्।</string>
     <string name="setting_cursor_drag">कर्सर सार्नुहोस्</string>
     <string name="setting_cursor_drag_desc">स्पेसबारमा औँला बायाँ वा दायाँ सार्नुहोस्।</string>
     <string name="setting_swipe_delete">पूरै शब्द मेट्नुहोस्</string>

@@ -130,6 +130,10 @@ class SettingsRepository(
 
     suspend fun setSwipeDeleteEnabled(value: Boolean) = write(Keys.SWIPE_DELETE, value)
 
+    suspend fun setGlideTypingEnabled(value: Boolean) = write(Keys.GLIDE_TYPING, value)
+
+    suspend fun setGlideTrailEnabled(value: Boolean) = write(Keys.GLIDE_TRAIL, value)
+
     suspend fun setCursorGlideSpeed(value: Float) =
         write(Keys.CURSOR_GLIDE_SPEED, value.coerceIn(0.4f, 2.5f))
 
@@ -192,6 +196,8 @@ class SettingsRepository(
             soundEnabled = prefs[Keys.SOUND_ENABLED] ?: defaults.soundEnabled,
             cursorDragEnabled = prefs[Keys.CURSOR_DRAG] ?: defaults.cursorDragEnabled,
             swipeDeleteEnabled = prefs[Keys.SWIPE_DELETE] ?: defaults.swipeDeleteEnabled,
+            glideTypingEnabled = prefs[Keys.GLIDE_TYPING] ?: defaults.glideTypingEnabled,
+            glideTrailEnabled = prefs[Keys.GLIDE_TRAIL] ?: defaults.glideTrailEnabled,
             cursorGlideSpeed = (prefs[Keys.CURSOR_GLIDE_SPEED] ?: defaults.cursorGlideSpeed)
                 .coerceIn(0.4f, 2.5f),
             longPressSymbols = prefs[Keys.LONG_PRESS_SYMBOLS] ?: defaults.longPressSymbols,
@@ -230,6 +236,8 @@ class SettingsRepository(
         val SOUND_ENABLED = booleanPreferencesKey("sound_enabled")
         val CURSOR_DRAG = booleanPreferencesKey("cursor_drag")
         val SWIPE_DELETE = booleanPreferencesKey("swipe_delete")
+        val GLIDE_TYPING = booleanPreferencesKey("glide_typing")
+        val GLIDE_TRAIL = booleanPreferencesKey("glide_trail")
         val CURSOR_GLIDE_SPEED = floatPreferencesKey("cursor_glide_speed")
         val LONG_PRESS_SYMBOLS = booleanPreferencesKey("long_press_symbols")
         val CLIPBOARD_ENABLED = booleanPreferencesKey("clipboard_enabled")

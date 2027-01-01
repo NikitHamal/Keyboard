@@ -42,6 +42,53 @@ class Lexicon private constructor(
 
     private val frequencyLookup = PayloadFrequencyLookup { entries[it].frequency }
 
+    /**
+     * Iterates all Romanized keys (primary [LexiconEntry.roman] and [LexiconEntry.altRoman], matching
+     * the keys indexed in [romanTrie]) whose first and last ASCII letters match [startMask] and [endMask].
+     */
+    internal inline fun forEachRomanGlideCandidate(
+        startMask: Int,
+        endMask: Int,
+        visitor: (romanKey: String, entry: LexiconEntry) -> Unit,
+    ) {
+        val count = entries.size
+        for (i in 0 until count) {
+            val entry = entries[i]
+            if (matchesGlideMask(entry.roman, startMask, endMask)) {
+                visitor(entry.roman, entry)
+            }
+            val alts = entry.altRoman
+            for (j in 0 until alts.size) {
+                val alt = alts[j]
+                if (matchesGlideMask(alt, startMask, endMask)) {
+                    visitor(alt, entry)
+                }
+            }
+        }
+    }
+
+    internal fun matchesGlideMask(key: String, startMask: Int, endMask: Int): Boolean {
+        if (key.length < 2) return false
+        var firstIdx = -1
+        for (i in 0 until key.length) {
+            val c = key[i]
+            if (c in 'a'..'z') {
+                firstIdx = c - 'a'
+                break
+            }
+        }
+        if (firstIdx < 0 || (startMask and (1 shl firstIdx)) == 0) return false
+        var lastIdx = -1
+        for (i in key.length - 1 downTo 0) {
+            val c = key[i]
+            if (c in 'a'..'z') {
+                lastIdx = c - 'a'
+                break
+            }
+        }
+        return lastIdx >= 0 && (endMask and (1 shl lastIdx)) != 0
+    }
+
     // -----------------------------------------------------------------------
     // Lookups
     // -----------------------------------------------------------------------
