@@ -24,6 +24,7 @@ struct ContentView: View {
                     VStack(alignment: .leading, spacing: 20) {
                         privacyBanner
                         voiceDictationCard
+                        personalDictionaryCard
                         setupGuideCard
                         keyboardSettingsCard(scrollProxy: scrollProxy)
                         typingSandboxCard
@@ -114,6 +115,41 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
+            .tint(.teal)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var personalDictionaryCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "text.book.closed.fill")
+                    .font(.subheadline)
+                    .foregroundStyle(.teal)
+                Text("Personal Dictionary")
+                    .font(.headline)
+                Spacer()
+                Text("Full Access Optional")
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .foregroundStyle(.teal)
+                    .background(Capsule().fill(Color.teal.opacity(0.15)))
+            }
+
+            Text("Add custom Nepali or English words with optional Romanized shortcuts, or clear learned vocabulary. iOS Text Replacement and Contacts work offline without Full Access; Full Access syncs entries added here with the keyboard.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+
+            NavigationLink {
+                PersonalDictionaryView()
+            } label: {
+                Label("Manage Personal Dictionary", systemImage: "book.pages")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
             .tint(.teal)
         }
         .padding(14)

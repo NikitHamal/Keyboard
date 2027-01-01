@@ -2030,12 +2030,22 @@ final class TlmParityTests: XCTestCase {
             ("20wota", "२०वटा"),
             ("2din", "२दिन"),
             ("5baje", "५बजे"),
+            ("7arba", "७अर्ब"),
+            ("18khoka", "१८खोका"),
+            ("5lakh", "५लाख"),
+            ("50hajar", "५०हजार"),
+            ("3barsa", "३वर्ष"),
+            ("2082ma", "२०८२मा"),
+            ("100jana", "१००जना"),
         ]
         for (roman, expected) in positive {
             XCTAssertEqual(try engine.transliterate(roman), expected, "Expected \(roman) -> \(expected)")
         }
 
-        let negative = ["6am", "6AM", "6pm", "v6", "i6", "a6", "ipv6", "mp3", "4k", "50k", "15k", "12months"]
+        let negative = [
+            "6am", "6AM", "6pm", "v6", "i6", "a6", "ipv6", "mp3", "4k", "50k", "15k", "300k",
+            "12months", "5g", "100mb", "1st", "2nd", "3rd", "1080p", "0ta", "500mA",
+        ]
         for tok in negative {
             XCTAssertEqual(try engine.transliterate(tok), tok, "Expected \(tok) to remain Latin")
         }
@@ -2328,5 +2338,32 @@ final class TlmParityTests: XCTestCase {
         XCTAssertFalse(engine.keepsLatin("VAT"))
         XCTAssertEqual(try engine.transliterate("BRO"), "ब्रो")
         XCTAssertEqual(try engine.transliterate("VAT"), "भात")
+    }
+
+    func testLayer3MaAndKiDisambiguation() async throws {
+        let engine = try await TlmLoader.load(from: Self.assetsDirURL(), usePrefixes: false).engine
+        let cases: [(String, String)] = [
+            ("thau haru ma gaye", "ठाउँहरूमा गए"),
+            ("kura haru ma dhyan deu", "कुराहरूमा ध्यान देऊ"),
+            ("2100 samma ma PM huna saknu hunchha", "२१०० सम्म मा PM हुन सक्नुहुन्छ"),
+            ("QR ma ki Cash ma?", "QR मा कि क्यासमा?"),
+            ("chiya ki coffee?", "चिया कि कफी?"),
+            ("aaja ki bholi?", "आज कि भोलि?"),
+            ("ramro ki naramro?", "राम्रो कि नराम्रो?"),
+            ("ram ki aama", "रामकी आमा"),
+            ("16 barsa ki thiin", "१६ वर्षकी थिइन्"),
+            ("uslai ma bhanchhu", "उसलाई म भन्छु"),
+            ("sathi haru ma lai", "साथीहरू मलाई"),
+            ("xas ki", "छस् कि"),
+            ("xas ki chhainas", "छस् कि छैनस्"),
+            ("xas ki xainas", "छस् कि छैनस्"),
+            ("xas ki didi", "छस् कि दिदी"),
+        ]
+        for (roman, expected) in cases {
+            XCTAssertEqual(try engine.transliterate(roman), expected, "Expected \(roman) -> \(expected)")
+        }
+        let sugg = try engine.suggest(left: "छस् ", roman: "ki")
+        XCTAssertEqual(sugg.words.first, "कि")
+        XCTAssertEqual(sugg.joins.first, false)
     }
 }
