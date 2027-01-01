@@ -53,6 +53,7 @@ internal data class LearningPayloadDto(
     val bigrams: List<BigramDto> = emptyList(),
     val latinWords: List<String> = emptyList(),
     val romanOverrides: List<RomanPickOverrideDto> = emptyList(),
+    val suppressedWords: List<String> = emptyList(),
 )
 
 // ---------------------------------------------------------------------------

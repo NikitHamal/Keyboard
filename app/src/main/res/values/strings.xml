@@ -117,6 +117,8 @@
     <string name="write_scope_selection">Selected text</string>
     <string name="write_scope_field">Whole field</string>
     <string name="undo_action">Undo</string>
+    <string name="suggestion_remove_confirm">Remove “%1$s”</string>
+    <string name="suggestion_remove_cancel">Cancel</string>
 
     <string name="action_default">Enter</string>
     <string name="action_none">Enter</string>

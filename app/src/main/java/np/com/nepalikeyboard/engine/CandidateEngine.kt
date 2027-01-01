@@ -335,7 +335,7 @@ class CandidateEngine(
         // words (names, transliterated English) keep the literal rendering.
         val keepLatin = learning.keepsLatin(buffer)
         val devanagari = exactEntry?.word ?: transliteration
-        if (devanagari.isNotEmpty() && devanagari != buffer) {
+        if (devanagari.isNotEmpty() && devanagari != buffer && !learning.isSuppressed(devanagari)) {
             result += Candidate(
                 text = devanagari,
                 hint = if (keepLatin) null else buffer,
@@ -350,6 +350,7 @@ class CandidateEngine(
 
         val personal = learning.personalState.value
         for (word in personal) {
+            if (learning.isSuppressed(word.word)) continue
             val romanKey = word.roman
             val matchesRoman = romanKey.isNotEmpty() && romanKey.lowercase().startsWith(lowercase)
             val matchesDevanagari = transliteration.isNotEmpty() && word.word.startsWith(transliteration)
@@ -371,6 +372,7 @@ class CandidateEngine(
         if (lexicon != null) {
             val prefixNode = lexicon.candidatesForRoman(lowercase, LIMIT)
             for (entry in prefixNode) {
+                if (learning.isSuppressed(entry.word)) continue
                 if (!seen.add(entry.word)) continue
                 val isExact = exactEntry?.word == entry.word
                 ranked += Candidate(
@@ -434,6 +436,7 @@ class CandidateEngine(
             keepLatin = keepLatin,
             personalWords = learning.personalState.value,
             preferredOverride = preferredOverride,
+            isSuppressed = learning::isSuppressed,
         )
         if (!request.emojiSuggestionsEnabled) return base
         val primary = base.firstOrNull { it.kind == CandidateKind.TRANSLITERATION }?.text
@@ -530,6 +533,7 @@ class CandidateEngine(
         val successors = learning.nextWords(previous, LIMIT) +
             if (previous != previous.lowercase()) learning.nextWords(previous.lowercase(), LIMIT) else emptyList()
         for (word in successors) {
+            if (learning.isSuppressed(word.word)) continue
             if (word.word.any { np.com.nepalikeyboard.engine.unicode.Devanagari.isDevanagariBlock(it) }) continue
             if (!seen.add(word.word.lowercase())) continue
             result += Candidate(
@@ -565,7 +569,7 @@ class CandidateEngine(
                     score = Int.MAX_VALUE,
                 )
             }
-            if (lexicon.isKnownWord(prefix) && seen.add(prefix)) {
+            if (lexicon.isKnownWord(prefix) && !learning.isSuppressed(prefix) && seen.add(prefix)) {
                 result += Candidate(
                     text = prefix,
                     hint = exact?.roman,
@@ -574,6 +578,7 @@ class CandidateEngine(
                 )
             }
             for (entry in lexicon.candidatesForDevanagari(prefix, LIMIT)) {
+                if (learning.isSuppressed(entry.word)) continue
                 if (!seen.add(entry.word)) continue
                 result += Candidate(
                     text = entry.word,
@@ -592,6 +597,7 @@ class CandidateEngine(
             // Cold start: offer the highest-frequency words of the lexicon.
             val top = lexicon?.topWords(COLD_START_LIMIT).orEmpty()
             for (entry in top) {
+                if (learning.isSuppressed(entry.word)) continue
                 if (!seen.add(entry.word)) continue
                 result += Candidate(
                     text = entry.word,
@@ -605,6 +611,7 @@ class CandidateEngine(
 
         if (lexicon != null) {
             for ((word, count) in lexicon.bigrams.successors(previous, LIMIT)) {
+                if (learning.isSuppressed(word)) continue
                 if (!seen.add(word)) continue
                 result += Candidate(
                     text = word,
@@ -623,6 +630,7 @@ class CandidateEngine(
         }
 
         for (word in learning.nextWords(previous, LIMIT)) {
+            if (learning.isSuppressed(word.word)) continue
             if (!seen.add(word.word)) continue
             result += Candidate(
                 text = word.word,
@@ -728,6 +736,7 @@ class CandidateEngine(
 
             // (2) Personal shortcuts / dictionary entries rank ahead of general dictionary completions.
             for (word in personalWords) {
+                if (learning.isSuppressed(word.word)) continue
                 val romanKey = word.roman.trim()
                 val romanLower = EnglishLexicon.asciiLowercase(romanKey)
                 val wordLower = EnglishLexicon.asciiLowercase(word.word)
@@ -764,7 +773,9 @@ class CandidateEngine(
                 //     (when autoCorrectEnabled) and the precomputed async commit target.
                 if (!isKnown && lowercase.length >= 2) {
                     val corrections = lexicon.fuzzyCorrections(lowercase, maxDistance = 2, limit = LIMIT)
-                    autoCorrection = corrections.firstOrNull()?.let { EnglishLexicon.applyCase(buffer, it.word) }
+                    autoCorrection = corrections
+                        .firstOrNull { !learning.isSuppressed(it.word) }
+                        ?.let { EnglishLexicon.applyCase(buffer, it.word) }
                     if (autoCorrectEnabled && autoCorrection != null && !autoCorrection.equals(buffer, ignoreCase = true)) {
                         val targetLower = EnglishLexicon.asciiLowercase(autoCorrection)
                         seen.add(targetLower)
@@ -779,6 +790,7 @@ class CandidateEngine(
                         }
                     }
                     for (correction in corrections) {
+                        if (learning.isSuppressed(correction.word)) continue
                         val cased = EnglishLexicon.applyCase(buffer, correction.word)
                         if (cased.equals(buffer, ignoreCase = true)) continue
                         if (!seen.add(correction.word)) continue
@@ -797,6 +809,7 @@ class CandidateEngine(
 
                 // (4) Frequency-ranked prefix completions from CompactTrie.
                 for (entry in lexicon.prefixCompletions(lowercase, LIMIT)) {
+                    if (learning.isSuppressed(entry.word)) continue
                     val cased = EnglishLexicon.applyCase(buffer, entry.word)
                     if (cased.equals(buffer, ignoreCase = true)) continue
                     if (!seen.add(entry.word)) continue
@@ -846,6 +859,7 @@ class CandidateEngine(
             keepLatin: Boolean,
             personalWords: List<np.com.nepalikeyboard.data.PersonalWord>,
             preferredOverride: String? = null,
+            isSuppressed: (String) -> Boolean = { false },
         ): List<Candidate> {
             val result = ArrayList<Candidate>(MAX_CANDIDATES)
             val seen = HashSet<String>()
@@ -858,7 +872,8 @@ class CandidateEngine(
             val activeOverride = if (
                 !keepLatin &&
                 !preferredOverride.isNullOrBlank() &&
-                !preferredOverride.equals(buffer, ignoreCase = true)
+                !preferredOverride.equals(buffer, ignoreCase = true) &&
+                !isSuppressed(preferredOverride)
             ) {
                 preferredOverride
             } else {
@@ -880,6 +895,7 @@ class CandidateEngine(
             }
 
             for ((index, word) in words.withIndex()) {
+                if (isSuppressed(word)) continue
                 if (word.equals(buffer, ignoreCase = true) || !seen.add(word)) continue
                 val isPrimaryTransliteration = !keepLatin && !hasPrimaryTransliteration
                 result += Candidate(
@@ -898,6 +914,7 @@ class CandidateEngine(
                     it.roman.isNotEmpty() &&
                         it.roman.lowercase() == lowercase &&
                         !it.word.equals(buffer, ignoreCase = true) &&
+                        !isSuppressed(it.word) &&
                         it.word !in seen
                 }
                 if (personal != null) {
