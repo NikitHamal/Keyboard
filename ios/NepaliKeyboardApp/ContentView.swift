@@ -27,6 +27,7 @@ struct ContentView: View {
                     VStack(alignment: .leading, spacing: 20) {
                         privacyBanner
                         voiceDictationCard
+                        byakaranGrammarCard
                         personalDictionaryCard
                         setupGuideCard
                         keyboardSettingsCard(scrollProxy: scrollProxy)
@@ -122,6 +123,41 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
+            .tint(.teal)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var byakaranGrammarCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "text.badge.checkmark")
+                    .font(.subheadline)
+                    .foregroundStyle(.teal)
+                Text("Byakaran v0.1 Grammar")
+                    .font(.headline)
+                Spacer()
+                Text("On-Demand")
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .foregroundStyle(.teal)
+                    .background(Capsule().fill(Color.teal.opacity(0.15)))
+            }
+
+            Text("Download the optional on-device Nepali neural grammar & spelling model (~28 MB) and choose your correction precision preset.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+
+            NavigationLink {
+                ByakaranSettingsView()
+            } label: {
+                Label("Manage Byakaran v0.1", systemImage: "slider.horizontal.3")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
             .tint(.teal)
         }
         .padding(14)

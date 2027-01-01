@@ -17,3 +17,4 @@ __pycache__/
 .swiftpm/
 *.xcuserdatad/
 DerivedData/
+*.byk4

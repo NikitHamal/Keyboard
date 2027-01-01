@@ -473,6 +473,142 @@ class ImeRuntime private constructor(
         runCatching { java.io.File(context.filesDir, "handwriting").deleteRecursively() }
     }
 
+    // -----------------------------------------------------------------------
+    // Byakaran v0.1 on-demand Nepali neural grammar & spelling correction
+    // -----------------------------------------------------------------------
+
+    private val byakaranLock = Any()
+
+    @Volatile
+    private var byakaranEngine: np.com.nepalikeyboard.byakaran.ByakaranEngine? = null
+
+    /** True when both Byakaran v0.1 artifacts (`byakaran_v0.1_q4_b128_embq8.byk4` + `tokenizer.json`) are verified on disk. */
+    fun isByakaranReady(): Boolean =
+        np.com.nepalikeyboard.byakaran.ByakaranModelStore.isReady(context)
+
+    /** Total bytes of the downloaded Byakaran v0.1 bundle on disk (0 if not ready). */
+    fun downloadedByakaranSizeBytes(): Long =
+        np.com.nepalikeyboard.byakaran.ByakaranModelStore.downloadedSizeBytes(context)
+
+    /** Bytes of any partial or in-progress Byakaran v0.1 download on disk. */
+    fun partialByakaranDownloadBytes(): Long =
+        np.com.nepalikeyboard.byakaran.ByakaranModelStore.partialDownloadBytes(context)
+
+    /** Observes persistent WorkManager download progress for the Byakaran v0.1 bundle. */
+    fun observeByakaranDownload(): kotlinx.coroutines.flow.Flow<np.com.nepalikeyboard.asr.ModelDownloadProgress> =
+        np.com.nepalikeyboard.byakaran.ByakaranModelDownloadWorker.observeProgress(context)
+
+    /** Enqueues (or keeps/replaces) the unique WorkManager job to download Byakaran v0.1. */
+    fun startByakaranDownload(
+        wifiOnly: Boolean = settings.current.voiceDownloadWifiOnly,
+        replaceExisting: Boolean = false,
+    ) {
+        np.com.nepalikeyboard.byakaran.ByakaranModelDownloadWorker.enqueue(
+            context,
+            wifiOnly = wifiOnly,
+            replaceExisting = replaceExisting,
+        )
+    }
+
+    /** Explicitly cancels the unique WorkManager download job for Byakaran v0.1. */
+    fun cancelByakaranDownload() {
+        np.com.nepalikeyboard.byakaran.ByakaranModelDownloadWorker.cancel(context)
+    }
+
+    /** Cancels any active download, releases the loaded Byakaran v0.1 engine, and removes cached files. */
+    fun deleteByakaranModel() {
+        cancelByakaranDownload()
+        releaseByakaran()
+        np.com.nepalikeyboard.byakaran.ByakaranModelStore.deleteDownloadedModel(context)
+    }
+
+    /** Imports and SHA-256 verifies a local `byakaran_v0.1_q4_b128_embq8.byk4` via SAF. */
+    fun importByakaranModel(
+        uri: android.net.Uri,
+        onProgress: (copiedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+        isCancelled: () -> Boolean = { false },
+    ): java.io.File {
+        cancelByakaranDownload()
+        releaseByakaran()
+        return np.com.nepalikeyboard.byakaran.ByakaranModelStore.importModelFromUri(
+            context = context,
+            uri = uri,
+            onProgress = onProgress,
+            isCancelled = isCancelled,
+        )
+    }
+
+    /** Imports and SHA-256 verifies a local `tokenizer.json` via SAF. */
+    fun importByakaranTokenizer(
+        uri: android.net.Uri,
+        onProgress: (copiedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+        isCancelled: () -> Boolean = { false },
+    ): java.io.File {
+        cancelByakaranDownload()
+        releaseByakaran()
+        return np.com.nepalikeyboard.byakaran.ByakaranModelStore.importTokenizerFromUri(
+            context = context,
+            uri = uri,
+            onProgress = onProgress,
+            isCancelled = isCancelled,
+        )
+    }
+
+    /**
+     * Loads the on-device Byakaran v0.1 engine once, off the main thread.
+     * Returns null if the bundle has not been downloaded yet or fails to load.
+     */
+    fun getOrLoadByakaran(): np.com.nepalikeyboard.byakaran.ByakaranEngine? {
+        if (!isByakaranReady()) return null
+        byakaranEngine?.let { return it }
+        return synchronized(byakaranLock) {
+            byakaranEngine?.let { return@synchronized it }
+            if (!isByakaranReady()) return@synchronized null
+            try {
+                val started = android.os.SystemClock.elapsedRealtime()
+                np.com.nepalikeyboard.byakaran.ByakaranEngine.loadFromStore(context).also { loaded ->
+                    byakaranEngine = loaded
+                    KeyboardLog.d(
+                        "Byakaran v0.1 ready in ${android.os.SystemClock.elapsedRealtime() - started} ms",
+                    )
+                }
+            } catch (error: Throwable) {
+                KeyboardLog.e("Byakaran v0.1 load failed", error)
+                np.com.nepalikeyboard.util.CrashLog.note(context, "Byakaran v0.1 load failed", error)
+                null
+            }
+        }
+    }
+
+    /** Releases the cached Byakaran v0.1 engine to reclaim memory. */
+    fun releaseByakaran() {
+        synchronized(byakaranLock) {
+            byakaranEngine = null
+        }
+    }
+
+    /**
+     * Fixes Nepali grammar & spelling for [text].
+     *
+     * Uses the downloaded on-device Byakaran v0.1 neural model when enabled and ready,
+     * falling back gracefully to rule-based [textTools] when not downloaded, disabled,
+     * or if neural inference fails.
+     */
+    fun fixText(text: String, fallbackTools: TextTools? = textTools()): String? {
+        val snapshot = settings.current
+        if (snapshot.byakaranEnabled && isByakaranReady()) {
+            val engine = getOrLoadByakaran()
+            if (engine != null) {
+                try {
+                    return engine.fix(text, preset = snapshot.byakaranPreset.wireName).text
+                } catch (error: Throwable) {
+                    KeyboardLog.e("Byakaran v0.1 inference failed; falling back to rule-based fix", error)
+                }
+            }
+        }
+        return fallbackTools?.fix(text)
+    }
+
     companion object {
         @Volatile
         private var instance: ImeRuntime? = null

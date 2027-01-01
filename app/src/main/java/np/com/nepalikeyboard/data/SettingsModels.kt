@@ -45,6 +45,10 @@ data class SettingsSnapshot(
     val voiceDownloadWifiOnly: Boolean = false,
     /** Restore phonetically transliterated English words (WiFi, QR, eSewa, meeting...) to Latin script during voice typing. */
     val voiceKeepEnglish: Boolean = true,
+    /** Use downloaded Byakaran v0.1 neural grammar model when running Fix. */
+    val byakaranEnabled: Boolean = true,
+    /** Precision/recall preset for Byakaran v0.1 neural grammar correction. */
+    val byakaranPreset: ByakaranPreset = ByakaranPreset.BALANCED,
     val appLanguage: AppLanguage = AppLanguage.SYSTEM,
     val onboardingCompleted: Boolean = false,
     val schemaVersion: Int = SETTINGS_SCHEMA_VERSION,
@@ -118,6 +122,15 @@ enum class AppLanguage(val languageTag: String?) {
             }
         }
     }
+}
+
+/** Precision/recall preset for Byakaran v0.1 Nepali grammar & spelling correction. */
+enum class ByakaranPreset(val wireName: String) {
+    BALANCED("balanced"),
+    HIGH_PREC_90("high_prec_90"),
+    STRICT_95("strict_95"),
+    ULTRA_SAFE_97("ultra_safe_97"),
+    MAX_SAFE_98("max_safe_98"),
 }
 
 /** Reusable, allocation-free enum decoding for DataStore string values. */

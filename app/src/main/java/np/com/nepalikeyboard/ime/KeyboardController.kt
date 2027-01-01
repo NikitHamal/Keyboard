@@ -2157,17 +2157,21 @@ internal class KeyboardController(
         publish()
         writeJob = scope.launch {
             val out = withContext(Dispatchers.Default) {
-                // The tools share the TinyLM lexicon: wait for it if the keyboard was only just opened.
-                var tools = runtime.textTools()
-                var waited = 0L
-                while (tools == null && waited < WRITE_WAIT_MS) {
-                    delay(100L)
-                    waited += 100L
-                    tools = runtime.textTools()
-                }
-                tools?.let {
-                    when (tool) {
-                        WriteTool.FIX -> it.fix(target.text)
+                when (tool) {
+                    WriteTool.FIX -> {
+                        if (runtime.settings.current.byakaranEnabled && runtime.isByakaranReady()) {
+                            runtime.fixText(target.text, fallbackTools = runtime.textTools())
+                        } else {
+                            // Rule-based fallback shares the TinyLM lexicon: wait briefly if just opened.
+                            var tools = runtime.textTools()
+                            var waited = 0L
+                            while (tools == null && waited < WRITE_WAIT_MS) {
+                                delay(100L)
+                                waited += 100L
+                                tools = runtime.textTools()
+                            }
+                            runtime.fixText(target.text, fallbackTools = tools)
+                        }
                     }
                 }
             }
