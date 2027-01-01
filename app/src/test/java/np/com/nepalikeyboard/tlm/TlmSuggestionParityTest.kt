@@ -342,9 +342,16 @@ class TlmSuggestionParityTest {
             "16 barsa ki thiin" to "१६ वर्षकी थिइन्",
             "uslai ma bhanchhu" to "उसलाई म भन्छु",
             "sathi haru ma lai" to "साथीहरू मलाई",
+            "xas ki" to "छस् कि",
+            "xas ki chhainas" to "छस् कि छैनस्",
+            "xas ki xainas" to "छस् कि छैनस्",
+            "xas ki didi" to "छस् कि दिदी",
         )
         for ((roman, expected) in cases) {
             assertEquals("Unexpected transliteration for '$roman'", expected, engine.transliterate(roman))
         }
+        val sugg = engine.suggest(left = "छस् ", roman = "ki")
+        assertEquals("कि", sugg.words.firstOrNull())
+        assertFalse("Expected 'ki' after 'छस् ' not to join", sugg.joins.firstOrNull() ?: true)
     }
 }
