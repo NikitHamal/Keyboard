@@ -11,6 +11,7 @@
 		A10000010000000000000002 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000002 /* ContentView.swift */; };
 		A10000010000000000000004 /* NepaliKeyboardExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = B20000010000000000000002 /* NepaliKeyboardExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		A10000010000000000000005 /* DictationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000013 /* DictationView.swift */; };
+		A10000010000000000000008 /* PersonalDictionaryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000016 /* PersonalDictionaryView.swift */; };
 		A10000010000000000000006 /* NepaliKeyboardTLM in Frameworks */ = {isa = PBXBuildFile; productRef = P10000010000000000000003 /* NepaliKeyboardTLM */; };
 		A10000010000000000000007 /* config.json in Resources */ = {isa = PBXBuildFile; fileRef = B30000010000000000000006 /* config.json */; };
 		A20000010000000000000001 /* KeyboardViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000006 /* KeyboardViewController.swift */; };
@@ -73,6 +74,7 @@
 		B10000010000000000000013 /* DictationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DictationView.swift; sourceTree = "<group>"; };
 		B10000010000000000000014 /* TextEditingPanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextEditingPanelView.swift; sourceTree = "<group>"; };
 		B10000010000000000000015 /* PasteControlView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PasteControlView.swift; sourceTree = "<group>"; };
+		B10000010000000000000016 /* PersonalDictionaryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PersonalDictionaryView.swift; sourceTree = "<group>"; };
 		B20000010000000000000001 /* NepaliKeyboardApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = NepaliKeyboardApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B20000010000000000000002 /* NepaliKeyboardExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = NepaliKeyboardExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		B30000010000000000000001 /* s2s.q8_0.gguf */ = {isa = PBXFileReference; lastKnownFileType = file; name = s2s.q8_0.gguf; path = ../app/src/main/assets/tlm/s2s.q8_0.gguf; sourceTree = "<group>"; };
@@ -123,6 +125,7 @@
 				B10000010000000000000001 /* NepaliKeyboardApp.swift */,
 				B10000010000000000000002 /* ContentView.swift */,
 				B10000010000000000000013 /* DictationView.swift */,
+				B10000010000000000000016 /* PersonalDictionaryView.swift */,
 				B10000010000000000000003 /* Info.plist */,
 				B10000010000000000000009 /* NepaliKeyboardApp.entitlements */,
 			);
@@ -316,6 +319,7 @@
 				A10000010000000000000001 /* NepaliKeyboardApp.swift in Sources */,
 				A10000010000000000000002 /* ContentView.swift in Sources */,
 				A10000010000000000000005 /* DictationView.swift in Sources */,
+				A10000010000000000000008 /* PersonalDictionaryView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
