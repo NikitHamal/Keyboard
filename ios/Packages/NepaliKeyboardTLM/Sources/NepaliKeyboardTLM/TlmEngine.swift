@@ -1005,6 +1005,38 @@ private func splitNepaliNumSuf(_ w: String) -> (String, String)? {
 }
 private let WORD_RE = compileRegex("^(?:[0-9]+(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_'\u{2019}]*$")
 private let EN_CONTRACTION_RE = compileRegex("^(?:[a-z]+n't+|[a-z]+'(?:s+|m+|re+|ve+|ll+|d+)|y'a+ll+)$")
+private let EN_CLAUSE_WORD_RE = compileRegex("^[A-Za-z][A-Za-z0-9_'\u{2019}-]*$")
+internal let EN_CLAUSE_FUNC: Set<String> = [
+    "a", "about", "after", "all", "also", "am", "an", "and", "another", "any", "are", "as", "at",
+    "be", "because", "been", "before", "being", "between", "both", "but", "by",
+    "can", "cannot", "could",
+    "did", "do", "does",
+    "each", "every",
+    "for", "from",
+    "go",
+    "had", "has", "have", "he", "here", "him", "his", "how",
+    "i", "if", "in", "into", "is", "it", "its",
+    "just",
+    "know",
+    "let",
+    "many", "may", "me", "might", "more", "most", "much", "must", "my",
+    "no", "not", "now",
+    "of", "off", "on", "only", "or", "other", "our", "out", "over",
+    "please",
+    "ready",
+    "shall", "she", "should", "some", "such",
+    "than", "thank", "thanks", "that", "the", "their", "them", "then", "there", "these", "they", "this", "those", "through", "to", "too",
+    "under", "until", "up",
+    "very",
+    "was", "we", "well", "were", "what", "when", "where", "which", "while", "who", "why", "will", "with", "without", "would",
+    "you", "your", "yours",
+]
+internal let EN_CLAUSE_VETO: Set<String> = [
+    "ma", "ko", "ka", "ki", "le", "lai", "ta", "na", "ni", "ra", "xa", "chha", "ho", "hun",
+    "thiyo", "pani", "haru", "timi", "hami", "mero", "tapai", "haina", "hola",
+    "chhan", "chhaina", "xaina", "bhayo", "vayo", "hamro", "timro", "malai",
+    "bata", "dekhi", "sanga", "kasto", "ramro", "garna", "garchha", "raicha",
+]
 private let NUM_RE = compileRegex("^\\d+(?:[.,]\\d+)*$")
 private let TOKEN_RE = compileRegex(
     #"[Hh][Tt][Tt][Pp][Ss]?://\S+|[Ww][Ww][Ww]\.\S+|[\p{L}\p{M}\p{N}_.+-]+@[\p{L}\p{M}\p{N}_-]+\.[\p{L}\p{M}\p{N}_.-]+|[#@][\p{L}\p{M}\p{N}_]+|(?:[0-9]+(?=[A-Za-z])|[A-Za-z])[A-Za-z0-9_]*(?:(?:['\u2019]+|-)[A-Za-z0-9_]+)*|\d+(?:[.,]\d+)*|\s+|[\s\S]"#
@@ -1758,15 +1790,90 @@ public final class HybridEngine {
         return out
     }
 
+    internal func englishClauseIndices(_ toks: [String], keepSet: Set<String>? = nil) -> Set<Int> {
+        struct SpanItem {
+            let idx: Int
+            let key: String
+            let isC: Bool
+            let isF: Bool
+            let isSig: Bool
+        }
+        let active = keepSet ?? activeKeep
+        var preserved: Set<Int> = []
+        var span: [SpanItem] = []
+
+        func flush() {
+            let n = span.count
+            if n < 2 {
+                span.removeAll(keepingCapacity: true)
+                return
+            }
+            var condA = false
+            var funcCnt = 0
+            var sigCnt = 0
+            var distinctSig: Set<String> = []
+            for j in 0..<n {
+                let item = span[j]
+                if item.isC && ((j > 0 && span[j - 1].isSig) || (j + 1 < n && span[j + 1].isSig)) {
+                    condA = true
+                }
+                if item.isF { funcCnt += 1 }
+                if item.isSig {
+                    sigCnt += 1
+                    distinctSig.insert(item.key)
+                }
+            }
+            let condB = funcCnt >= 1 && distinctSig.count >= 2 && sigCnt * 5 >= n * 2
+            if condA || condB {
+                for item in span { preserved.insert(item.idx) }
+            }
+            span.removeAll(keepingCapacity: true)
+        }
+
+        for (i, t) in toks.enumerated() {
+            let isBoundary = t == "." || t == "?" || t == "!" || t == "।" || t == "॥"
+                || t.contains("\n") || t.contains("\r")
+                || t.unicodeScalars.contains(where: isDeva)
+            if isBoundary {
+                flush()
+                continue
+            }
+            if !regexMatchesWhole(EN_CLAUSE_WORD_RE, t) { continue }
+            let key = normalizeKeepKey(t)
+            if key.isEmpty { continue }
+            if EN_CLAUSE_VETO.contains(key) {
+                flush()
+                continue
+            }
+            let isC = key.contains("'") && regexMatchesWhole(EN_CONTRACTION_RE, key)
+            let isF = EN_CLAUSE_FUNC.contains(key)
+            var isK = active.contains(key)
+            if !isK && key.contains("-") {
+                let stripped = key.replacingOccurrences(of: "-", with: "")
+                if !stripped.isEmpty && active.contains(stripped) { isK = true }
+            }
+            span.append(SpanItem(idx: i, key: key, isC: isC, isF: isF, isSig: isF || isK || isC))
+        }
+        flush()
+        return preserved
+    }
+
+    internal func englishClauseTokens(_ text: String, keepSet: Set<String>? = nil) -> [String] {
+        let toks = expandTokens(regexFindAll(TOKEN_RE, text))
+        let enIdx = englishClauseIndices(toks, keepSet: keepSet)
+        return toks.enumerated().compactMap { enIdx.contains($0.offset) ? $0.element : nil }
+    }
+
     // MARK: - Layer 3
 
     public func analyze(_ text: String, byakaran: Bool = true, lang: String = "ne") throws -> [TlmSeg] {
         let toks = expandTokens(regexFindAll(TOKEN_RE, text))
+        let enIdx = englishClauseIndices(toks)
         var segs: [TlmSeg] = []
         var ranked: [Int: TlmRanked] = [:]
         // v11: numbers and Latin words around a word are context too, and a word on its own has no context to rescore it with
-        let sent = toks.filter { t in
-            isWord(t) || (freqTab != nil && (t.firstScalar.map { sc in
+        let sent = toks.enumerated().filter { (i, t) in
+            (!enIdx.contains(i) && isWord(t)) || (freqTab != nil && (t.firstScalar.map { sc in
                 (sc.value >= 0x30 && sc.value <= 0x39)
                     || (sc.value >= 0x41 && sc.value <= 0x5A)
                     || (sc.value >= 0x61 && sc.value <= 0x7A)
@@ -1775,7 +1882,7 @@ public final class HybridEngine {
         let devaDigits: [Character] = ["०", "१", "२", "३", "४", "५", "६", "७", "८", "९"]
 
         for (i, t) in toks.enumerated() {
-            if isWord(t) {
+            if !enIdx.contains(i) && isWord(t) {
                 let r = try rankWord(t, topn: 5, lang: lang, sent: sent, deep: true)
                 ranked[segs.count] = r
                 let o = r.first?.word ?? t
