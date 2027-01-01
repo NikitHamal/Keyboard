@@ -28,6 +28,7 @@ final class KeyboardPreferencesTests: XCTestCase {
         XCTAssertTrue(prefs.joinPadayog)
         XCTAssertTrue(prefs.chatKeepEnabled)
         XCTAssertTrue(prefs.hapticsEnabled)
+        XCTAssertTrue(prefs.autoCorrectionEnabled)
     }
 
     func testWriteAndReadBackAllFourSettingsAcrossRestart() {
@@ -36,6 +37,7 @@ final class KeyboardPreferencesTests: XCTestCase {
         writer.joinPadayog = false
         writer.chatKeepEnabled = false
         writer.hapticsEnabled = false
+        writer.autoCorrectionEnabled = false
 
         // Simulate a fresh extension process reading from the same persistent store.
         let reader = KeyboardPreferences(defaults: isolatedDefaults)
@@ -43,18 +45,21 @@ final class KeyboardPreferencesTests: XCTestCase {
         XCTAssertFalse(reader.joinPadayog)
         XCTAssertFalse(reader.chatKeepEnabled)
         XCTAssertFalse(reader.hapticsEnabled)
+        XCTAssertFalse(reader.autoCorrectionEnabled)
 
         // Toggle back to verify both boolean states persist cleanly.
         reader.theme = .dark
         reader.joinPadayog = true
         reader.chatKeepEnabled = true
         reader.hapticsEnabled = true
+        reader.autoCorrectionEnabled = true
 
         let secondReader = KeyboardPreferences(defaults: isolatedDefaults)
         XCTAssertEqual(secondReader.theme, .dark)
         XCTAssertTrue(secondReader.joinPadayog)
         XCTAssertTrue(secondReader.chatKeepEnabled)
         XCTAssertTrue(secondReader.hapticsEnabled)
+        XCTAssertTrue(secondReader.autoCorrectionEnabled)
     }
 
     func testReloadReflectsUpdatedStoreValuesForAllFourSettings() {
@@ -63,11 +68,13 @@ final class KeyboardPreferencesTests: XCTestCase {
         XCTAssertTrue(prefs.joinPadayog)
         XCTAssertTrue(prefs.chatKeepEnabled)
         XCTAssertTrue(prefs.hapticsEnabled)
+        XCTAssertTrue(prefs.autoCorrectionEnabled)
 
         isolatedDefaults.set(KeyboardTheme.light.rawValue, forKey: KeyboardPreferences.themeKey)
         isolatedDefaults.set(false, forKey: KeyboardPreferences.padayogKey)
         isolatedDefaults.set(false, forKey: KeyboardPreferences.chatKeepKey)
         isolatedDefaults.set(false, forKey: KeyboardPreferences.hapticsKey)
+        isolatedDefaults.set(false, forKey: KeyboardPreferences.autoCorrectionKey)
 
         prefs.reload()
 
@@ -75,6 +82,7 @@ final class KeyboardPreferencesTests: XCTestCase {
         XCTAssertFalse(prefs.joinPadayog)
         XCTAssertFalse(prefs.chatKeepEnabled)
         XCTAssertFalse(prefs.hapticsEnabled)
+        XCTAssertFalse(prefs.autoCorrectionEnabled)
     }
 
     func testResolvedDefaultsUsesStandardWhenFullAccessIsOff() {
@@ -140,10 +148,12 @@ final class KeyboardPreferencesTests: XCTestCase {
 
         // Switching hasFullAccess re-resolves once and switches to the App Group store.
         groupDefaults.set(KeyboardTheme.dark.rawValue, forKey: KeyboardPreferences.themeKey)
+        groupDefaults.set(false, forKey: KeyboardPreferences.autoCorrectionKey)
         prefs.reload(hasFullAccess: true)
         XCTAssertEqual(resolveCount, 2)
         XCTAssertTrue(prefs.activeDefaults === groupDefaults)
         XCTAssertEqual(prefs.theme, .dark)
+        XCTAssertFalse(prefs.autoCorrectionEnabled)
 
         // Repeated reloads with hasFullAccess == true reuse the cached App Group store.
         for _ in 0..<10 {
@@ -157,6 +167,7 @@ final class KeyboardPreferencesTests: XCTestCase {
         XCTAssertEqual(resolveCount, 3)
         XCTAssertTrue(prefs.activeDefaults === isolatedDefaults)
         XCTAssertEqual(prefs.theme, .parchment)
+        XCTAssertTrue(prefs.autoCorrectionEnabled)
     }
 
     func testExplicitDefaultsInjectionIgnoresFullAccessReloads() {
