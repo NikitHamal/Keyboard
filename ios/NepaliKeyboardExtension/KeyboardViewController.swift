@@ -244,14 +244,30 @@ final class KeyboardExtensionViewModel: ObservableObject {
     @Published var isTemporaryEnglish: Bool = false
     @Published var isSecureTextEntry: Bool = false {
         didSet {
-            refreshClipboardState()
+            guard isSecureTextEntry != oldValue else { return }
+            if isSecureTextEntry {
+                cancelClipboardRefresh()
+                if showPasteChip {
+                    showPasteChip = false
+                }
+            } else {
+                refreshClipboardState()
+            }
         }
     }
     @Published var keyboardType: InputKeyboardType = .default
     @Published var returnKeyDescriptor: ReturnKeyDescriptor = .default
     @Published var chips: [CandidateChip] = [] {
         didSet {
-            refreshClipboardState()
+            guard oldValue.isEmpty != chips.isEmpty else { return }
+            if !chips.isEmpty {
+                cancelClipboardRefresh()
+                if showPasteChip {
+                    showPasteChip = false
+                }
+            } else {
+                recomputePasteChipFromCache()
+            }
         }
     }
     @Published var engineState: EngineLoadState = .loading
@@ -268,7 +284,15 @@ final class KeyboardExtensionViewModel: ObservableObject {
     @Published var selectedEmojiCategory: EmojiCategory = .smileys
     @Published var hasFullAccess: Bool = false {
         didSet {
-            refreshClipboardState()
+            guard hasFullAccess != oldValue else { return }
+            if hasFullAccess {
+                refreshClipboardState()
+            } else {
+                cancelClipboardRefresh()
+                if showPasteChip {
+                    showPasteChip = false
+                }
+            }
         }
     }
     @Published var pendingDictationTranscript: DictationPendingTranscript? = nil
@@ -298,8 +322,10 @@ final class KeyboardExtensionViewModel: ObservableObject {
     private let loadTask: TaskBox
     private let backspaceRepeatTask = TaskBox()
     private let editingRepeatTask = TaskBox()
+    private let clipboardRefreshTask = TaskBox()
     private var loadGeneration: UInt64 = 0
     private var englishGeneration: UInt64 = 0
+    private var clipboardRefreshGeneration: UInt64 = 0
     private var activeEnglishWord: String? = nil
     private let lifecycle = KeyboardLifecycleCoordinator()
     private var didBackspaceRepeat = false
@@ -353,6 +379,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         loadTask.cancel()
         backspaceRepeatTask.cancel()
         editingRepeatTask.cancel()
+        clipboardRefreshTask.cancel()
     }
 
     func retryLoadEngine() {
@@ -495,23 +522,78 @@ final class KeyboardExtensionViewModel: ObservableObject {
     }
 
     func refreshClipboardState() {
-        guard hasFullAccess, !isSecureTextEntry, chips.isEmpty else {
-            if showPasteChip {
-                showPasteChip = false
-            }
-            return
-        }
-        let pasteboard = UIPasteboard.general
-        let shouldShow = clipboardGate.shouldShowChip(
+        scheduleClipboardRefresh(markObservedAsHandled: false)
+    }
+
+    private func cancelClipboardRefresh() {
+        clipboardRefreshGeneration &+= 1
+        clipboardRefreshTask.cancel()
+    }
+
+    private func recomputePasteChipFromCache() {
+        let shouldShow = clipboardGate.shouldShowChipFromCache(
             hasFullAccess: hasFullAccess,
             isSecureTextEntry: isSecureTextEntry,
-            hasActiveChips: !chips.isEmpty,
-            hasStrings: pasteboard.hasStrings,
-            changeCount: pasteboard.changeCount
+            hasActiveChips: !chips.isEmpty
         )
         if showPasteChip != shouldShow {
             showPasteChip = shouldShow
         }
+    }
+
+    private func scheduleClipboardRefresh(markObservedAsHandled: Bool) {
+        if markObservedAsHandled {
+            guard hasFullAccess, !isSecureTextEntry else {
+                cancelClipboardRefresh()
+                if showPasteChip {
+                    showPasteChip = false
+                }
+                return
+            }
+        } else {
+            guard hasFullAccess, !isSecureTextEntry, chips.isEmpty else {
+                cancelClipboardRefresh()
+                if showPasteChip {
+                    showPasteChip = false
+                }
+                return
+            }
+        }
+
+        clipboardRefreshGeneration &+= 1
+        let generation = clipboardRefreshGeneration
+        let gateSnapshot = clipboardGate
+
+        let task = Task.detached(priority: .utility) { [weak self] in
+            guard !Task.isCancelled else { return }
+            let pasteboard = UIPasteboard.general
+            let changeCount = pasteboard.changeCount
+            let queriedHasStrings: Bool?
+            if !markObservedAsHandled && gateSnapshot.needsHasStringsQuery(for: changeCount) {
+                guard !Task.isCancelled else { return }
+                queriedHasStrings = pasteboard.hasStrings
+            } else {
+                queriedHasStrings = nil
+            }
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self = self,
+                      self.clipboardRefreshGeneration == generation,
+                      !Task.isCancelled else { return }
+                if markObservedAsHandled {
+                    self.clipboardGate.markHandled(changeCount: changeCount)
+                    if self.showPasteChip {
+                        self.showPasteChip = false
+                    }
+                    return
+                }
+                if let hasStrings = queriedHasStrings {
+                    self.clipboardGate.recordSnapshot(changeCount: changeCount, hasStrings: hasStrings)
+                }
+                self.recomputePasteChipFromCache()
+            }
+        }
+        clipboardRefreshTask.replace(with: task)
     }
 
     func refreshSelectionState() {
@@ -565,7 +647,6 @@ final class KeyboardExtensionViewModel: ObservableObject {
         ignoreNextTextChange = true
         _ = TextEditingEngine.moveWordLeft(composer: composer, in: proxySink)
         refreshSelectionState()
-        refreshClipboardState()
     }
 
     func moveWordRight() {
@@ -575,7 +656,6 @@ final class KeyboardExtensionViewModel: ObservableObject {
         ignoreNextTextChange = true
         _ = TextEditingEngine.moveWordRight(composer: composer, in: proxySink)
         refreshSelectionState()
-        refreshClipboardState()
     }
 
     func moveToLineStart() {
@@ -585,7 +665,6 @@ final class KeyboardExtensionViewModel: ObservableObject {
         ignoreNextTextChange = true
         _ = TextEditingEngine.moveToLineStart(composer: composer, in: proxySink)
         refreshSelectionState()
-        refreshClipboardState()
     }
 
     func moveToLineEnd() {
@@ -595,7 +674,6 @@ final class KeyboardExtensionViewModel: ObservableObject {
         ignoreNextTextChange = true
         _ = TextEditingEngine.moveToLineEnd(composer: composer, in: proxySink)
         refreshSelectionState()
-        refreshClipboardState()
     }
 
     func copySelection() {
@@ -662,10 +740,15 @@ final class KeyboardExtensionViewModel: ObservableObject {
         } else {
             haptics.keyPressed()
         }
-        clipboardGate.markHandled(changeCount: UIPasteboard.general.changeCount)
+        if let cachedChangeCount = clipboardGate.cachedChangeCount {
+            clipboardGate.markHandled(changeCount: cachedChangeCount)
+        }
+        if showPasteChip {
+            showPasteChip = false
+        }
         showClipboardSetupHint = false
         refreshSelectionState()
-        refreshClipboardState()
+        scheduleClipboardRefresh(markObservedAsHandled: true)
         if inserted && !isRomanizedNepali {
             refreshEnglishAutoCapShift(preserveCapsLock: true)
         }
@@ -695,7 +778,6 @@ final class KeyboardExtensionViewModel: ObservableObject {
             _ = TextEditingEngine.deleteForward(composer: composer, in: proxySink)
         }
         refreshSelectionState()
-        refreshClipboardState()
     }
 
     private func stopEditingRepeat() {
@@ -975,7 +1057,6 @@ final class KeyboardExtensionViewModel: ObservableObject {
         }
         guard action.shouldReconcileExternalText else {
             refreshSelectionState()
-            refreshClipboardState()
             return
         }
 
