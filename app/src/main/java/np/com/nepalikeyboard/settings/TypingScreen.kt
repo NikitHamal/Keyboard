@@ -68,17 +68,20 @@ import np.com.nepalikeyboard.keyboard.KeyboardHost
 fun TypingScreen(
     modifier: Modifier = Modifier,
     onOpenSettings: () -> Unit = {},
+    onOpenVoiceSettings: () -> Unit = onOpenSettings,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val runtime = remember { ImeRuntime.get(context.applicationContext) }
     val latestOpenSettings by rememberUpdatedState(onOpenSettings)
+    val latestOpenVoiceSettings by rememberUpdatedState(onOpenVoiceSettings)
     var keyboardVisible by rememberSaveable { mutableStateOf(true) }
     val controller = remember {
         SandboxController(
             context = context.applicationContext,
             scope = scope,
             onOpenSettingsRequested = { latestOpenSettings() },
+            onOpenVoiceSettingsRequested = { latestOpenVoiceSettings() },
             onHideKeyboardRequested = { keyboardVisible = false },
         )
     }

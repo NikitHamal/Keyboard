@@ -779,7 +779,7 @@ public struct TlmParams: Sendable {
     public var shBeam: Double = .nan
     public var shLock: Double = 15.0
     public var altPen: Double = 1.5
-    public var dfloor: Double = -4.0
+    public var dfloor: Double = -1.5
     public var ftLam: Double = 0.6
     public var ftUnk: Double = -1.5
     public var ftCmp: Double = -1.5

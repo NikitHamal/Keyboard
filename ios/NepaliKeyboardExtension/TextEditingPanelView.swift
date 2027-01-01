@@ -3,6 +3,7 @@ import NepaliKeyboardTLM
 
 /// Cursor-navigation, delete, and clipboard editing panel rendered inside the keyboard's `keyGridHeight`.
 struct TextEditingPanelView: View {
+    let lettersButtonLabel: String
     let palette: KeyboardTheme.Palette
     let panelHeight: CGFloat
     let isCompactHeight: Bool
@@ -177,9 +178,11 @@ struct TextEditingPanelView: View {
             Button {
                 onReturnToLetters()
             } label: {
-                Text("ABC")
+                Text(lettersButtonLabel)
                     .font(.system(size: isCompactHeight ? 12 : 13, weight: .semibold))
                     .foregroundStyle(palette.keyText)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                     .padding(.horizontal, isCompactHeight ? 12 : 14)
                     .frame(height: headerHeight)
                     .background(

@@ -57,6 +57,7 @@
     <string name="voice_status_download_needed">Model not downloaded</string>
     <string name="voice_status_downloading">Downloading %1$d%%</string>
     <string name="voice_status_waiting_wifi">Waiting for Wi-Fi</string>
+    <string name="voice_status_waiting_network">Waiting for network</string>
     <string name="voice_status_loading">Loading voice typing…</string>
     <string name="voice_status_listening">Listening…</string>
     <string name="voice_status_processing">Finishing…</string>
@@ -69,6 +70,7 @@
     <string name="voice_downloading_progress">Downloading voice model… %1$d / %2$d MB</string>
     <string name="voice_downloading_hint">You can switch back to ABC while this finishes.</string>
     <string name="voice_waiting_wifi_hint">Connect to Wi-Fi or continue on mobile data.</string>
+    <string name="voice_waiting_network_hint">Connect to the internet to start downloading.</string>
     <string name="voice_use_mobile_data">Use mobile data</string>
     <string name="voice_open_settings">Voice settings</string>
     <string name="voice_cancel_download">Cancel download</string>
@@ -92,6 +94,7 @@
     <string name="voice_accuracy_download_action">Download accuracy boost (4.8 MB)</string>
     <string name="voice_accuracy_downloading_progress">Downloading accuracy boost… %1$s / %2$s</string>
     <string name="voice_accuracy_status_waiting_wifi">Waiting for Wi-Fi… %1$s / %2$s</string>
+    <string name="voice_accuracy_status_waiting_network">Waiting for network… %1$s / %2$s</string>
     <string name="voice_accuracy_delete_action">Delete accuracy boost</string>
     <string name="voice_accuracy_delete_confirm">Remove the downloaded accuracy boost pack from this phone to free storage? Your main Nepali voice model will stay installed.</string>
     <string name="voice_accuracy_deleted">Accuracy boost deleted</string>
@@ -117,6 +120,8 @@
     <string name="write_scope_selection">Selected text</string>
     <string name="write_scope_field">Whole field</string>
     <string name="undo_action">Undo</string>
+    <string name="suggestion_remove_confirm">Remove “%1$s”</string>
+    <string name="suggestion_remove_cancel">Cancel</string>
 
     <string name="action_default">Enter</string>
     <string name="action_none">Enter</string>
@@ -140,6 +145,13 @@
     <string name="emoji_search_clear">Clear search</string>
     <string name="emoji_search_back">Back to emoji</string>
     <string name="emoji_skin_tone_picker">Choose skin tone</string>
+    <string name="emoji_skin_tone_default">default skin tone</string>
+    <string name="emoji_skin_tone_light">light skin tone</string>
+    <string name="emoji_skin_tone_medium_light">medium-light skin tone</string>
+    <string name="emoji_skin_tone_medium">medium skin tone</string>
+    <string name="emoji_skin_tone_medium_dark">medium-dark skin tone</string>
+    <string name="emoji_skin_tone_dark">dark skin tone</string>
+    <string name="emoji_skin_tone_variant_desc">%1$s, %2$s</string>
     <string name="emoji_suggestion_chip_desc">Insert emoji %1$s</string>
     <string name="emoji_empty">No emoji match that search.</string>
     <string name="emoji_category_recent">Recent</string>
@@ -222,6 +234,10 @@
     <string name="setting_show_toolbar_desc">Access emoji, writing tools, clipboard and settings above the keys.</string>
 
     <!-- Gestures section -->
+    <string name="setting_glide_typing">Glide typing</string>
+    <string name="setting_glide_typing_desc">Slide across letters to type words in English and Romanized Nepali.</string>
+    <string name="setting_glide_trail">Show gesture trail</string>
+    <string name="setting_glide_trail_desc">Draw a fading trail as you glide across keys.</string>
     <string name="setting_cursor_drag">Move the cursor</string>
     <string name="setting_cursor_drag_desc">Slide left or right on the spacebar.</string>
     <string name="setting_swipe_delete">Delete whole words</string>
@@ -269,7 +285,8 @@
 
     <!-- Privacy -->
     <string name="privacy_title">Your data</string>
-    <string name="privacy_no_internet">Typing, suggestions, writing tools, and voice recognition all run on your phone with zero telemetry. Internet access is used only if you choose to download the optional Nepali voice model once.</string>
+    <string name="privacy_no_internet">Typing, suggestions, writing tools, and voice recognition all run on your phone with zero telemetry. Internet access is used only over HTTPS if you choose to download the optional Nepali voice model once from Hugging Face.</string>
+    <string name="privacy_no_internet_offline">This offline build has zero network permissions—Android verifies it cannot access the internet. Typing, suggestions, writing tools, handwriting, and voice recognition all run 100%% on this device. Voice models can be imported locally from files.</string>
     <string name="privacy_on_device">Stored on this device</string>
     <string name="privacy_no_retention">Saved words, learned spellings, clipboard history and recent emoji stay here. Practice text is discarded when you leave.</string>
     <string name="privacy_secure_fields">Suggestions, learning and clipboard capture are off in password and other sensitive fields.</string>
@@ -309,6 +326,7 @@
     <string name="voice_model_status_not_downloaded">Not downloaded yet</string>
     <string name="voice_model_status_partial">Paused (%1$s saved on disk)</string>
     <string name="voice_model_status_waiting_wifi">Waiting for Wi-Fi… %1$d / %2$d MB</string>
+    <string name="voice_model_status_waiting_network">Waiting for network… %1$d / %2$d MB</string>
     <string name="voice_model_background_hint">Continues in background if you switch apps</string>
     <string name="voice_model_download_action">Download voice model (~30 MB)</string>
     <string name="voice_model_resume_action">Resume download</string>
@@ -417,4 +435,17 @@
     <string name="voice_keep_english_chip_off">EN: Off</string>
     <string name="voice_revert_to_nepali">Revert to Nepali</string>
     <string name="voice_restore_english">Restore English</string>
+    <string name="home_privacy_offline">Zero network access</string>
+    <string name="home_privacy_detail_offline">Offline build with no internet permission.</string>
+    <string name="voice_settings_summary_offline">Offline Nepali voice model, local file import and storage</string>
+    <string name="voice_model_status_not_installed">Not installed yet. Import model.q8_0.gguf from your device.</string>
+    <string name="voice_accuracy_status_not_installed">Not installed yet. Import aed.q8_0.gguf from your device.</string>
+    <string name="voice_model_import_action">Import local file (model.q8_0.gguf)</string>
+    <string name="voice_accuracy_import_action">Import local file (aed.q8_0.gguf)</string>
+    <string name="voice_model_importing">Importing and verifying file… %1$s</string>
+    <string name="voice_model_imported">Voice model imported and verified</string>
+    <string name="voice_accuracy_imported">Accuracy boost imported and verified</string>
+    <string name="voice_import_error_integrity">File verification failed. Please select an unmodified %1$s file.</string>
+    <string name="voice_import_error_read">Could not read the selected file. Please try again.</string>
+    <string name="voice_offline_panel_body">Voice model not installed. Import model.q8_0.gguf in Settings to enable offline voice typing.</string>
 </resources>

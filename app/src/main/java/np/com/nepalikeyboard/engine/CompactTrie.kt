@@ -68,9 +68,142 @@ internal class CompactTrie internal constructor(
     /** Payload stored at [node], or [NONE] when the node does not terminate a key. */
     fun payloadOf(node: Int): Int = if (node == NONE) NONE else terminalPayload[node]
 
+    /**
+     * Collects frequency-ranked prefix completions starting at [startNode].
+     *
+     * An exact match at [startNode] receives [exactMatchBonus] so it is ranked
+     * ahead of longer descendants. Traversal is bounded by [maxDepth] and
+     * [traversalBudget] with zero primitive boxing on the hot path.
+     */
+    fun collectCompletions(
+        startNode: Int,
+        limit: Int,
+        maxDepth: Int,
+        exactMatchBonus: Int,
+        traversalBudget: Int,
+        frequencyLookup: PayloadFrequencyLookup,
+    ): RankedCollector {
+        val collector = RankedCollector(limit)
+        if (startNode == NONE || limit <= 0) return collector
+        val exactPayload = payloadOf(startNode)
+        if (exactPayload != NONE) {
+            collector.offer(exactPayload, frequencyLookup.frequencyOf(exactPayload) + exactMatchBonus)
+        }
+        collectCompletionsDfs(
+            node = startNode,
+            depth = 0,
+            maxDepth = maxDepth,
+            collector = collector,
+            budget = intArrayOf(traversalBudget),
+            frequencyLookup = frequencyLookup,
+        )
+        return collector
+    }
+
+    private fun collectCompletionsDfs(
+        node: Int,
+        depth: Int,
+        maxDepth: Int,
+        collector: RankedCollector,
+        budget: IntArray,
+        frequencyLookup: PayloadFrequencyLookup,
+    ) {
+        if (budget[0] <= 0 || depth > maxDepth) return
+        val payload = terminalPayload[node]
+        if (payload != NONE) {
+            collector.offer(payload, frequencyLookup.frequencyOf(payload))
+        }
+        val start = childStart[node]
+        val end = start + childCount[node]
+        var index = start
+        while (index < end) {
+            budget[0]--
+            if (budget[0] <= 0) return
+            collectCompletionsDfs(
+                node = childNodes[index],
+                depth = depth + 1,
+                maxDepth = maxDepth,
+                collector = collector,
+                budget = budget,
+                frequencyLookup = frequencyLookup,
+            )
+            index++
+        }
+    }
+
     companion object {
         const val NONE: Int = -1
         const val ROOT: Int = 0
+
+        /** Returns true when every character in [key] is a lowercase ASCII letter or apostrophe. */
+        fun isAsciiKey(key: CharSequence): Boolean {
+            for (index in key.indices) {
+                val ch = key[index]
+                if (ch !in 'a'..'z' && ch != '\'') return false
+            }
+            return true
+        }
+    }
+}
+
+/** Primitive payload-to-frequency lookup to avoid boxing [Int] on the completion hot path. */
+internal fun interface PayloadFrequencyLookup {
+    fun frequencyOf(payload: Int): Int
+}
+
+/**
+ * Fixed-capacity, insertion-sorted collector.
+ *
+ * Avoids sorting a list and avoids boxing: candidates are inserted in
+ * descending score order into two primitive arrays, so the DFS allocates
+ * exactly two small arrays per query regardless of traversal size.
+ */
+internal class RankedCollector(private val capacity: Int) {
+    private val payloads = IntArray(capacity.coerceAtLeast(0)) { CompactTrie.NONE }
+    private val scores = IntArray(capacity.coerceAtLeast(0))
+    var size: Int = 0
+        private set
+
+    fun offer(payload: Int, score: Int) {
+        if (capacity <= 0 || payload == CompactTrie.NONE) return
+        for (index in 0 until size) {
+            if (payloads[index] == payload) return
+        }
+        if (size == capacity && score <= scores[capacity - 1]) return
+        var insertAt = size
+        for (index in 0 until size) {
+            if (score > scores[index]) {
+                insertAt = index
+                break
+            }
+        }
+        if (insertAt >= capacity) return
+        var cursor = if (size < capacity) size else capacity - 1
+        while (cursor > insertAt) {
+            payloads[cursor] = payloads[cursor - 1]
+            scores[cursor] = scores[cursor - 1]
+            cursor--
+        }
+        payloads[insertAt] = payload
+        scores[insertAt] = score
+        if (size < capacity) size++
+    }
+
+    fun payloadAt(index: Int): Int = payloads[index]
+
+    fun scoreAt(index: Int): Int = scores[index]
+
+    inline fun <T> mapToList(transform: (Int) -> T): List<T> {
+        val currentSize = size
+        if (currentSize == 0) return emptyList()
+        val result = ArrayList<T>(currentSize)
+        for (index in 0 until currentSize) {
+            val payload = payloadAt(index)
+            if (payload != CompactTrie.NONE) {
+                result += transform(payload)
+            }
+        }
+        return result
     }
 }
 

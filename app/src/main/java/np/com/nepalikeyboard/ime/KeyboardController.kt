@@ -21,6 +21,7 @@ import np.com.nepalikeyboard.engine.Candidate
 import np.com.nepalikeyboard.engine.CandidateEngine
 import np.com.nepalikeyboard.engine.CandidateKind
 import np.com.nepalikeyboard.engine.EnglishLexicon
+import np.com.nepalikeyboard.engine.GlidePath
 import np.com.nepalikeyboard.engine.unicode.Devanagari
 import np.com.nepalikeyboard.keyboard.FeedbackConfig
 import np.com.nepalikeyboard.keyboard.KeyDef
@@ -101,6 +102,7 @@ internal class KeyboardController(
     private var mode: KeyboardMode = KeyboardMode.ROMAN
     private var activeNepaliMode: KeyboardMode = KeyboardMode.ROMAN
     private var shift: ShiftState = ShiftState.AUTO
+    private var lastShiftTapAtMs: Long = NO_SHIFT_TAP_MS
     private var panel: ImePanel = ImePanel.NONE
     private var showingSymbols = false
     private var symbolsAlt = false
@@ -172,6 +174,8 @@ internal class KeyboardController(
     )
 
     private var undo: UndoSnapshot? = null
+    private var lastGlideCommitWord: String? = null
+    private var lastGlideRomanKey: String? = null
     private var suppressEnglishAutoCorrectForBuffer: String? = null
     private var swipeDeleteGestureActive = false
     private val textEditing = TextEditingSession(
@@ -198,12 +202,17 @@ internal class KeyboardController(
     private var submittedRoman: String = ""
     private var submittedGeneration = 0L
 
-    // Space never blocks the UI thread. When the worker is still running the beam search for an unseen word, Space is
-    // parked here (the composing word stays on screen) and completes the instant the final result arrives, or after
-    // SPACE_DEFER_MS, or when any other input comes first - so what Space commits is always the model's final pick.
-    private var pendingSpaceGeneration = -1L
+    // Space and English punctuation commits never block the UI thread. When the worker is still
+    // running for an unseen word, the commit is parked here (the composing word stays on screen)
+    // and completes the instant the final result arrives, or after SPACE_DEFER_MS, or when any
+    // other input comes first - so committed text stays in exact keystroke order.
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val spaceTimeout = Runnable { flushPendingSpace() }
+    private val pendingCommits = PendingCommitCoordinator(
+        delayMs = SPACE_DEFER_MS,
+        schedule = { delayMs, runnable -> mainHandler.postDelayed(runnable, delayMs) },
+        cancelScheduled = { runnable -> mainHandler.removeCallbacks(runnable) },
+        onExecute = ::executePendingCommit,
+    )
     private val clipboardChipExpiry = Runnable { publish() }
 
     init {
@@ -319,7 +328,7 @@ internal class KeyboardController(
 
     /** Input view became visible: a fresh session starts here while preserving the active script mode. */
     fun onInputViewShown() {
-        cancelPendingSpace()
+        cancelPendingCommit()
         voiceManager.cancel()
         closeVoiceOnFinalCommit = false
         handwritingManager.deactivate()
@@ -340,6 +349,7 @@ internal class KeyboardController(
         justInsertedDanda = false
         composer.reset(host.inputConnection)
         voiceInputAvailable = runtime.hasAsrSupport || host.hasVoiceInputMethod()
+        lastShiftTapAtMs = NO_SHIFT_TAP_MS
         shift = initialShift()
         syncClipboardObservation()
         publish(layout = layoutForCurrentState())
@@ -367,7 +377,7 @@ internal class KeyboardController(
 
     /** Input view hidden: nothing may keep writing into the editor. */
     fun onInputViewHidden() {
-        cancelPendingSpace()
+        cancelPendingCommit()
         cancelClipboardChipExpiry()
         voiceManager.cancel()
         closeVoiceOnFinalCommit = false
@@ -385,6 +395,7 @@ internal class KeyboardController(
         symbolsAlt = false
         composingPreview = ""
         justInsertedDanda = false
+        lastShiftTapAtMs = NO_SHIFT_TAP_MS
         candidates = emptyList()
         generation++
         publish()
@@ -399,7 +410,7 @@ internal class KeyboardController(
      * discarded here, never migrated, so text can never land in the wrong field.
      */
     fun editorChanged() {
-        cancelPendingSpace()
+        cancelPendingCommit()
         voiceManager.cancel()
         closeVoiceOnFinalCommit = false
         if (panel == ImePanel.VOICE) panel = ImePanel.NONE
@@ -423,6 +434,7 @@ internal class KeyboardController(
         showingSymbols = false
         symbolsAlt = false
         devanagariAlt = false
+        lastShiftTapAtMs = NO_SHIFT_TAP_MS
         shift = initialShift()
         syncClipboardObservation()
         publish(layout = layoutForCurrentState())
@@ -431,7 +443,7 @@ internal class KeyboardController(
 
     /** The editor went away with no successor. */
     fun editorFinished() {
-        cancelPendingSpace()
+        cancelPendingCommit()
         cancelClipboardChipExpiry()
         voiceManager.cancel()
         closeVoiceOnFinalCommit = false
@@ -454,6 +466,7 @@ internal class KeyboardController(
         candidates = emptyList()
         composingPreview = ""
         justInsertedDanda = false
+        lastShiftTapAtMs = NO_SHIFT_TAP_MS
         generation++
         syncClipboardObservation()
         publish()
@@ -462,7 +475,7 @@ internal class KeyboardController(
 
     /** Service is being torn down: release any external listeners immediately. */
     fun onDestroy() {
-        cancelPendingSpace()
+        cancelPendingCommit()
         cancelClipboardChipExpiry()
         voiceManager.destroy()
         deactivateHandwritingAndRelease()
@@ -485,6 +498,7 @@ internal class KeyboardController(
         composingStart: Int,
         composingEnd: Int,
     ) {
+        lastShiftTapAtMs = NO_SHIFT_TAP_MS
         val externalMove = composer.isExternalSelectionUpdate()
         composer.noteSelectionUpdate(selectionStart, selectionEnd)
         val dropped = composer.reconcileSelection(
@@ -494,6 +508,7 @@ internal class KeyboardController(
             selectionEnd = selectionEnd,
         )
         if (dropped) {
+            cancelPendingCommit()
             clearUndo()
             candidates = emptyList()
             composingPreview = ""
@@ -539,10 +554,13 @@ internal class KeyboardController(
             applyEmojiSearchStep(searchStep)
             return
         }
+        if (key.kind != KeyKind.SHIFT) {
+            lastShiftTapAtMs = NO_SHIFT_TAP_MS
+        }
         when (key.kind) {
             KeyKind.BACKSPACE -> {
-                if (pendingSpaceGeneration >= 0) {
-                    cancelPendingSpace()
+                if (pendingCommits.hasPending) {
+                    cancelPendingCommit()
                     return
                 }
                 handleBackspace()
@@ -557,7 +575,10 @@ internal class KeyboardController(
             applyEmojiSearchStep(searchStep)
             return
         }
-        flushPendingSpace()
+        flushPendingCommit()
+        if (key.kind != KeyKind.SHIFT) {
+            lastShiftTapAtMs = NO_SHIFT_TAP_MS
+        }
         when (key.kind) {
             KeyKind.CHARACTER -> typeCharacter(key.output)
             KeyKind.COMMA, KeyKind.PERIOD -> typePunctuation(key)
@@ -582,7 +603,8 @@ internal class KeyboardController(
             applyEmojiSearchStep(searchStep)
             return
         }
-        flushPendingSpace()
+        flushPendingCommit()
+        lastShiftTapAtMs = NO_SHIFT_TAP_MS
         if (option != null) {
             if (key.kind == KeyKind.PERIOD || key.kind == KeyKind.COMMA) {
                 typePunctuationLiteral(option)
@@ -613,7 +635,7 @@ internal class KeyboardController(
 
     override fun onCursorDrag(characters: Int) {
         if (EmojiSearchRouter.isActive(panel, emojiSearchActive)) return
-        flushPendingSpace()
+        flushPendingCommit()
         if (characters == 0) return
         val hadUndo = undo != null
         clearUndo()
@@ -627,7 +649,7 @@ internal class KeyboardController(
             applyEmojiSearchStep(searchStep)
             return
         }
-        flushPendingSpace()
+        flushPendingCommit()
         if (words <= 0) return
         val ic = host.inputConnection ?: return
         dismissRecentClipboardChip()
@@ -664,6 +686,35 @@ internal class KeyboardController(
         publish()
     }
 
+    override fun onGlidePathCommitted(path: GlidePath) {
+        if (EmojiSearchRouter.isActive(panel, emojiSearchActive)) return
+        val editor = host.editorDescriptor
+        if (!snapshot.glideTypingEnabled || editor.sensitive) return
+        if (mode != KeyboardMode.ENGLISH && mode != KeyboardMode.ROMAN) return
+        if (path.layoutId != LayoutId.ENGLISH && path.layoutId != LayoutId.ROMAN) return
+        flushPendingCommit()
+        dismissRecentClipboardChip()
+        generation++
+        val request = generation
+        candidatesLoading = true
+        val shiftMode = when (shift) {
+            ShiftState.LOCKED -> CandidateEngine.GLIDE_SHIFT_LOCKED
+            ShiftState.AUTO, ShiftState.ON -> CandidateEngine.GLIDE_SHIFT_TITLE
+            ShiftState.OFF -> CandidateEngine.GLIDE_SHIFT_OFF
+        }
+        engine.submitGlide(
+            generation = request,
+            path = path,
+            englishMode = mode == KeyboardMode.ENGLISH,
+            autoTransliterate = snapshot.autoTransliterate,
+            devanagariDigits = usesDevanagariNumerals(editor),
+            previousWord = contextWordBeforeCaret(),
+            leftContext = leftContext(),
+            shiftMode = shiftMode,
+        )
+        publish()
+    }
+
     // -----------------------------------------------------------------------
     // Hardware / API lane
     // -----------------------------------------------------------------------
@@ -679,8 +730,8 @@ internal class KeyboardController(
             publish()
             return
         }
-        if (pendingSpaceGeneration >= 0) {
-            cancelPendingSpace()
+        if (pendingCommits.hasPending) {
+            cancelPendingCommit()
             return
         }
         handleBackspace()
@@ -688,7 +739,7 @@ internal class KeyboardController(
 
     /** `KEYCODE_FORWARD_DEL`: deletes active selection, or one grapheme cluster to the right of the caret. */
     fun hardwareForwardDelete() {
-        flushPendingSpace()
+        flushPendingCommit()
         clearUndo()
         justInsertedDanda = false
         val ic = host.inputConnection ?: return
@@ -708,7 +759,7 @@ internal class KeyboardController(
             publish()
             return
         }
-        flushPendingSpace()
+        flushPendingCommit()
         handleEnter()
     }
 
@@ -719,7 +770,7 @@ internal class KeyboardController(
             publish()
             return
         }
-        flushPendingSpace()
+        flushPendingCommit()
         handleSpace()
     }
 
@@ -740,8 +791,33 @@ internal class KeyboardController(
         }
 
         if (!usesComposition(editor) || !isComposingKey(text)) {
+            val shouldConvert = usesComposition(editor) && isTransliterationPunctuation(text)
             if (composer.hasRomanInput) {
-                val shouldConvert = usesComposition(editor) && isTransliterationPunctuation(text)
+                val roman = composer.romanText()
+                if (hasCurrentEnglishSubmission(roman) &&
+                    shouldDeferEnglishCharacterCommit(
+                        mode = mode,
+                        usesComposition = usesComposition(editor),
+                        hasRomanInput = true,
+                        text = text,
+                        buffer = roman,
+                        autoCorrect = snapshot.autoCorrect,
+                        editor = editor,
+                        lexicon = runtime.englishLexicon,
+                        isPersonalWord = ::isPersonalEnglishWord,
+                        isFinal = engine.isFinal(generation),
+                        suppressed = suppressEnglishAutoCorrectForBuffer == roman,
+                    )
+                ) {
+                    pendingCommits.park(
+                        PendingCommit.Punctuation(
+                            generation = generation,
+                            text = text,
+                            transliterate = true,
+                        ),
+                    )
+                    return
+                }
                 commitRoman(ic, correctedWord = null, transliterate = shouldConvert)
             }
             composer.commitText(
@@ -785,6 +861,33 @@ internal class KeyboardController(
         val currentLayout = layoutId()
         val hadWord = composer.hasRomanInput
         val allowPeriodTransliteration = currentLayout != LayoutId.EMAIL && currentLayout != LayoutId.URI
+        if (hadWord) {
+            val roman = composer.romanText()
+            if (hasCurrentEnglishSubmission(roman) &&
+                shouldDeferEnglishPunctuationCommit(
+                    mode = mode,
+                    hasRomanInput = true,
+                    keyKind = key.kind,
+                    layoutId = currentLayout,
+                    buffer = roman,
+                    autoCorrect = snapshot.autoCorrect,
+                    editor = host.editorDescriptor,
+                    lexicon = runtime.englishLexicon,
+                    isPersonalWord = ::isPersonalEnglishWord,
+                    isFinal = engine.isFinal(generation),
+                    suppressed = suppressEnglishAutoCorrectForBuffer == roman,
+                )
+            ) {
+                pendingCommits.park(
+                    PendingCommit.Punctuation(
+                        generation = generation,
+                        text = text,
+                        transliterate = true,
+                    ),
+                )
+                return
+            }
+        }
         val committedWord = if (hadWord) {
             val shouldTransliterate = key.kind != KeyKind.PERIOD || allowPeriodTransliteration
             commitRoman(ic, correctedWord = null, transliterate = shouldTransliterate)
@@ -812,13 +915,34 @@ internal class KeyboardController(
         clearUndo()
         dismissRecentClipboardChip()
         val ic = host.inputConnection ?: return
+        val shouldTransliterate = isTransliterationPunctuation(text)
         if (composer.hasRomanInput) {
-            commitRoman(ic, correctedWord = null, transliterate = isTransliterationPunctuation(text))
+            val roman = composer.romanText()
+            if (hasCurrentEnglishSubmission(roman) &&
+                shouldDeferEnglishPunctuationLiteralCommit(
+                    mode = mode,
+                    hasRomanInput = true,
+                    text = text,
+                    buffer = roman,
+                    autoCorrect = snapshot.autoCorrect,
+                    editor = host.editorDescriptor,
+                    lexicon = runtime.englishLexicon,
+                    isPersonalWord = ::isPersonalEnglishWord,
+                    isFinal = engine.isFinal(generation),
+                    suppressed = suppressEnglishAutoCorrectForBuffer == roman,
+                )
+            ) {
+                pendingCommits.park(
+                    PendingCommit.Punctuation(
+                        generation = generation,
+                        text = text,
+                        transliterate = true,
+                    ),
+                )
+                return
+            }
         }
-        composer.commitText(ic, text, addSpaceAfter = false, devanagariDigits = false)
-        undo = appendTrailingToAutocorrectUndo(undo, text)
-        justInsertedDanda = false
-        afterLiteralCommit(text)
+        completePunctuation(ic, text = text, transliterate = shouldTransliterate)
     }
 
     /** Space: accept the current word, then insert a space. */
@@ -829,8 +953,7 @@ internal class KeyboardController(
         val ic = host.inputConnection ?: return
         if (composer.hasRomanInput) {
             if (shouldDeferSpace()) {
-                pendingSpaceGeneration = generation
-                mainHandler.postDelayed(spaceTimeout, SPACE_DEFER_MS)
+                pendingCommits.park(PendingCommit.Space(generation = generation))
                 return
             }
             completeSpace(ic, waitMs = SPACE_WAIT_MS)
@@ -900,6 +1023,23 @@ internal class KeyboardController(
                 sensitive = host.editorDescriptor.sensitive,
             ) &&
             revertAutoCorrect(ic, activeUndo!!)
+        ) {
+            composingPreview = ""
+            candidates = emptyList()
+            lastCommittedWord = null
+            updateShiftAfterEdit()
+            refreshCandidates()
+            return
+        }
+        // 0.6. Single-tap Backspace immediately after a glided commit removes the entire
+        //      glided word and its auto-inserted leading space in one step.
+        if (shouldRevertGlideCommitOnBackspace(
+                activeUndo = activeUndo,
+                hasRomanInput = composer.hasRomanInput,
+                hasSelection = composer.hasSelection(ic),
+                sensitive = host.editorDescriptor.sensitive,
+            ) &&
+            revertGlideCommit(composer, ic, activeUndo!!)
         ) {
             composingPreview = ""
             candidates = emptyList()
@@ -1173,11 +1313,25 @@ internal class KeyboardController(
         return runtime.learning.keepsLatin(roman)
     }
 
+    private fun completePunctuation(ic: InputConnection, text: String, transliterate: Boolean) {
+        if (composer.hasRomanInput) {
+            commitRoman(ic, correctedWord = null, transliterate = transliterate)
+        }
+        composer.commitText(ic, text, addSpaceAfter = false, devanagariDigits = false)
+        undo = appendTrailingToAutocorrectUndo(undo, text)
+        justInsertedDanda = false
+        afterLiteralCommit(text)
+    }
+
+    private fun hasCurrentEnglishSubmission(roman: String): Boolean =
+        submittedRoman == roman && submittedGeneration == generation
+
     /** True when the worker has not yet produced its final answer for the word on screen. */
     private fun shouldDeferSpace(): Boolean {
         val roman = composer.romanText()
-        if (submittedRoman != roman || submittedGeneration != generation) return false
+        if (!hasCurrentEnglishSubmission(roman)) return false
         if (mode == KeyboardMode.ENGLISH) {
+            if (suppressEnglishAutoCorrectForBuffer == roman) return false
             return shouldDeferEnglishSpace(
                 buffer = roman,
                 autoCorrect = snapshot.autoCorrect,
@@ -1194,19 +1348,26 @@ internal class KeyboardController(
         return !engine.isFinal(generation)
     }
 
-    /** Completes a parked Space with the best result available right now (never waits). */
-    private fun flushPendingSpace() {
-        if (pendingSpaceGeneration < 0) return
-        pendingSpaceGeneration = -1L
-        mainHandler.removeCallbacks(spaceTimeout)
+    private fun executePendingCommit(pending: PendingCommit) {
         val ic = host.inputConnection ?: return
         if (!composer.hasRomanInput) return
-        completeSpace(ic, waitMs = 0L)
+        when (pending) {
+            is PendingCommit.Space -> completeSpace(ic, waitMs = 0L)
+            is PendingCommit.Punctuation -> completePunctuation(
+                ic = ic,
+                text = pending.text,
+                transliterate = pending.transliterate,
+            )
+        }
     }
 
-    private fun cancelPendingSpace() {
-        pendingSpaceGeneration = -1L
-        mainHandler.removeCallbacks(spaceTimeout)
+    /** Completes any parked Space or punctuation commit with the best result available right now (never waits). */
+    private fun flushPendingCommit() {
+        pendingCommits.flush()
+    }
+
+    private fun cancelPendingCommit() {
+        pendingCommits.cancel()
     }
 
     private fun tlmBest(roman: String): Candidate? {
@@ -1228,7 +1389,9 @@ internal class KeyboardController(
     }
 
     override fun onCandidateSelected(candidate: Candidate) {
-        flushPendingSpace()
+        flushPendingCommit()
+        val glideWord = lastGlideCommitWord
+        val glideRoman = lastGlideRomanKey
         clearUndo()
         suppressEnglishAutoCorrectForBuffer = null
         dismissRecentClipboardChip()
@@ -1320,6 +1483,36 @@ internal class KeyboardController(
             composer.replaceBeforeCaret(ic, deleteChars = 1, replacement = ".", addSpaceAfter = false)
             justInsertedDanda = false
             lastCommittedWord = null
+        } else if (glideWord != null && candidate.kind != CandidateKind.PREDICTION) {
+            if (candidate.text != glideWord && composer.leftContextText(ic, glideWord.length) == glideWord) {
+                composer.replaceBeforeCaret(
+                    ic = ic,
+                    deleteChars = glideWord.length,
+                    replacement = candidate.text,
+                    addSpaceAfter = false,
+                )
+            }
+            val previous = lastCommittedWord
+            val editor = host.editorDescriptor
+            if (mode == KeyboardMode.ENGLISH) {
+                learnWord(candidate.text, roman = "")
+            } else {
+                val roman = glideRoman.orEmpty()
+                learnWord(candidate.text, roman)
+                if (roman.isNotEmpty()) {
+                    recordExplicitRomanSelection(
+                        learning = runtime.learning,
+                        roman = roman,
+                        candidate = candidate,
+                        sensitive = editor.sensitive,
+                        noPersonalizedLearning = editor.noPersonalizedLearning,
+                    )
+                }
+            }
+            if (canLearnInEditor(editor) && previous != null && previous != candidate.text) {
+                runtime.learning.recordBigram(previous, candidate.text)
+            }
+            lastCommittedWord = candidate.text
         } else {
             val prefix = if (candidate.kind != CandidateKind.PREDICTION) wordPrefixBeforeCaret() else null
             if (prefix != null) {
@@ -1346,6 +1539,16 @@ internal class KeyboardController(
         refreshCandidates()
     }
 
+    override fun onCandidateRemoved(candidate: Candidate) {
+        if (!np.com.nepalikeyboard.keyboard.isRemovableCandidate(candidate)) return
+        if (!host.editorDescriptor.sensitive) {
+            runtime.learning.forgetWord(candidate.text)
+        }
+        candidates = candidates.filterNot { it == candidate }
+        publish()
+        refreshCandidates()
+    }
+
     // -----------------------------------------------------------------------
     // Script modes, shift and layers
     // -----------------------------------------------------------------------
@@ -1364,8 +1567,9 @@ internal class KeyboardController(
 
     /** Switching scripts mid-sentence finishes the word in progress first. */
     private fun setMode(next: KeyboardMode) {
-        flushPendingSpace()
+        flushPendingCommit()
         justInsertedDanda = false
+        lastShiftTapAtMs = NO_SHIFT_TAP_MS
         if (next == KeyboardMode.ROMAN || next == KeyboardMode.NATIVE) {
             activeNepaliMode = next
         }
@@ -1382,6 +1586,7 @@ internal class KeyboardController(
             if (composer.hasRomanInput) commitRoman(ic, correctedWord = null)
         }
         mode = next
+        clearUndo()
         suppressEnglishAutoCorrectForBuffer = null
         showingSymbols = false
         symbolsAlt = false
@@ -1433,17 +1638,18 @@ internal class KeyboardController(
     }
 
     private fun handleShiftTap() {
-        if (mode == KeyboardMode.NATIVE) {
-            devanagariAlt = !devanagariAlt
-            publish(layout = layoutForCurrentState())
-            return
-        }
-        shift = when (shift) {
-            ShiftState.OFF -> ShiftState.ON
-            ShiftState.AUTO -> ShiftState.ON
-            ShiftState.ON -> ShiftState.OFF
-            ShiftState.LOCKED -> ShiftState.OFF
-        }
+        val outcome = resolveShiftTap(
+            mode = mode,
+            shift = shift,
+            devanagariAlt = devanagariAlt,
+            lastShiftTapAtMs = lastShiftTapAtMs,
+            nowMs = clockMillis(),
+            composer = composer,
+            ic = host.inputConnection,
+        )
+        shift = outcome.shift
+        devanagariAlt = outcome.devanagariAlt
+        lastShiftTapAtMs = outcome.lastShiftTapAtMs
         publish(layout = layoutForCurrentState())
     }
 
@@ -1521,7 +1727,7 @@ internal class KeyboardController(
         if (mode == KeyboardMode.ROMAN) {
             val shown = if (snapshot.autoTransliterate) preview else roman
             val keepLat = keepsLatin(roman)
-            if (!keepLat && shown.isNotEmpty() && shown != roman) {
+            if (!keepLat && shown.isNotEmpty() && shown != roman && !runtime.learning.isSuppressed(shown)) {
                 list += Candidate(
                     text = shown,
                     hint = roman,
@@ -1651,12 +1857,64 @@ internal class KeyboardController(
                 composingPreview = top.text
             }
         }
-        if (isFinal && pendingSpaceGeneration == generation) {
-            // Space was parked waiting for exactly this answer: commit it now.
-            flushPendingSpace()
+        if (isFinal && pendingCommits.onCandidatesFinal(generation)) {
+            // A Space or English punctuation commit was parked waiting for this answer and just flushed.
             return
         }
         publish()
+    }
+
+    override fun onGlideCandidatesReady(
+        generation: Long,
+        candidates: List<Candidate>,
+        topRomanKey: String?,
+    ) {
+        if (generation != this.generation) return
+        candidatesLoading = false
+        val editor = host.editorDescriptor
+        if (!snapshot.glideTypingEnabled || editor.sensitive) {
+            publish()
+            return
+        }
+        val top = candidates.firstOrNull()
+        if (top == null || top.text.isEmpty()) {
+            publish()
+            return
+        }
+        val ic = host.inputConnection
+        if (ic == null) {
+            publish()
+            return
+        }
+        if (composer.hasRomanInput) {
+            commitRoman(ic, correctedWord = null, transliterate = mode == KeyboardMode.ROMAN)
+        }
+        val beforeChar = composer.readTextBefore(ic, 1)?.lastOrNull()
+        val leadingSpace = shouldInsertLeadingSpaceBeforeGlide(beforeChar)
+        val committedText = if (leadingSpace) " ${top.text}" else top.text
+        composer.commitText(
+            ic = ic,
+            text = committedText,
+            addSpaceAfter = false,
+            devanagariDigits = false,
+        )
+        val previous = lastCommittedWord
+        val roman = if (mode == KeyboardMode.ROMAN) (topRomanKey ?: top.hint.orEmpty()) else ""
+        learnWord(top.text, roman = roman)
+        if (canLearnInEditor(editor) && previous != null && previous != top.text) {
+            runtime.learning.recordBigram(previous, top.text)
+        }
+        lastCommittedWord = top.text
+        composingPreview = ""
+        justInsertedDanda = false
+        undo = buildGlideCommitUndo(
+            committedTextWithLeadingSpace = committedText,
+            sensitive = editor.sensitive,
+        )
+        lastGlideCommitWord = top.text
+        lastGlideRomanKey = roman.ifEmpty { null }
+        this.candidates = if (snapshot.showSuggestions) candidates else emptyList()
+        updateShiftAfterEdit()
     }
 
     /**
@@ -1685,7 +1943,7 @@ internal class KeyboardController(
     // -----------------------------------------------------------------------
 
     override fun onPanelRequested(panel: ImePanel) {
-        flushPendingSpace()
+        flushPendingCommit()
         togglePanel(panel)
     }
 
@@ -1737,7 +1995,7 @@ internal class KeyboardController(
     // -----------------------------------------------------------------------
 
     private fun flushCompositionForTextEditing() {
-        flushPendingSpace()
+        flushPendingCommit()
         if (!composer.hasRomanInput && !composer.hasComposition) return
         val ic = host.inputConnection
         if (ic != null && composer.hasRomanInput) {
@@ -1788,6 +2046,8 @@ internal class KeyboardController(
 
     private fun clearUndo() {
         undo = null
+        lastGlideCommitWord = null
+        lastGlideRomanKey = null
         swipeDeleteGestureActive = false
     }
 
@@ -1803,7 +2063,7 @@ internal class KeyboardController(
         revertAutoCorrectSnapshot(composer, ic, active)
 
     override fun onUndoRequested() {
-        flushPendingSpace()
+        flushPendingCommit()
         val active = undo ?: return
         clearUndo()
         suppressEnglishAutoCorrectForBuffer = null
@@ -1856,6 +2116,10 @@ internal class KeyboardController(
             UndoKind.AUTOCORRECT -> {
                 applyAutocorrectUndo(composer, ic, active)
             }
+
+            UndoKind.GLIDE_COMMIT -> {
+                revertGlideCommit(composer, ic, active)
+            }
         }
         lastCommittedWord = null
         composingPreview = ""
@@ -1873,7 +2137,7 @@ internal class KeyboardController(
     }
 
     override fun onWriteToolRequested(tool: WriteTool) {
-        flushPendingSpace()
+        flushPendingCommit()
         clearUndo()
         val ic = host.inputConnection ?: return
         if (host.editorDescriptor.sensitive) return
@@ -1956,7 +2220,7 @@ internal class KeyboardController(
     }
 
     override fun onEmojiSearchActiveChanged(active: Boolean) {
-        flushPendingSpace()
+        flushPendingCommit()
         if (active) {
             panel = ImePanel.EMOJI
             emojiSearchActive = true
@@ -1972,7 +2236,7 @@ internal class KeyboardController(
     }
 
     override fun onEmojiBackspaceRequested() {
-        flushPendingSpace()
+        flushPendingCommit()
         handleBackspace()
     }
 
@@ -1997,7 +2261,7 @@ internal class KeyboardController(
     }
 
     override fun onEmojiSelected(emoji: String) {
-        flushPendingSpace()
+        flushPendingCommit()
         clearUndo()
         dismissRecentClipboardChip()
         val ic = host.inputConnection ?: return
@@ -2014,7 +2278,7 @@ internal class KeyboardController(
     }
 
     override fun onClipboardEntrySelected(entry: ClipboardEntry) {
-        flushPendingSpace()
+        flushPendingCommit()
         clearUndo()
         val ic = host.inputConnection ?: return
         dismissRecentClipboardChip()
@@ -2042,6 +2306,10 @@ internal class KeyboardController(
         host.openSettings()
     }
 
+    override fun onOpenVoiceSettings() {
+        host.openVoiceSettings()
+    }
+
     override fun onHideKeyboard() {
         host.hideInputView()
     }
@@ -2051,7 +2319,7 @@ internal class KeyboardController(
     }
 
     override fun onVoiceInputRequested() {
-        flushPendingSpace()
+        flushPendingCommit()
         if (host.editorDescriptor.sensitive) return
         if (panel == ImePanel.VOICE) {
             if (voice.status == VoiceStatus.LISTENING) {
@@ -2165,6 +2433,10 @@ internal class KeyboardController(
 
     override fun onVoiceDownloadRequested() {
         if (host.editorDescriptor.sensitive) return
+        if (!np.com.nepalikeyboard.BuildConfig.ALLOW_NETWORK_DOWNLOADS) {
+            host.openSettings()
+            return
+        }
         val fallbackAvailable = host.hasVoiceInputMethod()
         if (runtime.isAsrModelReady()) {
             voiceDownloadMobileDataOverride = false
@@ -2178,6 +2450,7 @@ internal class KeyboardController(
             phase = np.com.nepalikeyboard.asr.ModelDownloadPhase.ENQUEUED,
             downloadedBytes = initialBytes,
             totalBytes = np.com.nepalikeyboard.asr.AsrModelStore.MODEL_SIZE_BYTES,
+            requiresUnmeteredNetwork = snapshot.voiceDownloadWifiOnly,
         )
         voiceManager.showDownloadingModel(
             progress = initialProgress.fraction,
@@ -2188,12 +2461,20 @@ internal class KeyboardController(
                 progress = initialProgress,
                 wifiOnly = snapshot.voiceDownloadWifiOnly,
             ),
+            waitingForNetwork = isVoiceDownloadWaitingForNetwork(
+                progress = initialProgress,
+                wifiOnly = snapshot.voiceDownloadWifiOnly,
+            ),
         )
         runtime.startVoiceModelDownload(wifiOnly = snapshot.voiceDownloadWifiOnly)
     }
 
     override fun onVoiceUseMobileDataRequested() {
         if (host.editorDescriptor.sensitive) return
+        if (!np.com.nepalikeyboard.BuildConfig.ALLOW_NETWORK_DOWNLOADS) {
+            host.openSettings()
+            return
+        }
         val fallbackAvailable = host.hasVoiceInputMethod()
         if (runtime.isAsrModelReady()) {
             voiceDownloadMobileDataOverride = false
@@ -2207,6 +2488,7 @@ internal class KeyboardController(
             phase = np.com.nepalikeyboard.asr.ModelDownloadPhase.ENQUEUED,
             downloadedBytes = initialBytes,
             totalBytes = np.com.nepalikeyboard.asr.AsrModelStore.MODEL_SIZE_BYTES,
+            requiresUnmeteredNetwork = false,
         )
         voiceManager.showDownloadingModel(
             progress = initialProgress.fraction,
@@ -2214,6 +2496,7 @@ internal class KeyboardController(
             totalMb = initialProgress.totalMb,
             systemFallbackAvailable = fallbackAvailable,
             waitingForWifi = false,
+            waitingForNetwork = true,
         )
         runtime.startVoiceModelDownload(wifiOnly = false, replaceExisting = true)
     }
@@ -2297,6 +2580,7 @@ internal class KeyboardController(
                     totalMb = action.totalMb,
                     systemFallbackAvailable = fallbackAvailable,
                     waitingForWifi = action.waitingForWifi,
+                    waitingForNetwork = action.waitingForNetwork,
                 )
             }
 
@@ -2337,6 +2621,10 @@ internal class KeyboardController(
                     totalMb = voiceDownloadProgress.totalMb,
                     systemFallbackAvailable = fallbackAvailable,
                     waitingForWifi = isVoiceDownloadWaitingForWifi(
+                        progress = voiceDownloadProgress,
+                        wifiOnly = effectiveVoiceDownloadWifiOnly(),
+                    ),
+                    waitingForNetwork = isVoiceDownloadWaitingForNetwork(
                         progress = voiceDownloadProgress,
                         wifiOnly = effectiveVoiceDownloadWifiOnly(),
                     ),
@@ -2739,6 +3027,8 @@ internal class KeyboardController(
             longPressSymbols = snapshot.longPressSymbols,
             cursorDragEnabled = snapshot.cursorDragEnabled,
             swipeDeleteEnabled = snapshot.swipeDeleteEnabled,
+            glideTypingEnabled = snapshot.glideTypingEnabled,
+            glideTrailEnabled = snapshot.glideTrailEnabled,
             cursorGlideSpeed = snapshot.cursorGlideSpeed,
             feedback = FeedbackConfig(
                 hapticsEnabled = snapshot.hapticsEnabled,
@@ -2764,6 +3054,62 @@ internal class KeyboardController(
             theme = snapshot,
         )
         if (next != current) _state.value = next
+    }
+
+    internal sealed class PendingCommit {
+        abstract val generation: Long
+
+        data class Space(override val generation: Long) : PendingCommit()
+
+        data class Punctuation(
+            override val generation: Long,
+            val text: String,
+            val transliterate: Boolean,
+        ) : PendingCommit()
+    }
+
+    internal class PendingCommitCoordinator(
+        private val delayMs: Long = SPACE_DEFER_MS,
+        private val schedule: (delayMs: Long, runnable: Runnable) -> Unit,
+        private val cancelScheduled: (runnable: Runnable) -> Unit,
+        private val onExecute: (PendingCommit) -> Unit,
+    ) {
+        private var pending: PendingCommit? = null
+        private val timeoutRunnable = Runnable { flush() }
+
+        val hasPending: Boolean
+            get() = pending != null
+
+        val current: PendingCommit?
+            get() = pending
+
+        fun matchesGeneration(generation: Long): Boolean = pending?.generation == generation
+
+        fun park(commit: PendingCommit) {
+            cancelScheduled(timeoutRunnable)
+            pending = commit
+            schedule(delayMs, timeoutRunnable)
+        }
+
+        fun flush(): Boolean {
+            val active = pending ?: return false
+            pending = null
+            cancelScheduled(timeoutRunnable)
+            onExecute(active)
+            return true
+        }
+
+        fun cancel(): Boolean {
+            val hadPending = pending != null
+            pending = null
+            cancelScheduled(timeoutRunnable)
+            return hadPending
+        }
+
+        fun onCandidatesFinal(generation: Long): Boolean {
+            if (pending?.generation != generation) return false
+            return flush()
+        }
     }
 
     internal companion object {
@@ -3079,6 +3425,82 @@ internal class KeyboardController(
             return true
         }
 
+        internal fun shouldDeferEnglishCharacterCommit(
+            mode: KeyboardMode,
+            usesComposition: Boolean,
+            hasRomanInput: Boolean,
+            text: String,
+            buffer: String,
+            autoCorrect: Boolean,
+            editor: EditorDescriptor,
+            lexicon: EnglishLexicon?,
+            isPersonalWord: (String) -> Boolean = { false },
+            isFinal: Boolean,
+            suppressed: Boolean = false,
+        ): Boolean {
+            if (mode != KeyboardMode.ENGLISH || !usesComposition || !hasRomanInput || suppressed) return false
+            if (!isTransliterationPunctuation(text)) return false
+            return shouldDeferEnglishSpace(
+                buffer = buffer,
+                autoCorrect = autoCorrect,
+                editor = editor,
+                lexicon = lexicon,
+                isPersonalWord = isPersonalWord,
+                isFinal = isFinal,
+            )
+        }
+
+        internal fun shouldDeferEnglishPunctuationCommit(
+            mode: KeyboardMode,
+            hasRomanInput: Boolean,
+            keyKind: KeyKind,
+            layoutId: LayoutId,
+            buffer: String,
+            autoCorrect: Boolean,
+            editor: EditorDescriptor,
+            lexicon: EnglishLexicon?,
+            isPersonalWord: (String) -> Boolean = { false },
+            isFinal: Boolean,
+            suppressed: Boolean = false,
+        ): Boolean {
+            if (mode != KeyboardMode.ENGLISH || !hasRomanInput || suppressed) return false
+            val allowPeriodTransliteration = layoutId != LayoutId.EMAIL && layoutId != LayoutId.URI
+            val shouldTransliterate = keyKind != KeyKind.PERIOD || allowPeriodTransliteration
+            if (!shouldTransliterate) return false
+            return shouldDeferEnglishSpace(
+                buffer = buffer,
+                autoCorrect = autoCorrect,
+                editor = editor,
+                lexicon = lexicon,
+                isPersonalWord = isPersonalWord,
+                isFinal = isFinal,
+            )
+        }
+
+        internal fun shouldDeferEnglishPunctuationLiteralCommit(
+            mode: KeyboardMode,
+            hasRomanInput: Boolean,
+            text: String,
+            buffer: String,
+            autoCorrect: Boolean,
+            editor: EditorDescriptor,
+            lexicon: EnglishLexicon?,
+            isPersonalWord: (String) -> Boolean = { false },
+            isFinal: Boolean,
+            suppressed: Boolean = false,
+        ): Boolean {
+            if (mode != KeyboardMode.ENGLISH || !hasRomanInput || suppressed) return false
+            if (!isTransliterationPunctuation(text)) return false
+            return shouldDeferEnglishSpace(
+                buffer = buffer,
+                autoCorrect = autoCorrect,
+                editor = editor,
+                lexicon = lexicon,
+                isPersonalWord = isPersonalWord,
+                isFinal = isFinal,
+            )
+        }
+
         internal fun resolveEnglishCommitPayload(
             buffer: String,
             correctedWord: String?,
@@ -3205,6 +3627,58 @@ internal class KeyboardController(
             return true
         }
 
+        internal fun shouldInsertLeadingSpaceBeforeGlide(charBeforeCaret: Char?): Boolean {
+            if (charBeforeCaret == null) return false
+            if (charBeforeCaret.isWhitespace()) return false
+            return when (charBeforeCaret) {
+                '(', '[', '{', '"', '\'', '/', '-', '\u2018', '\u201C' -> false
+                else -> true
+            }
+        }
+
+        internal fun buildGlideCommitUndo(
+            committedTextWithLeadingSpace: String,
+            sensitive: Boolean,
+        ): UndoSnapshot? {
+            if (sensitive || committedTextWithLeadingSpace.isEmpty()) return null
+            return UndoSnapshot(
+                kind = UndoKind.GLIDE_COMMIT,
+                originalText = "",
+                replacementText = committedTextWithLeadingSpace,
+                replacementLength = committedTextWithLeadingSpace.length,
+            )
+        }
+
+        internal fun shouldRevertGlideCommitOnBackspace(
+            activeUndo: UndoSnapshot?,
+            hasRomanInput: Boolean,
+            hasSelection: Boolean,
+            sensitive: Boolean,
+        ): Boolean =
+            activeUndo != null &&
+                activeUndo.kind == UndoKind.GLIDE_COMMIT &&
+                !hasRomanInput &&
+                !hasSelection &&
+                !sensitive
+
+        internal fun revertGlideCommit(
+            composer: CompositionController,
+            ic: InputConnection,
+            active: UndoSnapshot,
+        ): Boolean {
+            if (active.kind != UndoKind.GLIDE_COMMIT) return false
+            val expected = active.replacementText
+            if (expected.isEmpty()) return false
+            if (composer.leftContextText(ic, expected.length) != expected) return false
+            composer.replaceBeforeCaret(
+                ic = ic,
+                deleteChars = expected.length,
+                replacement = "",
+                addSpaceAfter = false,
+            )
+            return true
+        }
+
         internal fun reopenRecentCommitAfterSpace(
             mode: KeyboardMode,
             composer: CompositionController,
@@ -3233,6 +3707,7 @@ internal class KeyboardController(
                 val downloadedMb: Int,
                 val totalMb: Int,
                 val waitingForWifi: Boolean,
+                val waitingForNetwork: Boolean = false,
             ) : VoiceDownloadAction
 
             data object StartVoice : VoiceDownloadAction
@@ -3247,7 +3722,12 @@ internal class KeyboardController(
         internal fun isVoiceDownloadWaitingForWifi(
             progress: np.com.nepalikeyboard.asr.ModelDownloadProgress,
             wifiOnly: Boolean,
-        ): Boolean = progress.phase == np.com.nepalikeyboard.asr.ModelDownloadPhase.ENQUEUED && wifiOnly
+        ): Boolean = progress.isWaitingForWifi(wifiOnly)
+
+        internal fun isVoiceDownloadWaitingForNetwork(
+            progress: np.com.nepalikeyboard.asr.ModelDownloadProgress,
+            wifiOnly: Boolean,
+        ): Boolean = progress.isWaitingForNetwork(wifiOnly)
 
         internal fun resolveVoiceDownloadAction(
             previous: np.com.nepalikeyboard.asr.ModelDownloadProgress,
@@ -3263,6 +3743,7 @@ internal class KeyboardController(
                 downloadedMb = progress.downloadedMb,
                 totalMb = progress.totalMb,
                 waitingForWifi = isVoiceDownloadWaitingForWifi(progress, wifiOnly),
+                waitingForNetwork = isVoiceDownloadWaitingForNetwork(progress, wifiOnly),
             )
 
             np.com.nepalikeyboard.asr.ModelDownloadPhase.SUCCEEDED -> {
@@ -3316,5 +3797,80 @@ internal class KeyboardController(
         }
 
         internal const val PENDING_VOICE_PERMISSION_WINDOW_MS = 60_000L
+        internal const val DOUBLE_TAP_CAPS_LOCK_MS = 350L
+        internal const val NO_SHIFT_TAP_MS = -1L
+
+        internal data class ShiftTapOutcome(
+            val shift: ShiftState,
+            val devanagariAlt: Boolean,
+            val lastShiftTapAtMs: Long,
+            val cycledSelection: Boolean = false,
+        )
+
+        internal fun resolveShiftTap(
+            mode: KeyboardMode,
+            shift: ShiftState,
+            devanagariAlt: Boolean,
+            lastShiftTapAtMs: Long,
+            nowMs: Long,
+            composer: CompositionController,
+            ic: InputConnection?,
+        ): ShiftTapOutcome {
+            if (mode == KeyboardMode.NATIVE) {
+                return ShiftTapOutcome(
+                    shift = shift,
+                    devanagariAlt = !devanagariAlt,
+                    lastShiftTapAtMs = NO_SHIFT_TAP_MS,
+                    cycledSelection = false,
+                )
+            }
+            if (ic != null) {
+                var appliedCase: CompositionController.SelectionCase? = null
+                if (composer.cycleSelectedTextCase(ic) { appliedCase = it }) {
+                    val syncedShift = when (appliedCase) {
+                        CompositionController.SelectionCase.LOWERCASE -> ShiftState.OFF
+                        CompositionController.SelectionCase.TITLE_CASE,
+                        CompositionController.SelectionCase.UPPERCASE,
+                        -> ShiftState.ON
+                        null -> shift
+                    }
+                    return ShiftTapOutcome(
+                        shift = syncedShift,
+                        devanagariAlt = devanagariAlt,
+                        lastShiftTapAtMs = NO_SHIFT_TAP_MS,
+                        cycledSelection = true,
+                    )
+                }
+            }
+            val withinDoubleTapWindow =
+                lastShiftTapAtMs >= 0L && (nowMs - lastShiftTapAtMs) in 0L..DOUBLE_TAP_CAPS_LOCK_MS
+            return when (shift) {
+                ShiftState.OFF, ShiftState.AUTO -> ShiftTapOutcome(
+                    shift = ShiftState.ON,
+                    devanagariAlt = devanagariAlt,
+                    lastShiftTapAtMs = nowMs,
+                )
+
+                ShiftState.ON -> if (withinDoubleTapWindow) {
+                    ShiftTapOutcome(
+                        shift = ShiftState.LOCKED,
+                        devanagariAlt = devanagariAlt,
+                        lastShiftTapAtMs = NO_SHIFT_TAP_MS,
+                    )
+                } else {
+                    ShiftTapOutcome(
+                        shift = ShiftState.OFF,
+                        devanagariAlt = devanagariAlt,
+                        lastShiftTapAtMs = NO_SHIFT_TAP_MS,
+                    )
+                }
+
+                ShiftState.LOCKED -> ShiftTapOutcome(
+                    shift = ShiftState.OFF,
+                    devanagariAlt = devanagariAlt,
+                    lastShiftTapAtMs = NO_SHIFT_TAP_MS,
+                )
+            }
+        }
     }
 }

@@ -112,11 +112,14 @@ fun KeyboardHost(
     }
 
     val interaction = remember { KeyboardInteractionState() }
+    val glideTypingEnabled = state.glideTypingEnabled && !state.isSecure && !state.emojiSearchActive
     val gestureConfig = remember(
         state.swipeDeleteEnabled,
         state.cursorDragEnabled,
         state.longPressSymbols,
         state.cursorGlideSpeed,
+        glideTypingEnabled,
+        state.glideTrailEnabled,
         state.feedback,
     ) {
         KeyboardGestureConfig(
@@ -124,6 +127,8 @@ fun KeyboardHost(
             cursorDragEnabled = state.cursorDragEnabled,
             longPressEnabled = state.longPressSymbols,
             cursorGlideSpeed = state.cursorGlideSpeed,
+            glideTypingEnabled = glideTypingEnabled,
+            glideTrailEnabled = state.glideTrailEnabled,
             feedback = state.feedback,
         )
     }

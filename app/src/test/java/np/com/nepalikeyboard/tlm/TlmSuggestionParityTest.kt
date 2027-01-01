@@ -1,6 +1,8 @@
 package np.com.nepalikeyboard.tlm
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.double
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -212,5 +214,132 @@ class TlmSuggestionParityTest {
         assertEquals("म घर जान्छु।", engine.transliterate("म घर जान्छु."))
         assertEquals("घर ।", engine.transliterate("ghar ."))
         assertEquals("घर\n.", engine.transliterate("ghar\n."))
+    }
+
+    @Test
+    fun directFloorAndDirectSent_curatedEntriesBeatFreqTabCompetitors() {
+        // Default fallback dfloor must be -1.5 when omitted from config
+        assertEquals(-1.5, Params().dfloor, 1e-9)
+
+        val cfg = Json.parseToJsonElement(assetFile("config.json").readText(Charsets.UTF_8)).jsonObject
+        val h = cfg["hybrid"]!!.jsonObject
+        val d = Params()
+        fun dbl(k: String, def: Double) = h[k]?.jsonPrimitive?.double ?: def
+        fun intv(k: String, def: Int) = h[k]?.jsonPrimitive?.int ?: def
+        val directVal = dbl("direct", d.direct)
+        val params = Params(
+            lam = dbl("lam", d.lam),
+            mu = dbl("mu", d.mu),
+            direct = directVal,
+            directSent = dbl("direct_sent", directVal),
+            directStep = dbl("direct_step", d.directStep),
+            snapRatio = dbl("snap_ratio", d.snapRatio),
+            comp2Pen = dbl("comp2_pen", d.comp2Pen),
+            compPen = dbl("comp_pen", d.compPen),
+            nnPen = dbl("nn_pen", d.nnPen),
+            nFull = intv("n_full", d.nFull),
+            nNn = intv("n_nn", d.nNn),
+            nStem = intv("n_stem", d.nStem),
+            k = intv("K", d.k),
+            snapMin = intv("snap_min", d.snapMin),
+            beamThr = dbl("beam_thr", d.beamThr),
+            ctxBeta = dbl("ctx_beta", d.ctxBeta),
+            ctxMargin = dbl("ctx_margin", d.ctxMargin),
+            ctxUnk = dbl("ctx_unk", d.ctxUnk),
+            ctxTemp = dbl("ctx_temp", d.ctxTemp),
+            joinHon = h["join_hon"]?.jsonPrimitive?.boolean ?: d.joinHon,
+            oov = dbl("oov", d.oov),
+            oovConf = dbl("oov_conf", d.oovConf),
+            confLp = dbl("conf_lp", d.confLp),
+            fmin = intv("fmin", d.fmin),
+            gateK = dbl("gate_k", d.gateK),
+            gateD = dbl("gate_d", d.gateD),
+            gateHm = dbl("gate_hm", d.gateHm),
+            genMax = intv("gen_max", d.genMax),
+            genPen = dbl("gen_pen", d.genPen),
+            shTau = dbl("sh_tau", d.shTau),
+            shAtt = dbl("sh_att", d.shAtt),
+            shBeam = dbl("sh_beam", d.shBeam),
+            shLock = dbl("sh_lock", d.shLock),
+            altPen = dbl("alt_pen", d.altPen),
+            dfloor = dbl("dfloor", d.dfloor),
+            ftLam = dbl("ft_lam", d.ftLam),
+            ftUnk = dbl("ft_unk", d.ftUnk),
+            ftCmp = dbl("ft_cmp", d.ftCmp),
+            ftCmin = intv("ft_cmin", d.ftCmin),
+            ftLex = dbl("ft_lex", d.ftLex),
+            ftOff = dbl("ft_off", d.ftOff),
+            ftGate = dbl("ft_gate", d.ftGate),
+            ftGap = dbl("ft_gap", d.ftGap),
+        )
+        assertEquals(-1.5, params.dfloor, 1e-9)
+        assertEquals(7.0, params.directSent, 1e-9)
+        assertEquals(8.0, params.direct, 1e-9)
+        assertEquals(3.0, params.directStep, 1e-9)
+        assertEquals(4.5, params.ctxMargin, 1e-9)
+
+        val vocab = Json.parseToJsonElement(assetFile("vocab.json").readText(Charsets.UTF_8)).jsonObject
+        val m = cfg["cfg"]!!.jsonObject
+        val srcVocab = vocab["src"]!!.jsonArray.map { it.jsonPrimitive.content }
+        val tgtVocab = vocab["tgt"]!!.jsonArray.map { it.jsonPrimitive.content }
+        val neural = KtNeural(
+            assetFile("s2s.q8_0.gguf").readBytes(),
+            srcVocab,
+            tgtVocab,
+            cfg["max_src"]!!.jsonPrimitive.int,
+            m["d"]!!.jsonPrimitive.int,
+            m["h"]!!.jsonPrimitive.int,
+            m["enc"]!!.jsonPrimitive.int,
+            m["dec"]!!.jsonPrimitive.int,
+            lower = srcVocab.size < 50,
+        )
+        val lex = TlmLexicon(assetFile("lex_ne.tsv").readText(Charsets.UTF_8))
+        val direct = HashMap<String, List<String>>()
+        val definitive = HashSet<String>()
+        for (line in assetFile("direct_ne.tsv").readText(Charsets.UTF_8).lineSequence()) {
+            val p = line.split('\t')
+            if (p.size >= 2) {
+                val v = p.drop(1).toMutableList()
+                if (v[0].startsWith("!")) {
+                    v[0] = v[0].substring(1)
+                    definitive.add(p[0])
+                }
+                direct[p[0]] = v
+            }
+        }
+        val engine = HybridEngine(
+            neural = neural,
+            lex = lex,
+            direct = direct,
+            keep = cfg["keep"]!!.jsonArray.map { it.jsonPrimitive.content }.toSet(),
+            suffixes = cfg["suffixes"]?.jsonObject?.map { (k, v) -> k to v.jsonPrimitive.content }.orEmpty(),
+            join = cfg["join"]?.jsonArray?.map { it.jsonPrimitive.content }?.toSet().orEmpty(),
+            p = params,
+            ctx = null,
+            keepTiers = cfg["keep_tiers"]?.jsonObject?.mapValues { (_, v) ->
+                v.jsonArray.map { it.jsonPrimitive.content }.toSet()
+            }.orEmpty(),
+        )
+        engine.definitive = definitive
+        engine.freqTab = TlmFreqTab(assetFile("freq_ne.bin").readBytes())
+
+        val cases = listOf(
+            "timle" to "तिमीले",
+            "tymley" to "तिमीले",
+            "tmle" to "तिमीले",
+            "sanchai" to "सन्चै",
+            "kta" to "केटा",
+            "kti" to "केटी",
+            "aauta" to "एउटा",
+            "ghato" to "घट्यो",
+            "deko" to "दिएको",
+            "esto" to "यस्तो",
+            "garni" to "गर्ने",
+        )
+        for ((roman, expected) in cases) {
+            assertEquals("Single-word mismatch for '$roman'", expected, engine.transliterate(roman))
+            val sentTop = engine.rankWord(roman, 5, sent = true).first().first
+            assertEquals("Sentence-mode mismatch for '$roman'", expected, sentTop)
+        }
     }
 }

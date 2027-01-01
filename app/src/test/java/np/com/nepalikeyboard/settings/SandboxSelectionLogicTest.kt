@@ -1,12 +1,19 @@
 package np.com.nepalikeyboard.settings
 
+import np.com.nepalikeyboard.data.LearningRepository
+import np.com.nepalikeyboard.engine.CandidateEngine
+import np.com.nepalikeyboard.engine.CandidateKind
 import np.com.nepalikeyboard.engine.EnglishLexicon
 import np.com.nepalikeyboard.engine.unicode.Graphemes
 import np.com.nepalikeyboard.ime.CursorDirection
+import np.com.nepalikeyboard.ime.ImeUiState
 import np.com.nepalikeyboard.ime.KeyboardController
 import np.com.nepalikeyboard.ime.KeyboardMode
+import np.com.nepalikeyboard.ime.UndoKind
+import np.com.nepalikeyboard.keyboard.primaryCandidateIndex
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -433,5 +440,130 @@ class SandboxSelectionLogicTest {
                 mode = KeyboardMode.ENGLISH,
             ),
         )
+    }
+
+    @Test
+    fun sandboxEnglishAutocorrect_emitsSlot1PillAndRevertsSpaceAndPunctuationViaUndoAndBackspace() {
+        val miniLexicon = EnglishLexicon.build(
+            listOf(
+                "the" to 90_000,
+                "receive" to 60_000,
+                "hello" to 50_000,
+            ),
+        )
+        val learning = LearningRepository(context = null)
+
+        // 1. Sandbox passes autoCorrectEnabled = snapshot.autoCorrect && suppressedBuffer != currentRoman
+        assertTrue(resolveSandboxEnglishAutoCorrectEnabled(autoCorrect = true, suppressedBuffer = null, currentRoman = "teh"))
+        assertFalse(resolveSandboxEnglishAutoCorrectEnabled(autoCorrect = true, suppressedBuffer = "teh", currentRoman = "teh"))
+        assertFalse(resolveSandboxEnglishAutoCorrectEnabled(autoCorrect = false, suppressedBuffer = null, currentRoman = "teh"))
+
+        val candidateResult = CandidateEngine.buildEnglishCandidateResult(
+            buffer = "teh",
+            previousWord = null,
+            lexicon = miniLexicon,
+            learning = learning,
+            personalWords = emptyList(),
+            autoCorrectEnabled = resolveSandboxEnglishAutoCorrectEnabled(
+                autoCorrect = true,
+                suppressedBuffer = null,
+                currentRoman = "teh",
+            ),
+        )
+        assertTrue(candidateResult.candidates.size >= 2)
+        assertEquals("teh", candidateResult.candidates[0].text)
+        assertEquals(CandidateKind.LITERAL, candidateResult.candidates[0].kind)
+        assertEquals("the", candidateResult.candidates[1].text)
+        assertTrue(candidateResult.candidates[1].autoCorrect)
+        assertEquals(1, primaryCandidateIndex(candidateResult.candidates))
+
+        // 2. Space rewrite populates ImeUiState.undo and reverts on onUndoRequested (preserving trailing space)
+        val spaceUndo = KeyboardController.buildEnglishAutocorrectUndo(
+            originalBuffer = "teh",
+            committedPayload = "the",
+            correctedWord = null,
+            transliterate = true,
+            sensitive = false,
+            addSpaceAfter = true,
+        )
+        assertNotNull(spaceUndo)
+        val uiStateAfterSpace = ImeUiState(ready = true, mode = KeyboardMode.ENGLISH, undo = spaceUndo)
+        assertEquals(UndoKind.AUTOCORRECT, uiStateAfterSpace.undo?.kind)
+
+        val undoBuffer = StringBuilder("I saw the ")
+        val undoCaret = applySandboxAutocorrectUndo(
+            buffer = undoBuffer,
+            caret = undoBuffer.length,
+            snapshot = spaceUndo!!,
+            preserveTrailingSpace = true,
+        )
+        assertEquals("I saw teh ", undoBuffer.toString())
+        assertEquals(undoBuffer.length, undoCaret)
+
+        // 3. Immediate Backspace after Space rewrite reverts to original word without trailing space
+        val backspaceBuffer = StringBuilder("I saw the ")
+        assertTrue(
+            KeyboardController.shouldRevertAutoCorrectOnBackspace(
+                activeUndo = spaceUndo,
+                hasRomanInput = false,
+                hasSelection = false,
+                sensitive = false,
+            ),
+        )
+        val backspaceCaret = applySandboxAutocorrectUndo(
+            buffer = backspaceBuffer,
+            caret = backspaceBuffer.length,
+            snapshot = spaceUndo,
+            preserveTrailingSpace = false,
+        )
+        assertEquals("I saw teh", backspaceBuffer.toString())
+        assertEquals(backspaceBuffer.length, backspaceCaret)
+
+        // 4. Punctuation rewrite appends trailing punctuation to UndoSnapshot and reverts on both Undo and Backspace
+        val punctBase = KeyboardController.buildEnglishAutocorrectUndo(
+            originalBuffer = "recieve",
+            committedPayload = "receive",
+            correctedWord = null,
+            transliterate = true,
+            sensitive = false,
+            addSpaceAfter = false,
+        )
+        val punctUndo = KeyboardController.appendTrailingToAutocorrectUndo(punctBase, ".")
+        assertNotNull(punctUndo)
+        val uiStateAfterPunct = ImeUiState(ready = true, mode = KeyboardMode.ENGLISH, undo = punctUndo)
+        assertEquals("recieve.", uiStateAfterPunct.undo?.originalText)
+        assertEquals("receive.", uiStateAfterPunct.undo?.replacementText)
+
+        val punctUndoBuffer = StringBuilder("Did you receive.")
+        val punctUndoCaret = applySandboxAutocorrectUndo(
+            buffer = punctUndoBuffer,
+            caret = punctUndoBuffer.length,
+            snapshot = punctUndo!!,
+            preserveTrailingSpace = true,
+        )
+        assertEquals("Did you recieve.", punctUndoBuffer.toString())
+        assertEquals(punctUndoBuffer.length, punctUndoCaret)
+
+        val punctBackspaceBuffer = StringBuilder("Did you receive.")
+        val punctBackspaceCaret = applySandboxAutocorrectUndo(
+            buffer = punctBackspaceBuffer,
+            caret = punctBackspaceBuffer.length,
+            snapshot = punctUndo,
+            preserveTrailingSpace = false,
+        )
+        assertEquals("Did you recieve.", punctBackspaceBuffer.toString())
+        assertEquals(punctBackspaceBuffer.length, punctBackspaceCaret)
+
+        // 5. Mismatched buffer text aborts safely without mutating the sandbox buffer
+        val mismatchBuffer = StringBuilder("Did you accept.")
+        assertNull(
+            applySandboxAutocorrectUndo(
+                buffer = mismatchBuffer,
+                caret = mismatchBuffer.length,
+                snapshot = punctUndo,
+                preserveTrailingSpace = true,
+            ),
+        )
+        assertEquals("Did you accept.", mismatchBuffer.toString())
     }
 }
