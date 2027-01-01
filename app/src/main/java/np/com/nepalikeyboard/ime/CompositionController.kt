@@ -5,6 +5,7 @@ import android.view.KeyCharacterMap
 import android.view.KeyEvent
 import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
+import java.util.Locale
 import np.com.nepalikeyboard.engine.PhoneticEngine
 import np.com.nepalikeyboard.engine.unicode.Devanagari
 import np.com.nepalikeyboard.engine.unicode.Graphemes
@@ -73,6 +74,13 @@ internal class CompositionController(
     private val keyEventDispatcher: (InputConnection, KeyEventSpec) -> Boolean = ::dispatchKeyEventToConnection,
 ) {
 
+    /** Case states cycled by [cycleSelectedTextCase] on selected Latin text. */
+    internal enum class SelectionCase {
+        LOWERCASE,
+        TITLE_CASE,
+        UPPERCASE,
+    }
+
     /** Lightweight key-event payload so JVM tests can assert action, keyCode, and metaState. */
     internal data class KeyEventSpec(
         val action: Int,
@@ -108,6 +116,14 @@ internal class CompositionController(
     private var mirrorComplete = false
     private var lastSelfEditAt = 0L
     private var hasActiveSelection = false
+    private var selectionStart = -1
+    private var selectionEnd = -1
+
+    private fun clearSelectionTracking() {
+        hasActiveSelection = false
+        selectionStart = -1
+        selectionEnd = -1
+    }
 
     fun invalidateMirror() {
         mirrorValid = false
@@ -121,7 +137,12 @@ internal class CompositionController(
     /** Called for every `onUpdateSelection`: an update long after our last edit is the user/app moving the caret. */
     fun noteSelectionUpdate(selectionStart: Int = -1, selectionEnd: Int = -1) {
         if (selectionStart >= 0 && selectionEnd >= 0) {
+            this.selectionStart = selectionStart
+            this.selectionEnd = selectionEnd
             hasActiveSelection = selectionStart != selectionEnd
+        } else {
+            this.selectionStart = -1
+            this.selectionEnd = -1
         }
         if (mirrorValid && (hasActiveSelection || isExternalSelectionUpdate())) invalidateMirror()
     }
@@ -212,7 +233,7 @@ internal class CompositionController(
             }
         }
         composingActive = false
-        hasActiveSelection = false
+        clearSelectionTracking()
         buffer.setLength(0)
         resetField()
         recentCommits.clear()
@@ -385,7 +406,7 @@ internal class CompositionController(
         try {
             if (shown != fieldText || !composingActive) ic.setComposingText(shown, 1)
             touched()
-            hasActiveSelection = false
+            clearSelectionTracking()
             fieldText = shown
             composingActive = true
         } catch (_: RuntimeException) {
@@ -403,7 +424,7 @@ internal class CompositionController(
         val payload = text ?: fieldText.ifEmpty { roman }
         buffer.setLength(0)
         composingActive = false
-        hasActiveSelection = false
+        clearSelectionTracking()
         resetField()
         if (payload.isNotEmpty() || addSpaceAfter) {
             try {
@@ -447,7 +468,7 @@ internal class CompositionController(
         if (text.isEmpty()) return
         buffer.setLength(0)
         composingActive = false
-        hasActiveSelection = false
+        clearSelectionTracking()
         resetField()
         val payload = when {
             devanagariDigits && text.any { it in '0'..'9' } -> Devanagari.digitsToDevanagari(text)
@@ -495,7 +516,7 @@ internal class CompositionController(
         }
         if (selected != null && selected.isEmpty()) {
             // Editor explicitly reported an empty selection; clear stale tracking so Backspace falls through.
-            hasActiveSelection = false
+            clearSelectionTracking()
             return null
         }
         if (selected == null) {
@@ -508,7 +529,7 @@ internal class CompositionController(
                 null
             }
             if (extracted != null && extracted.selectionStart >= 0 && extracted.selectionStart == extracted.selectionEnd) {
-                hasActiveSelection = false
+                clearSelectionTracking()
                 return null
             }
         }
@@ -523,14 +544,144 @@ internal class CompositionController(
             }
             ic.commitText("", 1)
             touched()
-            hasActiveSelection = false
+            clearSelectionTracking()
             invalidateMirror()
             selected ?: ""
         } catch (_: RuntimeException) {
-            hasActiveSelection = false
+            clearSelectionTracking()
             invalidateMirror()
             null
         }
+    }
+
+    /**
+     * Cycles the capitalization of the currently selected Latin text across
+     * `lowercase -> Title Case -> UPPERCASE -> lowercase` in a single batch edit,
+     * preserving the active selection range when valid bounds are available.
+     *
+     * Returns `false` in sensitive fields, when nothing is selected, or when the
+     * selected text contains no cased letters (e.g. Devanagari, digits, or punctuation).
+     */
+    fun cycleSelectedTextCase(
+        ic: InputConnection,
+        onCaseApplied: (SelectionCase) -> Unit = {},
+    ): Boolean {
+        if (host.editorDescriptor.sensitive) return false
+        val selected = try {
+            ic.getSelectedText(0)?.toString()
+        } catch (_: RuntimeException) {
+            null
+        }
+        if (selected != null && selected.isEmpty()) {
+            clearSelectionTracking()
+            return false
+        }
+        if (selected.isNullOrEmpty()) return false
+
+        val cycled = nextCasedText(selected) ?: return false
+        val restoreStart = resolveSelectionStart(ic)
+
+        val hadComposition = composingActive
+        buffer.setLength(0)
+        composingActive = false
+        resetField()
+        recentCommits.clear()
+
+        val applied = try {
+            ic.beginBatchEdit()
+            if (hadComposition) {
+                ic.finishComposingText()
+            }
+            ic.commitText(cycled.first, 1)
+            if (restoreStart >= 0) {
+                val restoreEnd = restoreStart + cycled.first.length
+                ic.setSelection(restoreStart, restoreEnd)
+                selectionStart = restoreStart
+                selectionEnd = restoreEnd
+                hasActiveSelection = restoreStart != restoreEnd
+            } else {
+                clearSelectionTracking()
+            }
+            touched()
+            true
+        } catch (_: RuntimeException) {
+            clearSelectionTracking()
+            false
+        } finally {
+            try {
+                ic.endBatchEdit()
+            } catch (_: RuntimeException) {
+                // Editor connection may have closed mid-edit; nothing further to unwind.
+            }
+            invalidateMirror()
+        }
+        if (applied) {
+            onCaseApplied(cycled.second)
+        }
+        return applied
+    }
+
+    private fun resolveSelectionStart(ic: InputConnection): Int {
+        val extracted = try {
+            ic.getExtractedText(extractedRequest, 0)
+        } catch (_: RuntimeException) {
+            null
+        }
+        if (extracted != null &&
+            extracted.selectionStart >= 0 &&
+            extracted.selectionEnd >= 0 &&
+            extracted.selectionStart != extracted.selectionEnd
+        ) {
+            val absoluteStart = extracted.startOffset + minOf(extracted.selectionStart, extracted.selectionEnd)
+            if (absoluteStart >= 0) return absoluteStart
+        }
+        if (selectionStart >= 0 && selectionEnd >= 0 && selectionStart != selectionEnd) {
+            return minOf(selectionStart, selectionEnd)
+        }
+        return -1
+    }
+
+    private fun nextCasedText(selected: String): Pair<String, SelectionCase>? {
+        var hasCasedLetter = false
+        for (i in selected.indices) {
+            val ch = selected[i]
+            if (ch.isLowerCase() || ch.isUpperCase() || ch.isTitleCase()) {
+                hasCasedLetter = true
+                break
+            }
+        }
+        if (!hasCasedLetter) return null
+
+        val lower = selected.lowercase(Locale.ROOT)
+        val upper = selected.uppercase(Locale.ROOT)
+        if (lower == upper) return null
+        val title = toTitleCase(selected)
+
+        return when {
+            selected == lower -> if (title != selected) title to SelectionCase.TITLE_CASE else upper to SelectionCase.UPPERCASE
+            selected == upper -> lower to SelectionCase.LOWERCASE
+            selected == title -> upper to SelectionCase.UPPERCASE
+            else -> if (title != selected) title to SelectionCase.TITLE_CASE else upper to SelectionCase.UPPERCASE
+        }
+    }
+
+    private fun toTitleCase(text: String): String {
+        val out = StringBuilder(text.length)
+        var startOfWord = true
+        for (i in text.indices) {
+            val ch = text[i]
+            if (ch.isLowerCase() || ch.isUpperCase() || ch.isTitleCase()) {
+                out.append(if (startOfWord) ch.uppercaseChar() else ch.lowercaseChar())
+                startOfWord = false
+            } else {
+                out.append(ch)
+                val isInternalApostrophe = (ch == '\'' || ch == '’') && !startOfWord
+                if (!isInternalApostrophe) {
+                    startOfWord = !ch.isLetterOrDigit()
+                }
+            }
+        }
+        return out.toString()
     }
 
     /** Replaces [deleteChars] left of the caret and commits [replacement] in one batch edit. */
@@ -538,7 +689,7 @@ internal class CompositionController(
         if (replacement.isEmpty() && deleteChars <= 0) return
         buffer.setLength(0)
         composingActive = false
-        hasActiveSelection = false
+        clearSelectionTracking()
         resetField()
         try {
             ic.beginBatchEdit()
@@ -578,7 +729,7 @@ internal class CompositionController(
         val hadComposition = composingActive
         buffer.setLength(0)
         composingActive = false
-        hasActiveSelection = false
+        clearSelectionTracking()
         resetField()
         try {
             ic.beginBatchEdit()
@@ -891,7 +1042,7 @@ internal class CompositionController(
             false
         }
         if (handled) {
-            hasActiveSelection = false
+            clearSelectionTracking()
             touched()
         }
         return handled
@@ -913,7 +1064,7 @@ internal class CompositionController(
             false
         }
         if (handled) {
-            hasActiveSelection = false
+            clearSelectionTracking()
             touched()
         }
         return handled
@@ -1045,7 +1196,7 @@ internal class CompositionController(
         val roman = buffer.toString()
         buffer.setLength(0)
         composingActive = false
-        hasActiveSelection = false
+        clearSelectionTracking()
         resetField()
         try {
             ic.beginBatchEdit()
