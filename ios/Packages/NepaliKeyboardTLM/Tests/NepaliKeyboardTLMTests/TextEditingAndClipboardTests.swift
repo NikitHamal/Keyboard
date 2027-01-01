@@ -428,4 +428,262 @@ final class TextEditingAndClipboardTests: XCTestCase {
             changeCount: 1
         ))
     }
+
+    func testClipboardChipGateCachedSnapshotRecomputesAcrossChipTransitionsWithoutIPC() {
+        var gate = ClipboardChipGate()
+
+        // No cached snapshot yet -> hidden in memory
+        XCTAssertFalse(gate.shouldShowChipFromCache(
+            hasFullAccess: true,
+            isSecureTextEntry: false,
+            hasActiveChips: false
+        ))
+
+        // Populate cached snapshot once
+        var hasStringsQueries = 0
+        XCTAssertTrue(gate.evaluate(
+            hasFullAccess: true,
+            isSecureTextEntry: false,
+            hasActiveChips: false,
+            changeCount: 10,
+            readHasStrings: {
+                hasStringsQueries += 1
+                return true
+            }
+        ))
+        XCTAssertEqual(hasStringsQueries, 1)
+        XCTAssertEqual(gate.cachedChangeCount, 10)
+        XCTAssertEqual(gate.cachedHasStrings, true)
+
+        // Transition chips empty -> non-empty -> empty purely in memory
+        XCTAssertFalse(gate.shouldShowChipFromCache(
+            hasFullAccess: true,
+            isSecureTextEntry: false,
+            hasActiveChips: true
+        ))
+        XCTAssertTrue(gate.shouldShowChipFromCache(
+            hasFullAccess: true,
+            isSecureTextEntry: false,
+            hasActiveChips: false
+        ))
+
+        // Eligibility flags still gate cached visibility
+        XCTAssertFalse(gate.shouldShowChipFromCache(
+            hasFullAccess: false,
+            isSecureTextEntry: false,
+            hasActiveChips: false
+        ))
+        XCTAssertFalse(gate.shouldShowChipFromCache(
+            hasFullAccess: true,
+            isSecureTextEntry: true,
+            hasActiveChips: false
+        ))
+
+        // Reset clears both handled history and cached snapshot
+        gate.reset()
+        XCTAssertNil(gate.cachedChangeCount)
+        XCTAssertNil(gate.cachedHasStrings)
+        XCTAssertFalse(gate.shouldShowChipFromCache(
+            hasFullAccess: true,
+            isSecureTextEntry: false,
+            hasActiveChips: false
+        ))
+    }
+
+    func testClipboardChipGateSkipsHasStringsWhenChangeCountUnchangedOrHandled() {
+        var gate = ClipboardChipGate()
+        var hasStringsQueries = 0
+
+        // First observation for changeCount 1 queries hasStrings
+        XCTAssertTrue(gate.needsHasStringsQuery(for: 1))
+        XCTAssertTrue(gate.evaluate(
+            hasFullAccess: true,
+            isSecureTextEntry: false,
+            hasActiveChips: false,
+            changeCount: 1,
+            readHasStrings: {
+                hasStringsQueries += 1
+                return true
+            }
+        ))
+        XCTAssertEqual(hasStringsQueries, 1)
+
+        // Unchanged changeCount 1 skips hasStrings and reuses cached result
+        XCTAssertFalse(gate.needsHasStringsQuery(for: 1))
+        XCTAssertTrue(gate.evaluate(
+            hasFullAccess: true,
+            isSecureTextEntry: false,
+            hasActiveChips: false,
+            changeCount: 1,
+            readHasStrings: {
+                hasStringsQueries += 1
+                return true
+            }
+        ))
+        XCTAssertEqual(hasStringsQueries, 1)
+
+        // Handled changeCount 1 skips hasStrings and stays hidden
+        gate.markHandled(changeCount: 1)
+        XCTAssertFalse(gate.needsHasStringsQuery(for: 1))
+        XCTAssertFalse(gate.evaluate(
+            hasFullAccess: true,
+            isSecureTextEntry: false,
+            hasActiveChips: false,
+            changeCount: 1,
+            readHasStrings: {
+                hasStringsQueries += 1
+                return true
+            }
+        ))
+        XCTAssertEqual(hasStringsQueries, 1)
+        XCTAssertFalse(gate.shouldShowChipFromCache(
+            hasFullAccess: true,
+            isSecureTextEntry: false,
+            hasActiveChips: false
+        ))
+
+        // New changeCount 2 with non-string clipboard content queries hasStrings once
+        XCTAssertTrue(gate.needsHasStringsQuery(for: 2))
+        XCTAssertFalse(gate.evaluate(
+            hasFullAccess: true,
+            isSecureTextEntry: false,
+            hasActiveChips: false,
+            changeCount: 2,
+            readHasStrings: {
+                hasStringsQueries += 1
+                return false
+            }
+        ))
+        XCTAssertEqual(hasStringsQueries, 2)
+
+        // Repeated check for changeCount 2 skips hasStrings
+        XCTAssertFalse(gate.needsHasStringsQuery(for: 2))
+        XCTAssertFalse(gate.evaluate(
+            hasFullAccess: true,
+            isSecureTextEntry: false,
+            hasActiveChips: false,
+            changeCount: 2,
+            readHasStrings: {
+                hasStringsQueries += 1
+                return true
+            }
+        ))
+        XCTAssertEqual(hasStringsQueries, 2)
+
+        // New changeCount 3 with string content shows the chip again
+        XCTAssertTrue(gate.needsHasStringsQuery(for: 3))
+        XCTAssertTrue(gate.evaluate(
+            hasFullAccess: true,
+            isSecureTextEntry: false,
+            hasActiveChips: false,
+            changeCount: 3,
+            readHasStrings: {
+                hasStringsQueries += 1
+                return true
+            }
+        ))
+        XCTAssertEqual(hasStringsQueries, 3)
+    }
+
+    func testZeroPasteboardQueriesDuringKeystrokeAndRepeatLoops() {
+        var gate = ClipboardChipGate()
+        let lifecycle = KeyboardLifecycleCoordinator(showGlobeKey: true, hasFullAccess: true)
+        let ergonomics = InputErgonomicsController(preferredLanguageMode: .romanizedNepali)
+        let composer = RomanComposer()
+        let sink = EditingMockDocumentSink(text: "")
+        let profile = InputFieldProfile()
+
+        var pasteboardQueryCount = 0
+        var showPasteChip = false
+        var previousChipsEmpty = true
+
+        func performLifecyclePasteboardRefresh(changeCount: Int, hasStrings: Bool) {
+            pasteboardQueryCount += 1
+            showPasteChip = gate.evaluate(
+                hasFullAccess: true,
+                isSecureTextEntry: false,
+                hasActiveChips: !composer.chips.isEmpty,
+                changeCount: changeCount,
+                readHasStrings: { hasStrings }
+            )
+        }
+
+        func handleChipsChanged(_ newChips: [CandidateChip]) {
+            let isNowEmpty = newChips.isEmpty
+            guard previousChipsEmpty != isNowEmpty else { return }
+            previousChipsEmpty = isNowEmpty
+            if !isNowEmpty {
+                showPasteChip = false
+            } else {
+                showPasteChip = gate.shouldShowChipFromCache(
+                    hasFullAccess: true,
+                    isSecureTextEntry: false,
+                    hasActiveChips: false
+                )
+            }
+        }
+
+        // Initial lifecycle refresh observes pasteboard content once
+        performLifecyclePasteboardRefresh(changeCount: 42, hasStrings: true)
+        XCTAssertEqual(pasteboardQueryCount, 1)
+        XCTAssertTrue(showPasteChip)
+
+        // Simulated 50-keystroke typing loop with self-triggered textDidChange and commit cycles
+        let letters = ["n", "e", "p", "a", "l"]
+        for i in 0..<50 {
+            if i % 6 == 5 {
+                lifecycle.markSelfTriggeredTextChange()
+                composer.commitPrimary(trailing: " ", in: sink)
+                handleChipsChanged(composer.chips)
+                XCTAssertTrue(showPasteChip)
+            } else {
+                lifecycle.markSelfTriggeredTextChange()
+                composer.typeRomanLetter(letters[i % letters.count], into: sink)
+                handleChipsChanged(composer.chips)
+                XCTAssertFalse(showPasteChip)
+            }
+
+            let action = lifecycle.handleTextDidChange(
+                showGlobeKey: true,
+                hasFullAccess: true,
+                profile: profile,
+                ergonomics: ergonomics,
+                refreshPreferences: { _ in },
+                refreshPendingDictation: {}
+            )
+            XCTAssertFalse(action.shouldReconcileExternalText)
+        }
+
+        // Flush any remaining composition before editing repeat loop
+        if composer.isComposing {
+            lifecycle.markSelfTriggeredTextChange()
+            composer.commitPrimary(trailing: "", in: sink)
+            handleChipsChanged(composer.chips)
+        }
+        XCTAssertTrue(showPasteChip)
+
+        // Simulated 20-tick backspace & cursor-move repeat loop with chips staying empty
+        for tick in 0..<20 {
+            lifecycle.markSelfTriggeredTextChange()
+            if tick % 2 == 0 {
+                _ = TextEditingEngine.moveLeft(composer: composer, in: sink)
+            } else {
+                _ = TextEditingEngine.deleteBackward(composer: composer, in: sink)
+            }
+            handleChipsChanged(composer.chips)
+            let action = lifecycle.handleTextDidChange(
+                showGlobeKey: true,
+                hasFullAccess: true,
+                profile: profile,
+                ergonomics: ergonomics,
+                refreshPreferences: { _ in },
+                refreshPendingDictation: {}
+            )
+            XCTAssertFalse(action.shouldReconcileExternalText)
+        }
+
+        // Zero pasteboard queries during the entire 50-keystroke + 20-tick repeat workload
+        XCTAssertEqual(pasteboardQueryCount, 1)
+        XCTAssertTrue(showPasteChip)
+    }
 }
