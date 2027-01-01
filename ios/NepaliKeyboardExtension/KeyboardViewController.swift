@@ -1469,11 +1469,10 @@ public final class KeyboardViewController: UIInputViewController {
 
     @discardableResult
     func openHostApp(url: URL) -> Bool {
-        let selector = NSSelectorFromString("openURL:")
         var responder: UIResponder? = self
         while let current = responder {
-            if current.responds(to: selector) {
-                _ = current.perform(selector, with: url)
+            if let application = current as? UIApplication {
+                application.open(url, options: [:], completionHandler: nil)
                 return true
             }
             responder = current.next
