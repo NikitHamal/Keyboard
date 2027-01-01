@@ -2299,9 +2299,16 @@ final class TlmParityTests: XCTestCase {
             ("16 barsa ki thiin", "१६ वर्षकी थिइन्"),
             ("uslai ma bhanchhu", "उसलाई म भन्छु"),
             ("sathi haru ma lai", "साथीहरू मलाई"),
+            ("xas ki", "छस् कि"),
+            ("xas ki chhainas", "छस् कि छैनस्"),
+            ("xas ki xainas", "छस् कि छैनस्"),
+            ("xas ki didi", "छस् कि दिदी"),
         ]
         for (roman, expected) in cases {
             XCTAssertEqual(try engine.transliterate(roman), expected, "Expected \(roman) -> \(expected)")
         }
+        let sugg = try engine.suggest(left: "छस् ", roman: "ki")
+        XCTAssertEqual(sugg.words.first, "कि")
+        XCTAssertEqual(sugg.joins.first, false)
     }
 }
