@@ -373,6 +373,13 @@
     <string name="emoji_search_clear">खोजी मेटाउनुहोस्</string>
     <string name="emoji_search_back">इमोजीमा फर्कनुहोस्</string>
     <string name="emoji_skin_tone_picker">छालाको रङ छान्नुहोस्</string>
+    <string name="emoji_skin_tone_default">सामान्य छालाको रङ</string>
+    <string name="emoji_skin_tone_light">हल्का छालाको रङ</string>
+    <string name="emoji_skin_tone_medium_light">मध्यम-हल्का छालाको रङ</string>
+    <string name="emoji_skin_tone_medium">मध्यम छालाको रङ</string>
+    <string name="emoji_skin_tone_medium_dark">मध्यम-गाढा छालाको रङ</string>
+    <string name="emoji_skin_tone_dark">गाढा छालाको रङ</string>
+    <string name="emoji_skin_tone_variant_desc">%1$s, %2$s</string>
     <string name="nav_voice">आवाज टाइप</string>
     <string name="voice_settings_summary">अफलाइन नेपाली आवाज मोडेल, वाइ-फाइ र भण्डारण</string>
     <string name="voice_model_card_title">नेपाली आवाज मोडेल</string>
