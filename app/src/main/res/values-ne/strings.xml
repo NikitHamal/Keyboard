@@ -97,6 +97,8 @@
     <string name="write_scope_selection">छानिएको पाठ</string>
     <string name="write_scope_field">पूरै पाठ</string>
     <string name="undo_action">पूर्ववत्</string>
+    <string name="suggestion_remove_confirm">“%1$s” हटाउनुहोस्</string>
+    <string name="suggestion_remove_cancel">रद्द गर्नुहोस्</string>
 
     <string name="action_default">इन्टर</string>
     <string name="action_none">इन्टर</string>
