@@ -47,6 +47,8 @@ class CandidateEngine(
     /** Implemented by the IME controller; always invoked on the main thread. */
     interface Callback {
         fun onCandidatesReady(generation: Long, candidates: List<Candidate>, predictionOnly: Boolean, isFinal: Boolean)
+
+        fun onGlideCandidatesReady(generation: Long, candidates: List<Candidate>, topRomanKey: String? = null) = Unit
     }
 
     private sealed interface Request {
@@ -81,6 +83,17 @@ class CandidateEngine(
             val emojiSuggestionsEnabled: Boolean = true,
             val englishMode: Boolean = false,
         ) : Request
+
+        data class Glide(
+            val generation: Long,
+            val path: GlidePath,
+            val englishMode: Boolean,
+            val autoTransliterate: Boolean,
+            val devanagariDigits: Boolean,
+            val previousWord: String?,
+            val leftContext: String = "",
+            val shiftMode: Int = GLIDE_SHIFT_OFF,
+        ) : Request
     }
 
     private val requests = Channel<Request>(Channel.CONFLATED)
@@ -111,6 +124,7 @@ class CandidateEngine(
                         is Request.Prediction -> if (latestGeneration.get() == request.generation) {
                             post(request.generation, handlePrediction(request), predictionOnly = true, isFinal = true)
                         }
+                        is Request.Glide -> processGlide(request)
                     }
                 } catch (error: kotlinx.coroutines.CancellationException) {
                     throw error
@@ -246,6 +260,173 @@ class CandidateEngine(
         )
     }
 
+    /** Queues offline spatial glide decoding on [WorkerThreads.inference]. Never blocks. */
+    fun submitGlide(
+        generation: Long,
+        path: GlidePath,
+        englishMode: Boolean,
+        autoTransliterate: Boolean = true,
+        devanagariDigits: Boolean = false,
+        previousWord: String? = null,
+        leftContext: String = "",
+        shiftMode: Int = GLIDE_SHIFT_OFF,
+    ) {
+        latestGeneration.set(generation)
+        np.com.nepalikeyboard.tlm.TlmTuning.setGeneration(generation)
+        requests.trySend(
+            Request.Glide(
+                generation = generation,
+                path = path,
+                englishMode = englishMode,
+                autoTransliterate = autoTransliterate,
+                devanagariDigits = devanagariDigits,
+                previousWord = previousWord,
+                leftContext = leftContext,
+                shiftMode = shiftMode,
+            ),
+        )
+    }
+
+    private fun processGlide(request: Request.Glide) {
+        if (latestGeneration.get() != request.generation) return
+        val result = handleGlide(request)
+        if (latestGeneration.get() != request.generation) return
+        postGlide(request.generation, result.candidates, result.topRomanKey)
+    }
+
+    private fun postGlide(generation: Long, candidates: List<Candidate>, topRomanKey: String?) {
+        val deliver = { callback.onGlideCandidatesReady(generation, candidates, topRomanKey) }
+        val customPoster = postToMain
+        if (customPoster != null) {
+            customPoster(deliver)
+        } else {
+            mainHandler.post(deliver)
+        }
+    }
+
+    private data class GlideDecodeResult(
+        val candidates: List<Candidate>,
+        val topRomanKey: String?,
+    )
+
+    private fun handleGlide(request: Request.Glide): GlideDecodeResult {
+        if (request.englishMode) {
+            val matches = SpatialGlideDecoder.decodeEnglish(
+                path = request.path,
+                englishLexicon = englishLexiconProvider(),
+                limit = MAX_CANDIDATES,
+            )
+            if (matches.isEmpty()) return GlideDecodeResult(emptyList(), null)
+            val result = ArrayList<Candidate>(matches.size)
+            val seen = HashSet<String>(matches.size * 2)
+            for (index in matches.indices) {
+                val match = matches[index]
+                val cased = applyGlideShiftCase(match.word, request.shiftMode)
+                if (!seen.add(cased.lowercase())) continue
+                val score = (match.score * 1_000f).toInt() +
+                    englishBigramScore(learning, request.previousWord, cased, match.word)
+                result += Candidate(
+                    text = cased,
+                    kind = CandidateKind.LEXICAL,
+                    score = if (index == 0) Int.MAX_VALUE - 1 else score,
+                )
+            }
+            return GlideDecodeResult(result, matches[0].key)
+        }
+
+        val matches = SpatialGlideDecoder.decodeRoman(
+            path = request.path,
+            lexicon = lexiconProvider(),
+            limit = MAX_CANDIDATES,
+        )
+        if (matches.isEmpty()) return GlideDecodeResult(emptyList(), null)
+        val topRoman = matches[0].key
+
+        if (!request.autoTransliterate) {
+            val literalList = ArrayList<Candidate>(matches.size)
+            val seen = HashSet<String>(matches.size * 2)
+            for (index in matches.indices) {
+                val key = matches[index].key
+                if (!seen.add(key)) continue
+                literalList += Candidate(
+                    text = key,
+                    kind = CandidateKind.LITERAL,
+                    score = Int.MAX_VALUE - index,
+                )
+            }
+            return GlideDecodeResult(literalList, topRoman)
+        }
+
+        val result = ArrayList<Candidate>(MAX_CANDIDATES)
+        val seen = HashSet<String>(MAX_CANDIDATES * 2)
+        val tlm = tlmProvider()
+        val keepLatin = (tlm?.keepsLatin(topRoman) == true) || learning.keepsLatin(topRoman)
+
+        if (!keepLatin && tlm != null && isTlmWord(topRoman)) {
+            try {
+                val suggestion = tlm.suggest(
+                    request.leftContext,
+                    topRoman,
+                    3,
+                    stale = { latestGeneration.get() != request.generation },
+                    cancelFlagPtr = np.com.nepalikeyboard.tlm.TlmTuning.cancelFlagPtr,
+                    expectedGen = request.generation,
+                )
+                for (i in suggestion.words.indices) {
+                    val word = suggestion.words[i]
+                    if (word.isEmpty() || !seen.add(word)) continue
+                    val join = i < suggestion.joins.size && suggestion.joins[i]
+                    result += Candidate(
+                        text = word,
+                        hint = topRoman,
+                        kind = if (result.isEmpty()) CandidateKind.TRANSLITERATION else CandidateKind.LEXICAL,
+                        score = Int.MAX_VALUE - 1 - result.size,
+                        joinPrev = join,
+                    )
+                    if (result.size >= MAX_CANDIDATES - 1) break
+                }
+            } catch (error: TlmStale) {
+                throw error
+            } catch (error: Throwable) {
+                np.com.nepalikeyboard.util.KeyboardLog.e("TinyLM glide suggest failed", error)
+            }
+        }
+
+        if (keepLatin && seen.add(topRoman)) {
+            result += Candidate(
+                text = topRoman,
+                kind = CandidateKind.LITERAL,
+                score = Int.MAX_VALUE - 1,
+            )
+        }
+
+        for (index in matches.indices) {
+            if (result.size >= MAX_CANDIDATES - 1) break
+            val match = matches[index]
+            val devanagari = match.word.ifEmpty {
+                PhoneticEngine.transliterate(match.key, request.devanagariDigits)
+            }
+            if (devanagari.isEmpty() || !seen.add(devanagari)) continue
+            result += Candidate(
+                text = devanagari,
+                hint = match.key,
+                kind = if (result.isEmpty()) CandidateKind.TRANSLITERATION else CandidateKind.LEXICAL,
+                score = if (result.isEmpty()) Int.MAX_VALUE - 1 else (match.score * 1_000f).toInt(),
+            )
+        }
+
+        // Offer the Romanized Latin key as an alternate chip in SuggestionStrip.
+        if (result.size < MAX_CANDIDATES && seen.add(topRoman)) {
+            result += Candidate(
+                text = topRoman,
+                kind = CandidateKind.LITERAL,
+                score = 0,
+            )
+        }
+
+        return GlideDecodeResult(result, topRoman)
+    }
+
     /** Queues next-word prediction work for an empty composition. */
     fun submitPrediction(
         generation: Long,
@@ -335,7 +516,7 @@ class CandidateEngine(
         // words (names, transliterated English) keep the literal rendering.
         val keepLatin = learning.keepsLatin(buffer)
         val devanagari = exactEntry?.word ?: transliteration
-        if (devanagari.isNotEmpty() && devanagari != buffer) {
+        if (devanagari.isNotEmpty() && devanagari != buffer && !learning.isSuppressed(devanagari)) {
             result += Candidate(
                 text = devanagari,
                 hint = if (keepLatin) null else buffer,
@@ -350,6 +531,7 @@ class CandidateEngine(
 
         val personal = learning.personalState.value
         for (word in personal) {
+            if (learning.isSuppressed(word.word)) continue
             val romanKey = word.roman
             val matchesRoman = romanKey.isNotEmpty() && romanKey.lowercase().startsWith(lowercase)
             val matchesDevanagari = transliteration.isNotEmpty() && word.word.startsWith(transliteration)
@@ -371,6 +553,7 @@ class CandidateEngine(
         if (lexicon != null) {
             val prefixNode = lexicon.candidatesForRoman(lowercase, LIMIT)
             for (entry in prefixNode) {
+                if (learning.isSuppressed(entry.word)) continue
                 if (!seen.add(entry.word)) continue
                 val isExact = exactEntry?.word == entry.word
                 ranked += Candidate(
@@ -434,6 +617,7 @@ class CandidateEngine(
             keepLatin = keepLatin,
             personalWords = learning.personalState.value,
             preferredOverride = preferredOverride,
+            isSuppressed = learning::isSuppressed,
         )
         if (!request.emojiSuggestionsEnabled) return base
         val primary = base.firstOrNull { it.kind == CandidateKind.TRANSLITERATION }?.text
@@ -530,6 +714,7 @@ class CandidateEngine(
         val successors = learning.nextWords(previous, LIMIT) +
             if (previous != previous.lowercase()) learning.nextWords(previous.lowercase(), LIMIT) else emptyList()
         for (word in successors) {
+            if (learning.isSuppressed(word.word)) continue
             if (word.word.any { np.com.nepalikeyboard.engine.unicode.Devanagari.isDevanagariBlock(it) }) continue
             if (!seen.add(word.word.lowercase())) continue
             result += Candidate(
@@ -565,7 +750,7 @@ class CandidateEngine(
                     score = Int.MAX_VALUE,
                 )
             }
-            if (lexicon.isKnownWord(prefix) && seen.add(prefix)) {
+            if (lexicon.isKnownWord(prefix) && !learning.isSuppressed(prefix) && seen.add(prefix)) {
                 result += Candidate(
                     text = prefix,
                     hint = exact?.roman,
@@ -574,6 +759,7 @@ class CandidateEngine(
                 )
             }
             for (entry in lexicon.candidatesForDevanagari(prefix, LIMIT)) {
+                if (learning.isSuppressed(entry.word)) continue
                 if (!seen.add(entry.word)) continue
                 result += Candidate(
                     text = entry.word,
@@ -592,6 +778,7 @@ class CandidateEngine(
             // Cold start: offer the highest-frequency words of the lexicon.
             val top = lexicon?.topWords(COLD_START_LIMIT).orEmpty()
             for (entry in top) {
+                if (learning.isSuppressed(entry.word)) continue
                 if (!seen.add(entry.word)) continue
                 result += Candidate(
                     text = entry.word,
@@ -605,6 +792,7 @@ class CandidateEngine(
 
         if (lexicon != null) {
             for ((word, count) in lexicon.bigrams.successors(previous, LIMIT)) {
+                if (learning.isSuppressed(word)) continue
                 if (!seen.add(word)) continue
                 result += Candidate(
                     text = word,
@@ -623,6 +811,7 @@ class CandidateEngine(
         }
 
         for (word in learning.nextWords(previous, LIMIT)) {
+            if (learning.isSuppressed(word.word)) continue
             if (!seen.add(word.word)) continue
             result += Candidate(
                 text = word.word,
@@ -654,6 +843,9 @@ class CandidateEngine(
 
     companion object {
         const val MAX_CANDIDATES = 8
+        const val GLIDE_SHIFT_OFF = 0
+        const val GLIDE_SHIFT_TITLE = 1
+        const val GLIDE_SHIFT_LOCKED = 2
         private const val LIMIT = 8
         private const val COLD_START_LIMIT = 6
         private const val FREQUENCY_SCALE = 1_000.0
@@ -667,6 +859,18 @@ class CandidateEngine(
         private const val ENGLISH_CORRECTION_BASE_BONUS = 15_000
         internal const val MAX_EMOJI_CANDIDATES = 2
         private const val EMOJI_BASE_SCORE = 5_000
+
+        internal fun applyGlideShiftCase(word: String, shiftMode: Int): String {
+            if (word.isEmpty()) return word
+            return when (shiftMode) {
+                GLIDE_SHIFT_LOCKED -> word.uppercase(java.util.Locale.US)
+                GLIDE_SHIFT_TITLE -> {
+                    val first = word[0]
+                    if (first in 'a'..'z') (first - 32) + word.substring(1) else word
+                }
+                else -> word
+            }
+        }
 
         private val BY_SCORE_DESCENDING = Comparator<Candidate> { a, b -> b.score.compareTo(a.score) }
 
@@ -728,6 +932,7 @@ class CandidateEngine(
 
             // (2) Personal shortcuts / dictionary entries rank ahead of general dictionary completions.
             for (word in personalWords) {
+                if (learning.isSuppressed(word.word)) continue
                 val romanKey = word.roman.trim()
                 val romanLower = EnglishLexicon.asciiLowercase(romanKey)
                 val wordLower = EnglishLexicon.asciiLowercase(word.word)
@@ -764,7 +969,9 @@ class CandidateEngine(
                 //     (when autoCorrectEnabled) and the precomputed async commit target.
                 if (!isKnown && lowercase.length >= 2) {
                     val corrections = lexicon.fuzzyCorrections(lowercase, maxDistance = 2, limit = LIMIT)
-                    autoCorrection = corrections.firstOrNull()?.let { EnglishLexicon.applyCase(buffer, it.word) }
+                    autoCorrection = corrections
+                        .firstOrNull { !learning.isSuppressed(it.word) }
+                        ?.let { EnglishLexicon.applyCase(buffer, it.word) }
                     if (autoCorrectEnabled && autoCorrection != null && !autoCorrection.equals(buffer, ignoreCase = true)) {
                         val targetLower = EnglishLexicon.asciiLowercase(autoCorrection)
                         seen.add(targetLower)
@@ -779,6 +986,7 @@ class CandidateEngine(
                         }
                     }
                     for (correction in corrections) {
+                        if (learning.isSuppressed(correction.word)) continue
                         val cased = EnglishLexicon.applyCase(buffer, correction.word)
                         if (cased.equals(buffer, ignoreCase = true)) continue
                         if (!seen.add(correction.word)) continue
@@ -797,6 +1005,7 @@ class CandidateEngine(
 
                 // (4) Frequency-ranked prefix completions from CompactTrie.
                 for (entry in lexicon.prefixCompletions(lowercase, LIMIT)) {
+                    if (learning.isSuppressed(entry.word)) continue
                     val cased = EnglishLexicon.applyCase(buffer, entry.word)
                     if (cased.equals(buffer, ignoreCase = true)) continue
                     if (!seen.add(entry.word)) continue
@@ -846,6 +1055,7 @@ class CandidateEngine(
             keepLatin: Boolean,
             personalWords: List<np.com.nepalikeyboard.data.PersonalWord>,
             preferredOverride: String? = null,
+            isSuppressed: (String) -> Boolean = { false },
         ): List<Candidate> {
             val result = ArrayList<Candidate>(MAX_CANDIDATES)
             val seen = HashSet<String>()
@@ -858,7 +1068,8 @@ class CandidateEngine(
             val activeOverride = if (
                 !keepLatin &&
                 !preferredOverride.isNullOrBlank() &&
-                !preferredOverride.equals(buffer, ignoreCase = true)
+                !preferredOverride.equals(buffer, ignoreCase = true) &&
+                !isSuppressed(preferredOverride)
             ) {
                 preferredOverride
             } else {
@@ -880,6 +1091,7 @@ class CandidateEngine(
             }
 
             for ((index, word) in words.withIndex()) {
+                if (isSuppressed(word)) continue
                 if (word.equals(buffer, ignoreCase = true) || !seen.add(word)) continue
                 val isPrimaryTransliteration = !keepLatin && !hasPrimaryTransliteration
                 result += Candidate(
@@ -898,6 +1110,7 @@ class CandidateEngine(
                     it.roman.isNotEmpty() &&
                         it.roman.lowercase() == lowercase &&
                         !it.word.equals(buffer, ignoreCase = true) &&
+                        !isSuppressed(it.word) &&
                         it.word !in seen
                 }
                 if (personal != null) {
@@ -942,7 +1155,8 @@ class CandidateEngine(
 
         /**
          * Inserts up to [MAX_EMOJI_CANDIDATES] deduplicated [emojis] right after the primary
-         * literal and transliteration candidates without exceeding [maxCandidates].
+         * literal and transliteration (or active autocorrect) candidates without exceeding
+         * [maxCandidates].
          */
         internal fun mergeEmojiCandidates(
             base: List<Candidate>,
@@ -953,7 +1167,7 @@ class CandidateEngine(
             val insertAt = when {
                 base.size >= 2 &&
                     base[0].kind == CandidateKind.LITERAL &&
-                    base[1].kind == CandidateKind.TRANSLITERATION -> 2
+                    (base[1].kind == CandidateKind.TRANSLITERATION || base[1].autoCorrect) -> 2
                 base.isNotEmpty() &&
                     (base[0].kind == CandidateKind.LITERAL || base[0].kind == CandidateKind.TRANSLITERATION) -> 1
                 else -> 0

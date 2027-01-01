@@ -5,6 +5,17 @@ import SwiftUI
 import UIKit
 
 @MainActor
+final class DictationAudioMeterState: ObservableObject {
+    @Published var audioLevel: Float = 0
+
+    func reset() {
+        if audioLevel != 0 {
+            audioLevel = 0
+        }
+    }
+}
+
+@MainActor
 final class DictationSessionController: ObservableObject {
     enum Phase: Equatable {
         case idle
@@ -23,7 +34,7 @@ final class DictationSessionController: ObservableObject {
         didSet { reapplyPostprocessor() }
     }
     @Published var isOnDeviceRecognition: Bool = false
-    @Published var audioLevel: Float = 0
+    let audioMeter = DictationAudioMeterState()
     @Published var activeRecognizerLocaleIdentifier: String? = nil
     @Published var isUsingFallbackLocale: Bool = false
     @Published var didCopyTranscript: Bool = false
@@ -65,7 +76,7 @@ final class DictationSessionController: ObservableObject {
         rawTranscript = ""
         displayTranscript = ""
         englishKeepCount = 0
-        audioLevel = 0
+        audioMeter.reset()
         activeRecognizerLocaleIdentifier = nil
         isUsingFallbackLocale = false
         phase = .requestingPermission
@@ -177,11 +188,18 @@ final class DictationSessionController: ObservableObject {
         let inputNode = audioEngine.inputNode
         let recordingFormat = inputNode.outputFormat(forBus: 0)
         inputNode.removeTap(onBus: 0)
+        var levelGate = DictationAudioLevelGate()
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { [weak self, weak request] buffer, _ in
             request?.append(buffer)
-            let level = Self.computeNormalizedLevel(buffer: buffer)
+            let now = ProcessInfo.processInfo.systemUptime
+            guard let level = levelGate.evaluateIfDue(at: now, computeLevel: {
+                Self.computeNormalizedLevel(buffer: buffer)
+            }) else {
+                return
+            }
             Task { @MainActor [weak self] in
-                self?.audioLevel = level
+                guard let self, self.phase == .listening else { return }
+                self.audioMeter.audioLevel = level
             }
         }
 
@@ -285,7 +303,7 @@ final class DictationSessionController: ObservableObject {
         recognitionRequest = nil
         recognitionTask?.cancel()
         recognitionTask = nil
-        audioLevel = 0
+        audioMeter.reset()
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 
@@ -387,11 +405,11 @@ struct DictationView: View {
     private var statusHeader: some View {
         HStack(spacing: 12) {
             ZStack {
-                Circle()
-                    .fill(statusTint.opacity(0.16))
-                    .frame(width: 48, height: 48)
-                    .scaleEffect(controller.phase == .listening ? CGFloat(1.0 + controller.audioLevel * 0.25) : 1.0)
-                    .animation(.easeOut(duration: 0.12), value: controller.audioLevel)
+                DictationPulseRingView(
+                    audioMeter: controller.audioMeter,
+                    isListening: controller.phase == .listening,
+                    tint: statusTint
+                )
                 Image(systemName: statusIcon)
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(statusTint)
@@ -675,5 +693,19 @@ struct DictationView: View {
         default:
             return "Audio stays private and transcripts expire automatically after insertion."
         }
+    }
+}
+
+private struct DictationPulseRingView: View {
+    @ObservedObject var audioMeter: DictationAudioMeterState
+    let isListening: Bool
+    let tint: Color
+
+    var body: some View {
+        Circle()
+            .fill(tint.opacity(0.16))
+            .frame(width: 48, height: 48)
+            .scaleEffect(isListening ? CGFloat(1.0 + audioMeter.audioLevel * 0.25) : 1.0)
+            .animation(.easeOut(duration: 0.12), value: audioMeter.audioLevel)
     }
 }

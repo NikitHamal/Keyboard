@@ -75,7 +75,49 @@ class VoiceDownloadProgressControllerTest {
         )
         val downloading = action as VoiceDownloadAction.ShowDownloading
         assertFalse(downloading.waitingForWifi)
+        assertFalse(downloading.waitingForNetwork)
         assertEquals(5, downloading.downloadedMb)
+    }
+
+    @Test
+    fun queuedJobConstraint_overridesWifiOnlySettingForWaitingStatus() {
+        val unmeteredQueued = ModelDownloadProgress(
+            phase = ModelDownloadPhase.ENQUEUED,
+            downloadedBytes = 0L,
+            totalBytes = AsrModelStore.MODEL_SIZE_BYTES,
+            requiresUnmeteredNetwork = true,
+        )
+        assertTrue(KeyboardController.isVoiceDownloadWaitingForWifi(unmeteredQueued, wifiOnly = false))
+        assertFalse(KeyboardController.isVoiceDownloadWaitingForNetwork(unmeteredQueued, wifiOnly = false))
+
+        val unmeteredAction = KeyboardController.resolveVoiceDownloadAction(
+            previous = ModelDownloadProgress(),
+            progress = unmeteredQueued,
+            currentVoiceStatus = VoiceStatus.DOWNLOADING_MODEL,
+            wifiOnly = false,
+            modelReady = false,
+        ) as VoiceDownloadAction.ShowDownloading
+        assertTrue(unmeteredAction.waitingForWifi)
+        assertFalse(unmeteredAction.waitingForNetwork)
+
+        val connectedQueued = ModelDownloadProgress(
+            phase = ModelDownloadPhase.ENQUEUED,
+            downloadedBytes = 0L,
+            totalBytes = AsrModelStore.MODEL_SIZE_BYTES,
+            requiresUnmeteredNetwork = false,
+        )
+        assertFalse(KeyboardController.isVoiceDownloadWaitingForWifi(connectedQueued, wifiOnly = true))
+        assertTrue(KeyboardController.isVoiceDownloadWaitingForNetwork(connectedQueued, wifiOnly = true))
+
+        val connectedAction = KeyboardController.resolveVoiceDownloadAction(
+            previous = ModelDownloadProgress(),
+            progress = connectedQueued,
+            currentVoiceStatus = VoiceStatus.DOWNLOADING_MODEL,
+            wifiOnly = true,
+            modelReady = false,
+        ) as VoiceDownloadAction.ShowDownloading
+        assertFalse(connectedAction.waitingForWifi)
+        assertTrue(connectedAction.waitingForNetwork)
     }
 
     @Test

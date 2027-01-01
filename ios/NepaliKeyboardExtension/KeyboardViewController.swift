@@ -244,14 +244,30 @@ final class KeyboardExtensionViewModel: ObservableObject {
     @Published var isTemporaryEnglish: Bool = false
     @Published var isSecureTextEntry: Bool = false {
         didSet {
-            refreshClipboardState()
+            guard isSecureTextEntry != oldValue else { return }
+            if isSecureTextEntry {
+                cancelClipboardRefresh()
+                if showPasteChip {
+                    showPasteChip = false
+                }
+            } else {
+                refreshClipboardState()
+            }
         }
     }
     @Published var keyboardType: InputKeyboardType = .default
     @Published var returnKeyDescriptor: ReturnKeyDescriptor = .default
     @Published var chips: [CandidateChip] = [] {
         didSet {
-            refreshClipboardState()
+            guard oldValue.isEmpty != chips.isEmpty else { return }
+            if !chips.isEmpty {
+                cancelClipboardRefresh()
+                if showPasteChip {
+                    showPasteChip = false
+                }
+            } else {
+                recomputePasteChipFromCache()
+            }
         }
     }
     @Published var engineState: EngineLoadState = .loading
@@ -268,7 +284,15 @@ final class KeyboardExtensionViewModel: ObservableObject {
     @Published var selectedEmojiCategory: EmojiCategory = .smileys
     @Published var hasFullAccess: Bool = false {
         didSet {
-            refreshClipboardState()
+            guard hasFullAccess != oldValue else { return }
+            if hasFullAccess {
+                refreshClipboardState()
+            } else {
+                cancelClipboardRefresh()
+                if showPasteChip {
+                    showPasteChip = false
+                }
+            }
         }
     }
     @Published var pendingDictationTranscript: DictationPendingTranscript? = nil
@@ -298,8 +322,10 @@ final class KeyboardExtensionViewModel: ObservableObject {
     private let loadTask: TaskBox
     private let backspaceRepeatTask = TaskBox()
     private let editingRepeatTask = TaskBox()
+    private let clipboardRefreshTask = TaskBox()
     private var loadGeneration: UInt64 = 0
     private var englishGeneration: UInt64 = 0
+    private var clipboardRefreshGeneration: UInt64 = 0
     private var activeEnglishWord: String? = nil
     private let lifecycle = KeyboardLifecycleCoordinator()
     private var didBackspaceRepeat = false
@@ -353,6 +379,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         loadTask.cancel()
         backspaceRepeatTask.cancel()
         editingRepeatTask.cancel()
+        clipboardRefreshTask.cancel()
     }
 
     func retryLoadEngine() {
@@ -495,23 +522,78 @@ final class KeyboardExtensionViewModel: ObservableObject {
     }
 
     func refreshClipboardState() {
-        guard hasFullAccess, !isSecureTextEntry, chips.isEmpty else {
-            if showPasteChip {
-                showPasteChip = false
-            }
-            return
-        }
-        let pasteboard = UIPasteboard.general
-        let shouldShow = clipboardGate.shouldShowChip(
+        scheduleClipboardRefresh(markObservedAsHandled: false)
+    }
+
+    private func cancelClipboardRefresh() {
+        clipboardRefreshGeneration &+= 1
+        clipboardRefreshTask.cancel()
+    }
+
+    private func recomputePasteChipFromCache() {
+        let shouldShow = clipboardGate.shouldShowChipFromCache(
             hasFullAccess: hasFullAccess,
             isSecureTextEntry: isSecureTextEntry,
-            hasActiveChips: !chips.isEmpty,
-            hasStrings: pasteboard.hasStrings,
-            changeCount: pasteboard.changeCount
+            hasActiveChips: !chips.isEmpty
         )
         if showPasteChip != shouldShow {
             showPasteChip = shouldShow
         }
+    }
+
+    private func scheduleClipboardRefresh(markObservedAsHandled: Bool) {
+        if markObservedAsHandled {
+            guard hasFullAccess, !isSecureTextEntry else {
+                cancelClipboardRefresh()
+                if showPasteChip {
+                    showPasteChip = false
+                }
+                return
+            }
+        } else {
+            guard hasFullAccess, !isSecureTextEntry, chips.isEmpty else {
+                cancelClipboardRefresh()
+                if showPasteChip {
+                    showPasteChip = false
+                }
+                return
+            }
+        }
+
+        clipboardRefreshGeneration &+= 1
+        let generation = clipboardRefreshGeneration
+        let gateSnapshot = clipboardGate
+
+        let task = Task.detached(priority: .utility) { [weak self] in
+            guard !Task.isCancelled else { return }
+            let pasteboard = UIPasteboard.general
+            let changeCount = pasteboard.changeCount
+            let queriedHasStrings: Bool?
+            if !markObservedAsHandled && gateSnapshot.needsHasStringsQuery(for: changeCount) {
+                guard !Task.isCancelled else { return }
+                queriedHasStrings = pasteboard.hasStrings
+            } else {
+                queriedHasStrings = nil
+            }
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self = self,
+                      self.clipboardRefreshGeneration == generation,
+                      !Task.isCancelled else { return }
+                if markObservedAsHandled {
+                    self.clipboardGate.markHandled(changeCount: changeCount)
+                    if self.showPasteChip {
+                        self.showPasteChip = false
+                    }
+                    return
+                }
+                if let hasStrings = queriedHasStrings {
+                    self.clipboardGate.recordSnapshot(changeCount: changeCount, hasStrings: hasStrings)
+                }
+                self.recomputePasteChipFromCache()
+            }
+        }
+        clipboardRefreshTask.replace(with: task)
     }
 
     func refreshSelectionState() {
@@ -565,7 +647,6 @@ final class KeyboardExtensionViewModel: ObservableObject {
         ignoreNextTextChange = true
         _ = TextEditingEngine.moveWordLeft(composer: composer, in: proxySink)
         refreshSelectionState()
-        refreshClipboardState()
     }
 
     func moveWordRight() {
@@ -575,7 +656,6 @@ final class KeyboardExtensionViewModel: ObservableObject {
         ignoreNextTextChange = true
         _ = TextEditingEngine.moveWordRight(composer: composer, in: proxySink)
         refreshSelectionState()
-        refreshClipboardState()
     }
 
     func moveToLineStart() {
@@ -585,7 +665,6 @@ final class KeyboardExtensionViewModel: ObservableObject {
         ignoreNextTextChange = true
         _ = TextEditingEngine.moveToLineStart(composer: composer, in: proxySink)
         refreshSelectionState()
-        refreshClipboardState()
     }
 
     func moveToLineEnd() {
@@ -595,7 +674,6 @@ final class KeyboardExtensionViewModel: ObservableObject {
         ignoreNextTextChange = true
         _ = TextEditingEngine.moveToLineEnd(composer: composer, in: proxySink)
         refreshSelectionState()
-        refreshClipboardState()
     }
 
     func copySelection() {
@@ -662,10 +740,15 @@ final class KeyboardExtensionViewModel: ObservableObject {
         } else {
             haptics.keyPressed()
         }
-        clipboardGate.markHandled(changeCount: UIPasteboard.general.changeCount)
+        if let cachedChangeCount = clipboardGate.cachedChangeCount {
+            clipboardGate.markHandled(changeCount: cachedChangeCount)
+        }
+        if showPasteChip {
+            showPasteChip = false
+        }
         showClipboardSetupHint = false
         refreshSelectionState()
-        refreshClipboardState()
+        scheduleClipboardRefresh(markObservedAsHandled: true)
         if inserted && !isRomanizedNepali {
             refreshEnglishAutoCapShift(preserveCapsLock: true)
         }
@@ -679,6 +762,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
             clearEnglishPredictions()
             _ = inference.beginKeystrokeGeneration()
         }
+        composer.resetState()
     }
 
     private func executeEditingRepeatAction(_ action: EditingRepeatAction) {
@@ -695,7 +779,6 @@ final class KeyboardExtensionViewModel: ObservableObject {
             _ = TextEditingEngine.deleteForward(composer: composer, in: proxySink)
         }
         refreshSelectionState()
-        refreshClipboardState()
     }
 
     private func stopEditingRepeat() {
@@ -975,7 +1058,6 @@ final class KeyboardExtensionViewModel: ObservableObject {
         }
         guard action.shouldReconcileExternalText else {
             refreshSelectionState()
-            refreshClipboardState()
             return
         }
 
@@ -987,10 +1069,14 @@ final class KeyboardExtensionViewModel: ObservableObject {
             if !before.hasSuffix(composer.displayedText) {
                 cancelAndResetComposition()
             }
+        } else {
+            composer.resetState()
         }
         if languageMode == .english {
             refreshEnglishAutoCapShift(preserveCapsLock: true)
             refreshEnglishPredictionsForExternalChange(contextBeforeInput: proxy.documentContextBeforeInput)
+        } else if !composer.isComposing {
+            chips = isSecureTextEntry ? [] : currentUtilityChips()
         }
         refreshSelectionState()
         refreshClipboardState()
@@ -1029,6 +1115,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
             } else {
                 clearEnglishPredictions()
             }
+            composer.resetState()
             ergonomics.toggleLanguage()
             syncFromErgonomics(preserveCapsLock: false)
         case .nextKeyboard:
@@ -1050,6 +1137,26 @@ final class KeyboardExtensionViewModel: ObservableObject {
 
     func selectChip(_ chip: CandidateChip) {
         guard !isSecureTextEntry else { return }
+        if chip.isUtility {
+            ergonomics.resetSpaceTracking()
+            ergonomics.resetShiftTracking()
+            activeTask.cancel()
+            englishGeneration &+= 1
+            activeEnglishWord = nil
+            ignoreNextTextChange = true
+            composer.commitUtilityChip(chip, appendSpace: true, in: proxySink)
+            chips = []
+            if languageMode == .english {
+                if proxySink.documentContextBeforeInput != nil {
+                    refreshEnglishAutoCapShift(preserveCapsLock: true)
+                } else if shift == .shifted {
+                    shift = .lower
+                }
+            } else if shift == .shifted {
+                shift = .lower
+            }
+            return
+        }
         switch languageMode {
         case .traditionalDevanagari:
             return
@@ -1154,6 +1261,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         }
         ignoreNextTextChange = true
         _ = ergonomics.handleSpace(in: proxySink)
+        chips = []
         page = ergonomics.activePage
         switch languageMode {
         case .romanizedNepali, .traditionalDevanagari:
@@ -1172,7 +1280,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         if languageMode == .romanizedNepali && !isSecureTextEntry && page == .qwerty && isAsciiLetter {
             ignoreNextTextChange = true
             composer.typeRomanLetter(ch, into: proxySink)
-            chips = composer.chips
+            chips = UtilityEngine.mergeUtilityChips(base: composer.chips, utilities: currentUtilityChips())
             if shift == .shifted { shift = .lower }
             scheduleSuggestion()
         } else {
@@ -1185,12 +1293,16 @@ final class KeyboardExtensionViewModel: ObservableObject {
             switch languageMode {
             case .romanizedNepali, .traditionalDevanagari:
                 if shift == .shifted { shift = .lower }
+                chips = isSecureTextEntry ? [] : currentUtilityChips()
             case .english:
                 refreshEnglishAutoCapShift(preserveCapsLock: true)
                 if ergonomics.fieldProfile.allowsEnglishPredictions && EnglishWordPredictor.isWordCharacter(ch) {
                     scheduleEnglishPrediction()
                 } else {
                     clearEnglishPredictions()
+                    if !isSecureTextEntry {
+                        chips = currentUtilityChips()
+                    }
                 }
             }
         }
@@ -1203,6 +1315,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         case .traditionalDevanagari:
             ignoreNextTextChange = true
             proxySink.deleteBackward()
+            chips = isSecureTextEntry ? [] : currentUtilityChips()
         case .english:
             ignoreNextTextChange = true
             proxySink.deleteBackward()
@@ -1210,11 +1323,16 @@ final class KeyboardExtensionViewModel: ObservableObject {
                 scheduleEnglishPrediction()
             } else {
                 clearEnglishPredictions()
+                if !isSecureTextEntry {
+                    chips = currentUtilityChips()
+                }
             }
         case .romanizedNepali:
             ignoreNextTextChange = true
-            let needsRefresh = composer.handleBackspace(in: proxySink)
-            chips = isSecureTextEntry ? [] : composer.chips
+            let needsRefresh = composer.handleBackspace(in: proxySink, allowReopen: !isSecureTextEntry)
+            chips = isSecureTextEntry
+                ? []
+                : UtilityEngine.mergeUtilityChips(base: composer.chips, utilities: currentUtilityChips())
             if needsRefresh && !isSecureTextEntry {
                 scheduleSuggestion()
             } else {
@@ -1230,17 +1348,27 @@ final class KeyboardExtensionViewModel: ObservableObject {
         activeEnglishWord = nil
         _ = inference.beginKeystrokeGeneration()
         ignoreNextTextChange = true
-        _ = composer.handleBackspace(in: proxySink)
+        _ = composer.handleBackspace(in: proxySink, allowReopen: false)
         chips = isSecureTextEntry ? [] : composer.chips
     }
 
     private func stopBackspaceRepeat(refreshSuggestion: Bool) {
         backspaceRepeatTask.cancel()
-        if refreshSuggestion {
-            if languageMode == .romanizedNepali && composer.isComposing && !isSecureTextEntry {
-                scheduleSuggestion()
-            } else if languageMode == .english && ergonomics.fieldProfile.allowsEnglishPredictions {
-                scheduleEnglishPrediction()
+        if refreshSuggestion && !isSecureTextEntry {
+            if languageMode == .romanizedNepali {
+                if composer.isComposing {
+                    scheduleSuggestion()
+                } else {
+                    chips = currentUtilityChips()
+                }
+            } else if languageMode == .english {
+                if ergonomics.fieldProfile.allowsEnglishPredictions {
+                    scheduleEnglishPrediction()
+                } else {
+                    chips = currentUtilityChips()
+                }
+            } else if languageMode == .traditionalDevanagari {
+                chips = currentUtilityChips()
             }
         }
         if languageMode == .english {
@@ -1273,6 +1401,10 @@ final class KeyboardExtensionViewModel: ObservableObject {
         returnKeyDescriptor = ergonomics.returnKeyDescriptor
         page = ergonomics.activePage
         composer.isRomanizedNepali = ergonomics.isRomanizedNepali
+        if isSecureTextEntry
+            || languageMode != .romanizedNepali {
+            composer.resetState()
+        }
         if isSecureTextEntry
             || languageMode == .traditionalDevanagari
             || (languageMode == .english && !ergonomics.fieldProfile.allowsEnglishPredictions) {
@@ -1329,6 +1461,9 @@ final class KeyboardExtensionViewModel: ObservableObject {
         }
         guard let word = EnglishWordPredictor.activeWord(beforeInput: proxySink.documentContextBeforeInput) else {
             clearEnglishPredictions()
+            if !isSecureTextEntry {
+                chips = currentUtilityChips()
+            }
             return
         }
         activeEnglishWord = word
@@ -1354,10 +1489,42 @@ final class KeyboardExtensionViewModel: ObservableObject {
                 let currentWord = EnglishWordPredictor.activeWord(beforeInput: self.proxySink.documentContextBeforeInput)
                 guard currentWord == word else { return }
                 self.activeEnglishWord = word
-                self.chips = newChips
+                let utilities = self.isSecureTextEntry ? [] : self.currentUtilityChips()
+                self.chips = UtilityEngine.mergeUtilityChips(base: newChips, utilities: utilities)
             }
         }
         activeTask.replace(with: task)
+    }
+
+    private func currentUtilityChips() -> [CandidateChip] {
+        guard controller != nil, !isSecureTextEntry else { return [] }
+        let devanagariDigits: Bool
+        let buffer: String
+        let left: String
+        switch languageMode {
+        case .romanizedNepali:
+            devanagariDigits = devanagariNumerals
+            if composer.isComposing {
+                buffer = composer.romanBuffer
+                left = composer.leftContext(from: proxySink)
+            } else {
+                buffer = ""
+                left = proxySink.documentContextBeforeInput ?? ""
+            }
+        case .english:
+            devanagariDigits = false
+            buffer = ""
+            left = proxySink.documentContextBeforeInput ?? ""
+        case .traditionalDevanagari:
+            devanagariDigits = devanagariNumerals
+            buffer = ""
+            left = proxySink.documentContextBeforeInput ?? ""
+        }
+        return UtilityEngine.match(
+            buffer: buffer,
+            leftContext: left,
+            devanagariDigits: devanagariDigits
+        )
     }
 
     private func scheduleSuggestion() {
@@ -1368,7 +1535,7 @@ final class KeyboardExtensionViewModel: ObservableObject {
         }
         let roman = composer.romanBuffer
         guard !roman.isEmpty else {
-            chips = []
+            chips = currentUtilityChips()
             return
         }
         let left = composer.leftContext(from: proxySink)
@@ -1392,7 +1559,10 @@ final class KeyboardExtensionViewModel: ObservableObject {
                           !Task.isCancelled else { return }
                     self.ignoreNextTextChange = true
                     self.composer.applySuggestion(suggestion, keepsLatin: keepsLatin, forBuffer: roman, in: self.proxySink)
-                    self.chips = self.composer.chips
+                    self.chips = UtilityEngine.mergeUtilityChips(
+                        base: self.composer.chips,
+                        utilities: self.currentUtilityChips()
+                    )
                 }
             } catch is TlmStaleError {
                 // Superseded by a newer keystroke.

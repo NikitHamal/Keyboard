@@ -102,6 +102,20 @@ internal fun TypingPreferences(snapshot: SettingsSnapshot, writer: SettingsWrite
     SettingsList {
         SettingsSection(stringResource(R.string.setting_show_gestures_header)) {
             SettingSwitchRow(
+                title = stringResource(R.string.setting_glide_typing),
+                description = stringResource(R.string.setting_glide_typing_desc),
+                checked = snapshot.glideTypingEnabled,
+                onCheckedChange = { value -> writer.write { it.setGlideTypingEnabled(value) } },
+            )
+            if (snapshot.glideTypingEnabled) {
+                SettingSwitchRow(
+                    title = stringResource(R.string.setting_glide_trail),
+                    description = stringResource(R.string.setting_glide_trail_desc),
+                    checked = snapshot.glideTrailEnabled,
+                    onCheckedChange = { value -> writer.write { it.setGlideTrailEnabled(value) } },
+                )
+            }
+            SettingSwitchRow(
                 title = stringResource(R.string.setting_cursor_drag),
                 description = stringResource(R.string.setting_cursor_drag_desc),
                 checked = snapshot.cursorDragEnabled,

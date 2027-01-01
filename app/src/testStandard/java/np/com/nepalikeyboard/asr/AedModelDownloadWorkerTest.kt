@@ -1,11 +1,16 @@
 package np.com.nepalikeyboard.asr
 
+import androidx.work.Constraints
 import androidx.work.Data
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
 import androidx.work.WorkInfo
 import androidx.work.workDataOf
 import np.com.nepalikeyboard.ime.VoiceErrorCode
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
 import java.util.UUID
@@ -146,10 +151,56 @@ class AedModelDownloadWorkerTest {
         assertNull(unknownProgress.errorCode)
     }
 
+    @Test
+    fun buildWorkRequest_andResolveWorkPolicy_supportReplaceExistingAndMobileData() {
+        val wifiOnlyRequest = AedModelDownloadWorker.buildWorkRequest(wifiOnly = true)
+        assertEquals(NetworkType.UNMETERED, wifiOnlyRequest.workSpec.constraints.requiredNetworkType)
+
+        val mobileDataRequest = AedModelDownloadWorker.buildWorkRequest(wifiOnly = false)
+        assertEquals(NetworkType.CONNECTED, mobileDataRequest.workSpec.constraints.requiredNetworkType)
+
+        assertEquals(
+            ExistingWorkPolicy.KEEP,
+            AedModelDownloadWorker.resolveWorkPolicy(replaceExisting = false),
+        )
+        assertEquals(
+            ExistingWorkPolicy.REPLACE,
+            AedModelDownloadWorker.resolveWorkPolicy(replaceExisting = true),
+        )
+    }
+
+    @Test
+    fun mapWorkInfo_propagatesUnmeteredAndConnectedConstraints() {
+        val unmetered = AedModelDownloadWorker.mapWorkInfo(
+            info = workInfo(
+                state = WorkInfo.State.ENQUEUED,
+                constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.UNMETERED).build(),
+            ),
+            ready = false,
+            downloadedModelSizeBytes = 0L,
+            partialOnDisk = 0L,
+        )
+        assertEquals(true, unmetered.requiresUnmeteredNetwork)
+        assertTrue(unmetered.isWaitingForWifi(wifiOnlyFallback = false))
+
+        val connected = AedModelDownloadWorker.mapWorkInfo(
+            info = workInfo(
+                state = WorkInfo.State.ENQUEUED,
+                constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build(),
+            ),
+            ready = false,
+            downloadedModelSizeBytes = 0L,
+            partialOnDisk = 0L,
+        )
+        assertEquals(false, connected.requiresUnmeteredNetwork)
+        assertFalse(connected.isWaitingForWifi(wifiOnlyFallback = true))
+        assertTrue(connected.isWaitingForNetwork(wifiOnlyFallback = true))
+    }
     private fun workInfo(
         state: WorkInfo.State,
         outputData: Data = Data.EMPTY,
         progress: Data = Data.EMPTY,
+        constraints: Constraints = Constraints.NONE,
     ): WorkInfo = WorkInfo(
         id = UUID.randomUUID(),
         state = state,
@@ -158,5 +209,6 @@ class AedModelDownloadWorkerTest {
         progress = progress,
         runAttemptCount = 1,
         generation = 0,
+        constraints = constraints,
     )
 }

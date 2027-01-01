@@ -18,8 +18,13 @@ import np.com.nepalikeyboard.data.PersonalWord
 import np.com.nepalikeyboard.ime.EditorDescriptor
 import np.com.nepalikeyboard.ime.KeyboardController
 import np.com.nepalikeyboard.ime.KeyboardMode
+import np.com.nepalikeyboard.ime.UndoKind
+import np.com.nepalikeyboard.ime.UndoSnapshot
+import np.com.nepalikeyboard.keyboard.KeyKind
+import np.com.nepalikeyboard.keyboard.LayoutId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -468,5 +473,330 @@ class EnglishAutocorrectAsyncDeferralTest {
             "Expected precomputed path ($afterAvgMs ms) to be significantly faster than sync trie DFS ($beforeAvgMs ms)",
             afterAvgMs * 10.0 < beforeAvgMs,
         )
+    }
+
+    @Test
+    fun punctuationDeferralPredicates_deferEnglishPunctuationAndGuardNonEnglishOrNonConverting() {
+        val lexicon = loadBundledEnglishLexicon()
+        val textEditor = EditorDescriptor.Text
+        val passwordEditor = EditorDescriptor.from(
+            EditorInfo().apply {
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            },
+        )
+        val emailEditor = EditorDescriptor.from(
+            EditorInfo().apply {
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+            },
+        )
+
+        // typeCharacter: English punctuation like "!" or "?" defers when worker is not final.
+        assertTrue(
+            KeyboardController.shouldDeferEnglishCharacterCommit(
+                mode = KeyboardMode.ENGLISH,
+                usesComposition = true,
+                hasRomanInput = true,
+                text = "!",
+                buffer = "teh",
+                autoCorrect = true,
+                editor = textEditor,
+                lexicon = lexicon,
+                isFinal = false,
+            ),
+        )
+        // Non-transliteration punctuation like "@" or "/" does not defer.
+        assertFalse(
+            KeyboardController.shouldDeferEnglishCharacterCommit(
+                mode = KeyboardMode.ENGLISH,
+                usesComposition = true,
+                hasRomanInput = true,
+                text = "@",
+                buffer = "teh",
+                autoCorrect = true,
+                editor = textEditor,
+                lexicon = lexicon,
+                isFinal = false,
+            ),
+        )
+        // Roman Nepali mode does not use English punctuation deferral.
+        assertFalse(
+            KeyboardController.shouldDeferEnglishCharacterCommit(
+                mode = KeyboardMode.ROMAN,
+                usesComposition = true,
+                hasRomanInput = true,
+                text = ".",
+                buffer = "teh",
+                autoCorrect = true,
+                editor = textEditor,
+                lexicon = lexicon,
+                isFinal = false,
+            ),
+        )
+
+        // typePunctuation: PERIOD and COMMA defer on English text layout, but PERIOD does NOT defer on EMAIL/URI.
+        assertTrue(
+            KeyboardController.shouldDeferEnglishPunctuationCommit(
+                mode = KeyboardMode.ENGLISH,
+                hasRomanInput = true,
+                keyKind = KeyKind.PERIOD,
+                layoutId = LayoutId.ENGLISH,
+                buffer = "recieve",
+                autoCorrect = true,
+                editor = textEditor,
+                lexicon = lexicon,
+                isFinal = false,
+            ),
+        )
+        assertTrue(
+            KeyboardController.shouldDeferEnglishPunctuationCommit(
+                mode = KeyboardMode.ENGLISH,
+                hasRomanInput = true,
+                keyKind = KeyKind.COMMA,
+                layoutId = LayoutId.ENGLISH,
+                buffer = "recieve",
+                autoCorrect = true,
+                editor = textEditor,
+                lexicon = lexicon,
+                isFinal = false,
+            ),
+        )
+        assertFalse(
+            KeyboardController.shouldDeferEnglishPunctuationCommit(
+                mode = KeyboardMode.ENGLISH,
+                hasRomanInput = true,
+                keyKind = KeyKind.PERIOD,
+                layoutId = LayoutId.EMAIL,
+                buffer = "recieve",
+                autoCorrect = true,
+                editor = textEditor,
+                lexicon = lexicon,
+                isFinal = false,
+            ),
+        )
+        assertFalse(
+            KeyboardController.shouldDeferEnglishPunctuationCommit(
+                mode = KeyboardMode.ENGLISH,
+                hasRomanInput = true,
+                keyKind = KeyKind.PERIOD,
+                layoutId = LayoutId.URI,
+                buffer = "recieve",
+                autoCorrect = true,
+                editor = textEditor,
+                lexicon = lexicon,
+                isFinal = false,
+            ),
+        )
+
+        // typePunctuationLiteral: "?" defers; sensitive, email, suppressed, or already-final never defer.
+        assertTrue(
+            KeyboardController.shouldDeferEnglishPunctuationLiteralCommit(
+                mode = KeyboardMode.ENGLISH,
+                hasRomanInput = true,
+                text = "?",
+                buffer = "teh",
+                autoCorrect = true,
+                editor = textEditor,
+                lexicon = lexicon,
+                isFinal = false,
+            ),
+        )
+        assertFalse(
+            KeyboardController.shouldDeferEnglishPunctuationLiteralCommit(
+                mode = KeyboardMode.ENGLISH,
+                hasRomanInput = true,
+                text = "?",
+                buffer = "teh",
+                autoCorrect = true,
+                editor = passwordEditor,
+                lexicon = lexicon,
+                isFinal = false,
+            ),
+        )
+        assertFalse(
+            KeyboardController.shouldDeferEnglishPunctuationLiteralCommit(
+                mode = KeyboardMode.ENGLISH,
+                hasRomanInput = true,
+                text = "?",
+                buffer = "teh",
+                autoCorrect = true,
+                editor = emailEditor,
+                lexicon = lexicon,
+                isFinal = false,
+            ),
+        )
+        assertFalse(
+            KeyboardController.shouldDeferEnglishPunctuationLiteralCommit(
+                mode = KeyboardMode.ENGLISH,
+                hasRomanInput = true,
+                text = "?",
+                buffer = "teh",
+                autoCorrect = true,
+                editor = textEditor,
+                lexicon = lexicon,
+                isFinal = false,
+                suppressed = true,
+            ),
+        )
+        assertFalse(
+            KeyboardController.shouldDeferEnglishPunctuationLiteralCommit(
+                mode = KeyboardMode.ENGLISH,
+                hasRomanInput = true,
+                text = "?",
+                buffer = "teh",
+                autoCorrect = true,
+                editor = textEditor,
+                lexicon = lexicon,
+                isFinal = true,
+            ),
+        )
+    }
+
+    @Test
+    fun pendingPunctuationDeferral_commitsCorrectionAndUndoWhenWorkerFinishesBeforeTimeout() {
+        val lexicon = loadBundledEnglishLexicon()
+        val learning = LearningRepository(context = null)
+        val workerGate = CountDownLatch(1)
+        val workerStarted = CountDownLatch(1)
+        val committed = CountDownLatch(1)
+        val scheduledDelays = mutableListOf<Long>()
+        var scheduledTimeout: Runnable? = null
+        val editorOutput = StringBuilder()
+        val undoRef = AtomicReference<UndoSnapshot?>(null)
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            lateinit var engine: CandidateEngine
+            lateinit var coordinator: KeyboardController.PendingCommitCoordinator
+            coordinator = KeyboardController.PendingCommitCoordinator(
+                delayMs = KeyboardController.SPACE_DEFER_MS,
+                schedule = { delayMs, runnable ->
+                    scheduledDelays += delayMs
+                    scheduledTimeout = runnable
+                },
+                cancelScheduled = { runnable ->
+                    if (scheduledTimeout === runnable) scheduledTimeout = null
+                },
+                onExecute = { pending ->
+                    val punct = pending as KeyboardController.PendingCommit.Punctuation
+                    val payload = KeyboardController.resolveEnglishCommitPayload(
+                        buffer = "teh",
+                        correctedWord = null,
+                        allowAutoCorrect = punct.transliterate,
+                        lexicon = lexicon,
+                        precomputedAutoCorrection = engine.publishedEnglishAutoCorrection(punct.generation),
+                    )
+                    editorOutput.append(payload).append(punct.text)
+                    val baseUndo = KeyboardController.buildEnglishAutocorrectUndo(
+                        originalBuffer = "teh",
+                        committedPayload = payload,
+                        correctedWord = null,
+                        transliterate = punct.transliterate,
+                        sensitive = false,
+                        addSpaceAfter = false,
+                    )
+                    undoRef.set(KeyboardController.appendTrailingToAutocorrectUndo(baseUndo, punct.text))
+                    committed.countDown()
+                },
+            )
+
+            engine = CandidateEngine(
+                scope = scope,
+                learning = learning,
+                lexiconProvider = { null },
+                englishLexiconProvider = {
+                    workerStarted.countDown()
+                    workerGate.await(5, TimeUnit.SECONDS)
+                    lexicon
+                },
+                callback = object : CandidateEngine.Callback {
+                    override fun onCandidatesReady(
+                        generation: Long,
+                        candidates: List<Candidate>,
+                        predictionOnly: Boolean,
+                        isFinal: Boolean,
+                    ) {
+                        if (isFinal) {
+                            coordinator.onCandidatesFinal(generation)
+                        }
+                    }
+                },
+                postToMain = { block -> block() },
+            )
+
+            val gen = 7L
+            engine.submitEnglish(generation = gen, buffer = "teh", previousWord = null, autoCorrectEnabled = true)
+            assertTrue("Worker should pick up English request", workerStarted.await(5, TimeUnit.SECONDS))
+            assertFalse(engine.isFinal(gen))
+
+            coordinator.park(
+                KeyboardController.PendingCommit.Punctuation(
+                    generation = gen,
+                    text = ".",
+                    transliterate = true,
+                ),
+            )
+            assertTrue(coordinator.hasPending)
+            assertEquals(listOf(KeyboardController.SPACE_DEFER_MS), scheduledDelays)
+            assertEquals("", editorOutput.toString())
+
+            // Release worker -> onCandidatesFinal flushes parked punctuation with correction + Undo snapshot.
+            workerGate.countDown()
+            assertTrue("Parked punctuation commit should flush on isFinal", committed.await(5, TimeUnit.SECONDS))
+            assertFalse(coordinator.hasPending)
+            assertNull(scheduledTimeout)
+            assertEquals("the.", editorOutput.toString())
+
+            val undo = undoRef.get()
+            assertNotNull(undo)
+            assertEquals(UndoKind.AUTOCORRECT, undo!!.kind)
+            assertEquals("teh.", undo.originalText)
+            assertEquals("the.", undo.replacementText)
+            assertFalse(undo.trailingSpace)
+        } finally {
+            workerGate.countDown()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun pendingPunctuationDeferral_timeoutFollowUpKeystrokeAndBackspacePreserveOrdering() {
+        val events = mutableListOf<String>()
+        var scheduledTimeout: Runnable? = null
+
+        val coordinator = KeyboardController.PendingCommitCoordinator(
+            delayMs = KeyboardController.SPACE_DEFER_MS,
+            schedule = { _, runnable -> scheduledTimeout = runnable },
+            cancelScheduled = { runnable -> if (scheduledTimeout === runnable) scheduledTimeout = null },
+            onExecute = { pending ->
+                when (pending) {
+                    is KeyboardController.PendingCommit.Space -> events += "commit:teh "
+                    is KeyboardController.PendingCommit.Punctuation -> events += "commit:teh${pending.text}"
+                }
+            },
+        )
+
+        // 1. Timeout flushes parked punctuation without dropping it.
+        coordinator.park(KeyboardController.PendingCommit.Punctuation(generation = 1L, text = "?", transliterate = true))
+        assertNotNull(scheduledTimeout)
+        scheduledTimeout!!.run()
+        assertFalse(coordinator.hasPending)
+        assertEquals(listOf("commit:teh?"), events)
+
+        // 2. Follow-up keystroke flushes parked punctuation first so ordering is deterministic.
+        events.clear()
+        coordinator.park(KeyboardController.PendingCommit.Punctuation(generation = 2L, text = ",", transliterate = true))
+        coordinator.flush()
+        events += "next: "
+        assertFalse(coordinator.hasPending)
+        assertNull(scheduledTimeout)
+        assertEquals(listOf("commit:teh,", "next: "), events)
+
+        // 3. Backspace cancels parked punctuation commit without committing it.
+        events.clear()
+        coordinator.park(KeyboardController.PendingCommit.Punctuation(generation = 3L, text = "!", transliterate = true))
+        assertTrue(coordinator.cancel())
+        assertFalse(coordinator.hasPending)
+        assertNull(scheduledTimeout)
+        assertTrue(events.isEmpty())
     }
 }

@@ -37,7 +37,12 @@ public struct KeyboardKeyDef: Identifiable, Equatable, Sendable {
     public let isProminentAction: Bool
     public let accessibilityLabel: String
     public let accessibilityValue: String?
+    public let hintLabel: String?
     public let alternates: [String]
+
+    public var accessibilityHint: String? {
+        alternates.isEmpty ? nil : "Double-tap to insert, press and hold for alternate characters"
+    }
 
     public var showsCallout: Bool {
         if case .character = action {
@@ -57,6 +62,7 @@ public struct KeyboardKeyDef: Identifiable, Equatable, Sendable {
         isProminentAction: Bool = false,
         accessibilityLabel: String? = nil,
         accessibilityValue: String? = nil,
+        hintLabel: String? = nil,
         alternates: [String] = []
     ) {
         self.id = id ?? "\(label)-\(isFunction)"
@@ -69,6 +75,7 @@ public struct KeyboardKeyDef: Identifiable, Equatable, Sendable {
         self.isProminentAction = isProminentAction
         self.accessibilityLabel = accessibilityLabel ?? label
         self.accessibilityValue = accessibilityValue
+        self.hintLabel = hintLabel ?? alternates.first
         self.alternates = alternates
     }
 }
@@ -549,7 +556,7 @@ public enum KeyboardLayoutCatalog {
             + charKeys(r3)
             + [backspaceKey()]
 
-        let lettersLabel = languageMode == .traditionalDevanagari ? "कखग" : "ABC"
+        let lettersLabel = languageMode.lettersButtonLabel
         let row4 = bottomRow(
             modeKey: KeyboardKeyDef(
                 id: "to-abc",
@@ -600,7 +607,7 @@ public enum KeyboardLayoutCatalog {
             + charKeys(r3, alternatesByChar: r3Alternates)
             + [backspaceKey()]
 
-        let lettersLabel = languageMode == .traditionalDevanagari ? "कखग" : "ABC"
+        let lettersLabel = languageMode.lettersButtonLabel
         let row4 = bottomRow(
             modeKey: KeyboardKeyDef(
                 id: "to-abc2",
@@ -702,7 +709,7 @@ public enum KeyboardLayoutCatalog {
             weight: 1.7,
             isFunction: true,
             isProminentAction: returnKey.isAccent,
-            accessibilityLabel: returnKey.label
+            accessibilityLabel: returnKey.accessibilityLabel
         ))
         return row
     }

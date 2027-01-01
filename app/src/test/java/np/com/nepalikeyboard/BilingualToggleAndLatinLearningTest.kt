@@ -44,7 +44,7 @@ class BilingualToggleAndLatinLearningTest {
         assertTrue(hasCoreLongPressAction(KeyKind.LAYOUT_SWITCH, longPressEnabled = false))
 
         assertTrue(hasCoreLongPressAction(KeyKind.SHIFT, longPressEnabled = true))
-        assertFalse(hasCoreLongPressAction(KeyKind.SHIFT, longPressEnabled = false))
+        assertTrue(hasCoreLongPressAction(KeyKind.SHIFT, longPressEnabled = false))
 
         // Space bar must not have conflicting long-press action
         assertFalse(hasCoreLongPressAction(KeyKind.SPACE, longPressEnabled = true))

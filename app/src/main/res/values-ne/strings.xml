@@ -55,6 +55,7 @@
     <string name="voice_status_download_needed">मोडेल डाउनलोड भएको छैन</string>
     <string name="voice_status_downloading">डाउनलोड हुँदै %1$d%%</string>
     <string name="voice_status_waiting_wifi">वाइ-फाइको प्रतीक्षामा</string>
+    <string name="voice_status_waiting_network">नेटवर्कको प्रतीक्षामा</string>
     <string name="voice_status_loading">भ्वाइस टाइपिङ खुल्दै…</string>
     <string name="voice_status_listening">सुन्दैछु…</string>
     <string name="voice_status_processing">सकिँदैछ…</string>
@@ -67,6 +68,7 @@
     <string name="voice_downloading_progress">भ्वाइस मोडेल डाउनलोड हुँदै… %1$d / %2$d MB</string>
     <string name="voice_downloading_hint">एकपटक मात्र डाउनलोड गर्नुपर्छ। त्यसपछि भ्वाइस टाइपिङ पूर्ण रूपमा अफलाइन चल्छ।</string>
     <string name="voice_waiting_wifi_hint">वाइ-फाइमा जडान गर्नुहोस् वा मोबाइल डेटामा जारी राख्नुहोस्।</string>
+    <string name="voice_waiting_network_hint">डाउनलोड सुरु गर्न इन्टरनेटमा जडान गर्नुहोस्।</string>
     <string name="voice_use_mobile_data">मोबाइल डेटा प्रयोग गर्नुहोस्</string>
     <string name="voice_open_settings">भ्वाइस सेटिङ</string>
     <string name="voice_permission_body">छिटो र अफलाइन नेपाली भ्वाइस टाइपिङका लागि माइक्रोफोन अनुमति दिनुहोस्। तपाईंको आवाज फोनमै रहन्छ।</string>
@@ -97,6 +99,8 @@
     <string name="write_scope_selection">छानिएको पाठ</string>
     <string name="write_scope_field">पूरै पाठ</string>
     <string name="undo_action">पूर्ववत्</string>
+    <string name="suggestion_remove_confirm">“%1$s” हटाउनुहोस्</string>
+    <string name="suggestion_remove_cancel">रद्द गर्नुहोस्</string>
 
     <string name="action_default">इन्टर</string>
     <string name="action_none">इन्टर</string>
@@ -199,6 +203,10 @@
     <string name="setting_show_toolbar_desc">कुञ्जीमाथि इमोजी, लेखन उपकरण, क्लिपबोर्ड र सेटिङ देखाउनुहोस्।</string>
 
     <!-- Gestures section -->
+    <string name="setting_glide_typing">ग्लाइड टाइपिङ</string>
+    <string name="setting_glide_typing_desc">अङ्ग्रेजी र रोमनाइज्ड नेपालीमा शब्द टाइप गर्न अक्षरहरूमा औँला सार्नुहोस्।</string>
+    <string name="setting_glide_trail">स्वाइप रेखा देखाउनुहोस्</string>
+    <string name="setting_glide_trail_desc">कुञ्जीहरूमा औँला सार्दा हराउँदै जाने रेखा देखाउनुहोस्।</string>
     <string name="setting_cursor_drag">कर्सर सार्नुहोस्</string>
     <string name="setting_cursor_drag_desc">स्पेसबारमा औँला बायाँ वा दायाँ सार्नुहोस्।</string>
     <string name="setting_swipe_delete">पूरै शब्द मेट्नुहोस्</string>
@@ -246,7 +254,8 @@
 
     <!-- Privacy -->
     <string name="privacy_title">तपाईंको डेटा</string>
-    <string name="privacy_no_internet">टाइपिङ, सुझाव, लेखन उपकरण र भ्वाइस पहिचान सबै तपाईंको फोनमै चल्छन्, कुनै डेटा संकलन हुँदैन। ऐच्छिक नेपाली भ्वाइस मोडेल एकपटक डाउनलोड गर्दा मात्र इन्टरनेट प्रयोग हुन्छ।</string>
+    <string name="privacy_no_internet">टाइपिङ, सुझाव, लेखन उपकरण र भ्वाइस पहिचान सबै तपाईंको फोनमै चल्छन्, कुनै डेटा संकलन हुँदैन। ऐच्छिक नेपाली भ्वाइस मोडेल Hugging Face बाट एकपटक HTTPS मार्फत डाउनलोड गर्दा मात्र इन्टरनेट प्रयोग हुन्छ।</string>
+    <string name="privacy_no_internet_offline">यो अफलाइन संस्करणमा इन्टरनेट अनुमति शून्य छ—एन्ड्रोइडले नै यसले इन्टरनेट चलाउन नसक्ने प्रमाणित गर्छ। टाइपिङ, सुझाव, लेखन उपकरण, हस्तलेखन र आवाज पहिचान सबै १००%% यही फोनमै चल्छन्। आवाज मोडेल स्थानीय फाइलबाट आयात गर्न सकिन्छ।</string>
     <string name="privacy_on_device">यही फोनमा सुरक्षित</string>
     <string name="privacy_no_retention">सेभ गरिएका शब्द, सिकेका हिज्जे, क्लिपबोर्ड इतिहास र भर्खरका इमोजी यहीँ रहन्छन्। अभ्यास पाठ बाहिर निस्कँदा मेटिन्छ।</string>
     <string name="privacy_secure_fields">पासवर्ड र अन्य गोप्य बक्समा सुझाव, सिकाइ र क्लिपबोर्ड स्वतः बन्द रहन्छन्।</string>
@@ -366,6 +375,7 @@
     <string name="voice_accuracy_download_action">सटीकता वृद्धि डाउनलोड (४.८ MB)</string>
     <string name="voice_accuracy_downloading_progress">सटीकता वृद्धि डाउनलोड हुँदैछ… %1$s / %2$s</string>
     <string name="voice_accuracy_status_waiting_wifi">वाइ-फाइको प्रतीक्षामा… %1$s / %2$s</string>
+    <string name="voice_accuracy_status_waiting_network">नेटवर्कको प्रतीक्षामा… %1$s / %2$s</string>
     <string name="voice_accuracy_delete_action">सटीकता वृद्धि मेटाउनुहोस्</string>
     <string name="voice_accuracy_delete_confirm">भण्डारण खाली गर्न यो फोनबाट डाउनलोड गरिएको सटीकता वृद्धि प्याक हटाउने हो? तपाईंको मुख्य नेपाली आवाज मोडेल सुरक्षित रहनेछ।</string>
     <string name="voice_accuracy_deleted">सटीकता वृद्धि मेटाइयो</string>
@@ -373,6 +383,13 @@
     <string name="emoji_search_clear">खोजी मेटाउनुहोस्</string>
     <string name="emoji_search_back">इमोजीमा फर्कनुहोस्</string>
     <string name="emoji_skin_tone_picker">छालाको रङ छान्नुहोस्</string>
+    <string name="emoji_skin_tone_default">सामान्य छालाको रङ</string>
+    <string name="emoji_skin_tone_light">हल्का छालाको रङ</string>
+    <string name="emoji_skin_tone_medium_light">मध्यम-हल्का छालाको रङ</string>
+    <string name="emoji_skin_tone_medium">मध्यम छालाको रङ</string>
+    <string name="emoji_skin_tone_medium_dark">मध्यम-गाढा छालाको रङ</string>
+    <string name="emoji_skin_tone_dark">गाढा छालाको रङ</string>
+    <string name="emoji_skin_tone_variant_desc">%1$s, %2$s</string>
     <string name="nav_voice">आवाज टाइप</string>
     <string name="voice_settings_summary">अफलाइन नेपाली आवाज मोडेल, वाइ-फाइ र भण्डारण</string>
     <string name="voice_model_card_title">नेपाली आवाज मोडेल</string>
@@ -381,6 +398,7 @@
     <string name="voice_model_status_not_downloaded">अहिलेसम्म डाउनलोड भएको छैन</string>
     <string name="voice_model_status_partial">रोकिएको छ (डिस्कमा %1$s सुरक्षित)</string>
     <string name="voice_model_status_waiting_wifi">वाइ-फाइको प्रतीक्षामा… %1$d / %2$d MB</string>
+    <string name="voice_model_status_waiting_network">नेटवर्कको प्रतीक्षामा… %1$d / %2$d MB</string>
     <string name="voice_model_background_hint">एप बदले पनि पृष्ठभूमिमा जारी रहन्छ</string>
     <string name="voice_model_download_action">आवाज मोडेल डाउनलोड (~३० MB)</string>
     <string name="voice_model_resume_action">डाउनलोड जारी राख्नुहोस्</string>
@@ -399,4 +417,17 @@
     <string name="voice_keep_english_chip_off">EN: बन्द</string>
     <string name="voice_revert_to_nepali">नेपालीमा फर्काउनुहोस्</string>
     <string name="voice_restore_english">अङ्ग्रेजीमा राख्नुहोस्</string>
+    <string name="home_privacy_offline">इन्टरनेट पहुँच छैन</string>
+    <string name="home_privacy_detail_offline">इन्टरनेट अनुमति नभएको अफलाइन संस्करण।</string>
+    <string name="voice_settings_summary_offline">अफलाइन नेपाली आवाज मोडेल, स्थानीय फाइल आयात र भण्डारण</string>
+    <string name="voice_model_status_not_installed">अहिलेसम्म स्थापना भएको छैन। आफ्नो फोनबाट model.q8_0.gguf आयात गर्नुहोस्।</string>
+    <string name="voice_accuracy_status_not_installed">अहिलेसम्म स्थापना भएको छैन। आफ्नो फोनबाट aed.q8_0.gguf आयात गर्नुहोस्।</string>
+    <string name="voice_model_import_action">स्थानीय फाइल आयात (model.q8_0.gguf)</string>
+    <string name="voice_accuracy_import_action">स्थानीय फाइल आयात (aed.q8_0.gguf)</string>
+    <string name="voice_model_importing">फाइल आयात र प्रमाणित हुँदैछ… %1$s</string>
+    <string name="voice_model_imported">आवाज मोडेल आयात र प्रमाणित भयो</string>
+    <string name="voice_accuracy_imported">सटीकता वृद्धि आयात र प्रमाणित भयो</string>
+    <string name="voice_import_error_integrity">फाइल प्रमाणीकरण असफल भयो। कृपया सही र नबिग्रिएको %1$s फाइल छान्नुहोस्।</string>
+    <string name="voice_import_error_read">छानिएको फाइल पढ्न सकिएन। कृपया फेरि प्रयास गर्नुहोस्।</string>
+    <string name="voice_offline_panel_body">आवाज मोडेल स्थापना भएको छैन। अफलाइन आवाज टाइप खोल्न सेटिङमा गई model.q8_0.gguf आयात गर्नुहोस्।</string>
 </resources>

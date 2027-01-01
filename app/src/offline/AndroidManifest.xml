@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!--
+      Offline flavor: strip INTERNET completely so Android verifies zero network
+      access. Voice models can still be imported locally via Android's Storage
+      Access Framework (ACTION_OPEN_DOCUMENT) with SHA-256 verification.
+    -->
+    <uses-permission
+        android:name="android.permission.INTERNET"
+        tools:node="remove" />
+
+</manifest>

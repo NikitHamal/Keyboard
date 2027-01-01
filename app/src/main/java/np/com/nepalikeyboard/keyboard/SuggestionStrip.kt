@@ -1,7 +1,9 @@
 package np.com.nepalikeyboard.keyboard
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,12 +18,19 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,8 +76,26 @@ fun SuggestionStrip(
     val candidates = state.candidates
     val recentClipboard = state.recentClipboardChip
     val scrollState = rememberScrollState()
+    var pendingRemoveCandidate by remember { mutableStateOf<Candidate?>(null) }
+    LaunchedEffect(candidates, state.romanBuffer, undo) {
+        pendingRemoveCandidate = null
+    }
     LaunchedEffect(state.romanBuffer.isEmpty(), candidates.firstOrNull()?.text, undo, recentClipboard) {
         if (scrollState.value != 0) scrollState.scrollTo(0)
+    }
+    val pendingRemove = pendingRemoveCandidate
+    if (pendingRemove != null) {
+        RemoveConfirmationRow(
+            candidate = pendingRemove,
+            tokens = tokens,
+            onConfirm = {
+                pendingRemoveCandidate = null
+                sink.onCandidateRemoved(pendingRemove)
+            },
+            onCancel = { pendingRemoveCandidate = null },
+            modifier = modifier,
+        )
+        return
     }
     if (candidates.isEmpty()) {
         val roman = state.romanBuffer
@@ -98,15 +125,18 @@ fun SuggestionStrip(
                     )
                 }
                 if (preview.isNotEmpty() && preview != roman) {
+                    val previewCandidate = Candidate(
+                        text = preview,
+                        hint = roman,
+                        kind = CandidateKind.TRANSLITERATION,
+                        score = Int.MAX_VALUE - 1,
+                    )
                     CandidateChip(
-                        candidate = Candidate(text = preview, hint = roman, kind = CandidateKind.TRANSLITERATION, score = Int.MAX_VALUE - 1),
+                        candidate = previewCandidate,
                         primary = true,
                         tokens = tokens,
-                        onClick = {
-                            sink.onCandidateSelected(
-                                Candidate(text = preview, hint = roman, kind = CandidateKind.TRANSLITERATION, score = Int.MAX_VALUE - 1),
-                            )
-                        },
+                        onClick = { sink.onCandidateSelected(previewCandidate) },
+                        onLongClick = { pendingRemoveCandidate = previewCandidate },
                     )
                 }
             }
@@ -170,17 +200,24 @@ fun SuggestionStrip(
                 primary = isPrimary,
                 tokens = tokens,
                 onClick = { sink.onCandidateSelected(candidate) },
+                onLongClick = if (isRemovableCandidate(candidate)) {
+                    { pendingRemoveCandidate = candidate }
+                } else {
+                    null
+                },
             )
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CandidateChip(
     candidate: Candidate,
     primary: Boolean,
     tokens: KeyboardTokens,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val literal = candidate.kind == CandidateKind.LITERAL
     val utility = candidate.kind == CandidateKind.UTILITY
@@ -225,7 +262,11 @@ private fun CandidateChip(
             .widthIn(min = 48.dp)
             .clip(PillShape)
             .then(semanticsModifier)
-            .clickable(role = if (emoji) Role.Button else null, onClick = onClick)
+            .combinedClickable(
+                role = if (emoji) Role.Button else null,
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
             .padding(horizontal = if (emoji) 3.dp else 0.dp, vertical = 4.dp)
             .clip(PillShape)
             .background(chipBackground)
@@ -331,6 +372,98 @@ private fun ClipboardPasteChip(
             )
         }
     }
+}
+
+@Composable
+private fun RemoveConfirmationRow(
+    candidate: Candidate,
+    tokens: KeyboardTokens,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val confirmLabel = stringResource(R.string.suggestion_remove_confirm, candidate.display)
+    val cancelLabel = stringResource(R.string.suggestion_remove_cancel)
+    val containerColor = MaterialTheme.colorScheme.errorContainer
+    val contentColor = MaterialTheme.colorScheme.onErrorContainer
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .fillMaxHeight()
+                .widthIn(min = 48.dp)
+                .clip(PillShape)
+                .semantics { contentDescription = confirmLabel }
+                .clickable(role = Role.Button, onClick = onConfirm)
+                .padding(vertical = 4.dp)
+                .clip(PillShape)
+                .background(containerColor)
+                .padding(horizontal = 12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Delete,
+                    contentDescription = null,
+                    tint = contentColor,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = confirmLabel,
+                    style = if (candidate.usesDevanagari) {
+                        devanagariStyle(14.sp, FontWeight.Medium)
+                    } else {
+                        latinStyle(14.sp, FontWeight.Medium)
+                    },
+                    color = contentColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxHeight()
+                .widthIn(min = 44.dp)
+                .clip(PillShape)
+                .semantics { contentDescription = cancelLabel }
+                .clickable(role = Role.Button, onClick = onCancel)
+                .padding(vertical = 4.dp)
+                .clip(PillShape)
+                .background(tokens.functionKeyBackground)
+                .padding(horizontal = 10.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Close,
+                contentDescription = null,
+                tint = tokens.functionKeyLabel,
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    }
+}
+
+internal fun isRemovableCandidate(candidate: Candidate): Boolean = when (candidate.kind) {
+    CandidateKind.PERSONAL,
+    CandidateKind.PREDICTION,
+    CandidateKind.LEXICAL,
+    CandidateKind.TRANSLITERATION,
+    -> true
+    CandidateKind.LITERAL,
+    CandidateKind.UTILITY,
+    CandidateKind.EMOJI,
+    CandidateKind.HANDWRITING,
+    -> false
 }
 
 internal fun primaryCandidateIndex(candidates: List<Candidate>): Int = when {

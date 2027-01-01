@@ -322,9 +322,16 @@ class ImeRuntime private constructor(
     fun observeAedDownload(): kotlinx.coroutines.flow.Flow<np.com.nepalikeyboard.asr.ModelDownloadProgress> =
         np.com.nepalikeyboard.asr.AedModelDownloadWorker.observeProgress(context)
 
-    /** Enqueues (or keeps) the unique WorkManager job to download the accuracy boost pack. */
-    fun startAedModelDownload(wifiOnly: Boolean = settings.current.voiceDownloadWifiOnly) {
-        np.com.nepalikeyboard.asr.AedModelDownloadWorker.enqueue(context, wifiOnly = wifiOnly)
+    /** Enqueues (or keeps/replaces) the unique WorkManager job to download the accuracy boost pack. */
+    fun startAedModelDownload(
+        wifiOnly: Boolean = settings.current.voiceDownloadWifiOnly,
+        replaceExisting: Boolean = false,
+    ) {
+        np.com.nepalikeyboard.asr.AedModelDownloadWorker.enqueue(
+            context,
+            wifiOnly = wifiOnly,
+            replaceExisting = replaceExisting,
+        )
     }
 
     /** Explicitly cancels the unique WorkManager accuracy boost download job. */
@@ -361,6 +368,40 @@ class ImeRuntime private constructor(
         onProgress = onProgress,
         isCancelled = isCancelled,
     )
+
+    /** Imports and SHA-256 verifies a local `model.q8_0.gguf` selected via Storage Access Framework. */
+    fun importAsrModel(
+        uri: android.net.Uri,
+        onProgress: (copiedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+        isCancelled: () -> Boolean = { false },
+    ): java.io.File {
+        cancelVoiceModelDownload()
+        val file = np.com.nepalikeyboard.asr.AsrModelStore.importModelFromUri(
+            context = context,
+            uri = uri,
+            onProgress = onProgress,
+            isCancelled = isCancelled,
+        )
+        markAsrReloadPending()
+        return file
+    }
+
+    /** Imports and SHA-256 verifies a local `aed.q8_0.gguf` selected via Storage Access Framework. */
+    fun importAedModel(
+        uri: android.net.Uri,
+        onProgress: (copiedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+        isCancelled: () -> Boolean = { false },
+    ): java.io.File {
+        cancelAedModelDownload()
+        val file = np.com.nepalikeyboard.asr.AsrModelStore.importAedFromUri(
+            context = context,
+            uri = uri,
+            onProgress = onProgress,
+            isCancelled = isCancelled,
+        )
+        markAsrReloadPending()
+        return file
+    }
 
     /** Marks a streaming ASR session as active so the engine is never closed mid-dictation. */
     fun onAsrSessionStarted() {

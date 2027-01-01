@@ -381,11 +381,11 @@
   "d": 192,
   "hybrid": {
     "alt_pen": 1.5,
-    "dfloor": -4.0,
+    "dfloor": -1.5,
     "lam": 0.3,
     "mu": 2.0,
     "direct": 8.0,
-    "direct_sent": 6.0,
+    "direct_sent": 7.0,
     "direct_step": 3.0,
     "snap_ratio": 0.1,
     "comp2_pen": 2.5,

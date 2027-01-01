@@ -51,6 +51,21 @@ android {
         }
     }
 
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("standard") {
+            dimension = "distribution"
+            isDefault = true
+            buildConfigField("boolean", "ALLOW_NETWORK_DOWNLOADS", "true")
+        }
+        create("offline") {
+            dimension = "distribution"
+            applicationIdSuffix = ".offline"
+            versionNameSuffix = "-offline"
+            buildConfigField("boolean", "ALLOW_NETWORK_DOWNLOADS", "false")
+        }
+    }
+
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
@@ -133,8 +148,10 @@ android {
 }
 
 val abiVersionCodes = mapOf("armeabi-v7a" to 1, "arm64-v8a" to 2)
+val flavorVersionOffsets = mapOf("standard" to 0, "offline" to 2)
 androidComponents {
     onVariants { variant ->
+        val flavorOffset = flavorVersionOffsets[variant.flavorName] ?: 0
         variant.outputs.forEach { output ->
             val abiFilter = output.filters.find {
                 it.filterType == com.android.build.api.variant.FilterConfiguration.FilterType.ABI
@@ -142,7 +159,7 @@ androidComponents {
             val abiCode = abiFilter?.identifier?.let { abiVersionCodes[it] }
             if (abiCode != null) {
                 val baseCode = android.defaultConfig.versionCode ?: 1
-                output.versionCode.set(baseCode * 10 + abiCode)
+                output.versionCode.set(baseCode * 10 + flavorOffset + abiCode)
             }
         }
     }
@@ -168,21 +185,18 @@ dependencies {
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.savedstate.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
-    implementation(libs.androidx.lifecycle.viewmodel.compose)
 
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.graphics)
-    implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.compose.foundation)
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.material.icons.extended)
 
     implementation(libs.androidx.datastore.preferences)
-    implementation(libs.androidx.work.runtime.ktx)
+    "standardImplementation"(libs.androidx.work.runtime.ktx)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
 
-    debugImplementation(libs.androidx.compose.ui.tooling)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
 
     testImplementation(libs.junit)

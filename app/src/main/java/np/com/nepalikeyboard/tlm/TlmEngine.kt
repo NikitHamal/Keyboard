@@ -563,7 +563,7 @@ data class Params(
     val oov: Double = 0.0, val oovConf: Double = 0.0, val confLp: Double = -0.3, val fmin: Int = 0,
     val gateK: Double = 0.0, val gateD: Double = 1.0, val gateHm: Double = 1.0, val genMax: Int = 0, val genPen: Double = 0.0,
     val shTau: Double = Double.NaN, val shAtt: Double = 0.0, val shBeam: Double = Double.NaN, val shLock: Double = 15.0,
-    val altPen: Double = 1.5, val dfloor: Double = -4.0,
+    val altPen: Double = 1.5, val dfloor: Double = -1.5,
     val ftLam: Double = 0.6, val ftUnk: Double = -1.5, val ftCmp: Double = -1.5, val ftCmin: Int = 500, val ftLex: Double = 0.0, val ftOff: Double = 0.0, val ftGate: Double = 0.0, val ftGap: Double = 1.5,
 )
 

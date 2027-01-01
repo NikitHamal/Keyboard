@@ -59,25 +59,51 @@ private enum class Tab(val label: Int, val icon: ImageVector) {
     SETTINGS(R.string.nav_settings, Icons.Rounded.Settings),
 }
 
-private enum class Detail(val label: Int) {
+internal enum class Detail(val label: Int) {
     PRACTICE(R.string.sandbox_title), GUIDE(R.string.nav_guide), LAYOUT(R.string.nav_layout),
     TYPING(R.string.nav_typing), FEEDBACK(R.string.nav_feedback), VOICE(R.string.nav_voice),
     PRIVACY(R.string.nav_privacy), ABOUT(R.string.nav_about), DIAGNOSTICS(R.string.nav_diagnostics),
 }
 
+private data class DetailRouteRequest(
+    val detail: Detail,
+    val token: Int,
+)
+
 class SettingsActivity : ComponentActivity() {
+    private var routeToken = 0
+    private var pendingDetailRoute by mutableStateOf<DetailRouteRequest?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val initialDetail = if (savedInstanceState == null) {
+            resolveInitialDetail(intent)
+        } else {
+            null
+        }
         val runtime = ImeRuntime.get(applicationContext)
         runtime.ensureLexicon()
         runtime.ensureTlm()
         setContent {
             val snapshot by runtime.settings.snapshotState.collectAsStateWithLifecycle()
             ProvideAppLocale(snapshot.appLanguage) {
-                NepaliKeyboardTheme(snapshot) { SettingsShell(snapshot) }
+                NepaliKeyboardTheme(snapshot) {
+                    SettingsShell(
+                        snapshot = snapshot,
+                        initialDetail = initialDetail,
+                        pendingDetailRoute = pendingDetailRoute,
+                    )
+                }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val target = resolveInitialDetail(intent) ?: return
+        pendingDetailRoute = DetailRouteRequest(detail = target, token = ++routeToken)
     }
 
     override fun onResume() {
@@ -90,15 +116,35 @@ class SettingsActivity : ComponentActivity() {
             }
         }
     }
+
+    companion object {
+        const val EXTRA_INITIAL_DETAIL = "np.com.nepalikeyboard.extra.INITIAL_DETAIL"
+        const val DETAIL_VOICE = "voice"
+
+        internal fun resolveInitialDetail(intent: Intent?): Detail? =
+            resolveInitialDetail(intent?.getStringExtra(EXTRA_INITIAL_DETAIL))
+
+        internal fun resolveInitialDetail(raw: String?): Detail? = when (raw) {
+            DETAIL_VOICE -> Detail.VOICE
+            else -> null
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SettingsShell(snapshot: SettingsSnapshot) {
+private fun SettingsShell(
+    snapshot: SettingsSnapshot,
+    initialDetail: Detail? = null,
+    pendingDetailRoute: DetailRouteRequest? = null,
+) {
     val writer = rememberSettingsWriter()
     val pages = rememberSaveableStateHolder()
     var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
-    var detail by rememberSaveable { mutableStateOf<Detail?>(null) }
+    var detail by rememberSaveable { mutableStateOf<Detail?>(initialDetail) }
+    LaunchedEffect(pendingDetailRoute) {
+        pendingDetailRoute?.let { detail = it.detail }
+    }
     val open: (Detail) -> Unit = { detail = it }
     val back: () -> Unit = { if (detail != null) detail = null else tab = Tab.HOME }
     BackHandler(detail != null || tab != Tab.HOME, onBack = back)
@@ -155,6 +201,9 @@ private fun SettingsShell(snapshot: SettingsSnapshot) {
                                         detail = null
                                         tab = Tab.SETTINGS
                                     },
+                                    onOpenVoiceSettings = {
+                                        detail = Detail.VOICE
+                                    },
                                 )
                                 Detail.GUIDE -> PhoneticGuideScreen()
                                 Detail.LAYOUT -> LayoutScreen(snapshot, writer)
@@ -193,7 +242,17 @@ private fun SettingsIndex(
             DestinationRow(Icons.Rounded.Keyboard, stringResource(R.string.nav_layout), stringResource(R.string.layout_summary)) { open(Detail.LAYOUT) }
             DestinationRow(Icons.Rounded.Tune, stringResource(R.string.nav_typing), stringResource(R.string.typing_summary)) { open(Detail.TYPING) }
             DestinationRow(Icons.Rounded.Vibration, stringResource(R.string.nav_feedback), stringResource(R.string.feedback_summary)) { open(Detail.FEEDBACK) }
-            DestinationRow(Icons.Rounded.Mic, stringResource(R.string.nav_voice), stringResource(R.string.voice_settings_summary)) { open(Detail.VOICE) }
+            DestinationRow(
+                Icons.Rounded.Mic,
+                stringResource(R.string.nav_voice),
+                stringResource(
+                    if (np.com.nepalikeyboard.BuildConfig.ALLOW_NETWORK_DOWNLOADS) {
+                        R.string.voice_settings_summary
+                    } else {
+                        R.string.voice_settings_summary_offline
+                    },
+                ),
+            ) { open(Detail.VOICE) }
         }
         SettingsSection(stringResource(R.string.setting_app_language)) {
             SettingsCard {
@@ -290,7 +349,23 @@ private fun HomeScreen(snapshot: SettingsSnapshot, writer: SettingsWriter, open:
             DestinationRow(Icons.Rounded.Keyboard, stringResource(R.string.sandbox_title), stringResource(R.string.practice_summary)) { open(Detail.PRACTICE) }
             DestinationRow(Icons.AutoMirrored.Rounded.MenuBook, stringResource(R.string.nav_guide), stringResource(R.string.guide_summary)) { open(Detail.GUIDE) }
             DestinationRow(Icons.Rounded.Translate, stringResource(R.string.nav_layout), stringResource(preferenceLabel(snapshot.defaultLayout))) { open(Detail.LAYOUT) }
-            DestinationRow(Icons.Rounded.Lock, stringResource(R.string.home_privacy), stringResource(R.string.home_privacy_detail)) { open(Detail.PRIVACY) }
+            DestinationRow(
+                Icons.Rounded.Lock,
+                stringResource(
+                    if (np.com.nepalikeyboard.BuildConfig.ALLOW_NETWORK_DOWNLOADS) {
+                        R.string.home_privacy
+                    } else {
+                        R.string.home_privacy_offline
+                    },
+                ),
+                stringResource(
+                    if (np.com.nepalikeyboard.BuildConfig.ALLOW_NETWORK_DOWNLOADS) {
+                        R.string.home_privacy_detail
+                    } else {
+                        R.string.home_privacy_detail_offline
+                    },
+                ),
+            ) { open(Detail.PRIVACY) }
         }
         if (status.ready) TextButton({ AppCatalog.showInputMethodPicker(context) }, Modifier.align(Alignment.CenterHorizontally)) {
             Text(stringResource(R.string.choose_input))
