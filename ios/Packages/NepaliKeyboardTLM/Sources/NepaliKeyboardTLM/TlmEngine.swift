@@ -1675,15 +1675,8 @@ public final class HybridEngine {
                     pool[n] = PoolEntry(kind: kf.0, f: kf.1, lp: kf.0 == "keep_comp" ? 0.0 : nil)
                 }
                 if let dirs = direct[av] {
-                    for (pos, n) in dirs.enumerated() {
-                        if let x = pool[n] {
-                            if pos == 0 && x.kind != "direct" {
-                                x.kind = "direct"
-                                x.f = pos
-                            }
-                        } else {
-                            pool[n] = PoolEntry(kind: "direct", f: pos, lp: nil)
-                        }
+                    for (pos, n) in dirs.enumerated() where !pool.contains(n) {
+                        pool[n] = PoolEntry(kind: "direct", f: pos, lp: nil)
                     }
                 }
             }
