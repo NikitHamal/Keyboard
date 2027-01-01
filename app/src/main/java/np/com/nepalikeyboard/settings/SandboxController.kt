@@ -35,6 +35,8 @@ import np.com.nepalikeyboard.ime.KeyboardActionSink
 import np.com.nepalikeyboard.ime.KeyboardController
 import np.com.nepalikeyboard.ime.KeyboardMode
 import np.com.nepalikeyboard.ime.ShiftState
+import np.com.nepalikeyboard.ime.UndoKind
+import np.com.nepalikeyboard.ime.UndoSnapshot
 import np.com.nepalikeyboard.ime.WriteStatus
 import np.com.nepalikeyboard.ime.WriteTool
 import np.com.nepalikeyboard.ime.WriteToolsState
@@ -138,6 +140,34 @@ internal fun resolveSandboxDoubleSpace(
         editor = EditorDescriptor.Text,
         before = before,
     )
+}
+
+internal fun resolveSandboxEnglishAutoCorrectEnabled(
+    autoCorrect: Boolean,
+    suppressedBuffer: String?,
+    currentRoman: String,
+): Boolean = autoCorrect && suppressedBuffer != currentRoman
+
+internal fun applySandboxAutocorrectUndo(
+    buffer: StringBuilder,
+    caret: Int,
+    snapshot: UndoSnapshot,
+    preserveTrailingSpace: Boolean,
+): Int? {
+    if (snapshot.kind != UndoKind.AUTOCORRECT) return null
+    val expected = if (snapshot.trailingSpace) "${snapshot.replacementText} " else snapshot.replacementText
+    if (expected.isEmpty()) return null
+    val safeCaret = caret.coerceIn(0, buffer.length)
+    if (safeCaret < expected.length) return null
+    val start = safeCaret - expected.length
+    if (buffer.substring(start, safeCaret) != expected) return null
+    val replacement = if (preserveTrailingSpace && snapshot.trailingSpace) {
+        "${snapshot.originalText} "
+    } else {
+        snapshot.originalText
+    }
+    buffer.replace(start, safeCaret, replacement)
+    return start + replacement.length
 }
 
 /**
@@ -456,6 +486,8 @@ class SandboxController(
     private var emojiSearchActive = false
     private var emojiCategory: EmojiCategory = EmojiCategory.SMILEYS
     private var lastCommit = ""
+    private var undo: UndoSnapshot? = null
+    private var suppressEnglishAutoCorrectForBuffer: String? = null
     private var write = WriteToolsState()
     private var writeTarget: SandboxWriteTarget? = null
     private var writeJob: Job? = null
@@ -494,6 +526,7 @@ class SandboxController(
         performBackspace = ::handleBackspace,
         onStateChanged = { publish() },
         onBufferMutated = { inserted ->
+            clearUndo()
             if (inserted != null) {
                 lastCommit = inserted
                 afterInsert(inserted)
@@ -516,7 +549,8 @@ class SandboxController(
         scope.launch {
             runtime.settings.snapshotState.collect { settings ->
                 val transliterationChanged = settings.autoTransliterate != snapshot.autoTransliterate ||
-                    settings.nepanglishChatKeep != snapshot.nepanglishChatKeep
+                    settings.nepanglishChatKeep != snapshot.nepanglishChatKeep ||
+                    settings.autoCorrect != snapshot.autoCorrect
                 val utilitiesChanged = settings.smartUtilitiesEnabled != snapshot.smartUtilitiesEnabled ||
                     settings.emojiSuggestionsEnabled != snapshot.emojiSuggestionsEnabled ||
                     settings.devanagariNumerals != snapshot.devanagariNumerals
@@ -623,6 +657,7 @@ class SandboxController(
         }
         if (option != null) {
             if (key.kind == KeyKind.PERIOD || key.kind == KeyKind.COMMA) {
+                clearUndo()
                 if (roman.isNotEmpty()) {
                     commitRoman(
                         corrected = null,
@@ -630,6 +665,7 @@ class SandboxController(
                     )
                 }
                 insert(option)
+                undo = KeyboardController.appendTrailingToAutocorrectUndo(undo, option)
                 afterInsert(option)
             } else {
                 typeCharacter(option)
@@ -651,8 +687,13 @@ class SandboxController(
     override fun onCursorDrag(characters: Int) {
         if (EmojiSearchRouter.isActive(panel, emojiSearchActive)) return
         if (characters == 0) return
+        val hadUndo = undo != null
+        clearUndo()
         val next = (caret + characters).coerceIn(0, buffer.length)
-        if (next == caret && selectionStart == selectionEnd) return
+        if (next == caret && selectionStart == selectionEnd) {
+            if (hadUndo) publish()
+            return
+        }
         setCaret(next)
         publish()
     }
@@ -667,6 +708,7 @@ class SandboxController(
         val nextStart = start.coerceIn(0, buffer.length)
         val nextEnd = end.coerceIn(0, buffer.length)
         if (nextStart == selectionStart && nextEnd == selectionEnd) return
+        clearUndo()
         selectionStart = nextStart
         selectionEnd = nextEnd
         caret = nextEnd
@@ -682,6 +724,7 @@ class SandboxController(
             return
         }
         if (words <= 0) return
+        clearUndo()
         if (roman.isNotEmpty()) {
             roman.setLength(0)
             preview = ""
@@ -733,6 +776,7 @@ class SandboxController(
 
     private fun typeCharacter(text: String) {
         if (text.isEmpty()) return
+        clearUndo()
         if (!usesComposition() || !isSandboxComposingKey(mode, text, roman.isNotEmpty())) {
             if (roman.isNotEmpty()) {
                 val shouldConvert = usesComposition() &&
@@ -740,9 +784,11 @@ class SandboxController(
                 commitRoman(corrected = null, transliterate = shouldConvert)
             }
             insert(text)
+            undo = KeyboardController.appendTrailingToAutocorrectUndo(undo, text)
             afterInsert(text)
             return
         }
+        suppressEnglishAutoCorrectForBuffer = null
         if (roman.isEmpty()) {
             deleteSelectionIfAny()
             reopenTrailingAsciiWord()
@@ -755,6 +801,7 @@ class SandboxController(
     }
 
     private fun typePunctuation(key: KeyDef) {
+        clearUndo()
         val text = key.output
         val hadWord = roman.isNotEmpty()
         val committedWord = if (hadWord) commitRoman(corrected = null, transliterate = true) else ""
@@ -767,6 +814,7 @@ class SandboxController(
             text
         }
         insert(out)
+        undo = KeyboardController.appendTrailingToAutocorrectUndo(undo, out)
         afterInsert(out)
     }
 
@@ -778,10 +826,10 @@ class SandboxController(
     }
 
     private fun handleSpace() {
+        clearUndo()
         val exitedSymbols = clearSymbolsOnSpace()
         if (roman.isNotEmpty()) {
-            commitRoman(corrected = null, transliterate = true)
-            insert(" ")
+            commitRoman(corrected = null, transliterate = true, addSpaceAfter = true)
             afterInsert(" ", refreshLayout = exitedSymbols)
             return
         }
@@ -804,13 +852,17 @@ class SandboxController(
     }
 
     private fun handleEnter() {
+        clearUndo()
         if (roman.isNotEmpty()) commitRoman(corrected = null, transliterate = false)
         insert("\n")
         afterInsert("\n")
     }
 
     private fun handleBackspace() {
+        val activeUndo = undo
+        clearUndo()
         if (roman.isNotEmpty()) {
+            suppressEnglishAutoCorrectForBuffer = null
             val last = roman.length - 1
             if (last > 0 &&
                 Character.isLowSurrogate(roman[last]) &&
@@ -829,6 +881,29 @@ class SandboxController(
             refreshCandidates()
             publish()
             return
+        }
+        if (KeyboardController.shouldRevertAutoCorrectOnBackspace(
+                activeUndo = activeUndo,
+                hasRomanInput = roman.isNotEmpty(),
+                hasSelection = selectionStart != selectionEnd,
+                sensitive = false,
+            )
+        ) {
+            val nextCaret = applySandboxAutocorrectUndo(
+                buffer = buffer,
+                caret = caret,
+                snapshot = activeUndo!!,
+                preserveTrailingSpace = false,
+            )
+            if (nextCaret != null) {
+                setCaret(nextCaret)
+                preview = ""
+                candidates = emptyList()
+                lastCommit = ""
+                refreshCandidates()
+                publish()
+                return
+            }
         }
         if (caret == 0 || buffer.isEmpty()) return
         val before = buffer.substring(0, caret)
@@ -860,7 +935,11 @@ class SandboxController(
         return true
     }
 
-    private fun commitRoman(corrected: String?, transliterate: Boolean = false): String {
+    private fun commitRoman(
+        corrected: String?,
+        transliterate: Boolean = false,
+        addSpaceAfter: Boolean = false,
+    ): String {
         if (roman.isEmpty()) return ""
         val raw = roman.toString()
         if (mode == KeyboardMode.ENGLISH) {
@@ -869,16 +948,26 @@ class SandboxController(
             } else {
                 null
             }
+            val suppressed = suppressEnglishAutoCorrectForBuffer == raw
+            suppressEnglishAutoCorrectForBuffer = null
             val payload = KeyboardController.resolveEnglishCommitPayload(
                 buffer = raw,
                 correctedWord = corrected,
-                allowAutoCorrect = transliterate && snapshot.autoCorrect,
+                allowAutoCorrect = transliterate && snapshot.autoCorrect && !suppressed,
                 lexicon = runtime.englishLexicon,
                 precomputedAutoCorrection = precomputedCorrection,
                 isPersonalWord = ::isPersonalEnglishWord,
             )
             joinNext = false
-            insert(payload)
+            insert(if (addSpaceAfter) "$payload " else payload)
+            undo = KeyboardController.buildEnglishAutocorrectUndo(
+                originalBuffer = raw,
+                committedPayload = payload,
+                correctedWord = corrected,
+                transliterate = transliterate,
+                sensitive = false,
+                addSpaceAfter = addSpaceAfter,
+            )
             roman.setLength(0)
             submittedRoman = ""
             submittedGeneration = 0L
@@ -900,7 +989,7 @@ class SandboxController(
         }
         if ((best?.joinPrev == true || joinNext) && snapshot.joinPadayog) trimSpaceBeforeCaret()
         joinNext = false
-        insert(payload)
+        insert(if (addSpaceAfter) "$payload " else payload)
         roman.setLength(0)
         preview = ""
         candidates = emptyList()
@@ -1001,6 +1090,8 @@ class SandboxController(
             return
         }
         if (roman.isNotEmpty()) commitRoman(corrected = null)
+        clearUndo()
+        suppressEnglishAutoCorrectForBuffer = null
         if (panel == ImePanel.TEXT_EDITING) textEditing.resetSelectionMode()
         mode = next
         showingSymbols = false
@@ -1126,7 +1217,43 @@ class SandboxController(
     // Writing tools on the sandbox buffer (same engine as the keyboard)
     // -----------------------------------------------------------------------
 
+    private fun clearUndo() {
+        undo = null
+    }
+
+    override fun onUndoRequested() {
+        val active = undo ?: return
+        clearUndo()
+        suppressEnglishAutoCorrectForBuffer = null
+        if (roman.isNotEmpty()) {
+            roman.setLength(0)
+            submittedRoman = ""
+            submittedGeneration = 0L
+            preview = ""
+        }
+        when (active.kind) {
+            UndoKind.AUTOCORRECT -> {
+                val nextCaret = applySandboxAutocorrectUndo(
+                    buffer = buffer,
+                    caret = caret,
+                    snapshot = active,
+                    preserveTrailingSpace = true,
+                )
+                if (nextCaret != null) {
+                    setCaret(nextCaret)
+                }
+            }
+
+            else -> Unit
+        }
+        lastCommit = ""
+        candidates = emptyList()
+        refreshCandidates()
+        publish()
+    }
+
     override fun onWriteToolRequested(tool: WriteTool) {
+        clearUndo()
         if (roman.isNotEmpty()) commitRoman(corrected = null)
         writeJob?.cancel()
         val target = resolveSandboxWriteTarget(
@@ -1171,6 +1298,7 @@ class SandboxController(
     }
 
     override fun onWriteApply() {
+        clearUndo()
         val target = writeTarget ?: return
         if (write.status != WriteStatus.READY) return
         val applied = applySandboxWriteReplacement(buffer.toString(), target, write.result) ?: return
@@ -1248,6 +1376,7 @@ class SandboxController(
     }
 
     override fun onEmojiSelected(emoji: String) {
+        clearUndo()
         if (roman.isNotEmpty()) commitRoman(corrected = null)
         insert(emoji)
         // Deliberately not recorded: the sandbox must not write to emoji recents
@@ -1262,6 +1391,8 @@ class SandboxController(
     }
 
     override fun onCandidateSelected(candidate: Candidate) {
+        clearUndo()
+        suppressEnglishAutoCorrectForBuffer = null
         if (candidate.kind == CandidateKind.HANDWRITING) {
             insert(candidate.text)
             lastCommit = candidate.text
@@ -1314,6 +1445,7 @@ class SandboxController(
     }
 
     override fun onClipboardEntrySelected(entry: ClipboardEntry) {
+        clearUndo()
         if (roman.isNotEmpty()) commitRoman(corrected = null)
         insert(entry.text)
         lastCommit = entry.text
@@ -1450,6 +1582,11 @@ class SandboxController(
                     leftContext = leftText(),
                     smartUtilitiesEnabled = utilitiesEnabled,
                     emojiSuggestionsEnabled = emojiEnabled,
+                    autoCorrectEnabled = resolveSandboxEnglishAutoCorrectEnabled(
+                        autoCorrect = snapshot.autoCorrect,
+                        suppressedBuffer = suppressEnglishAutoCorrectForBuffer,
+                        currentRoman = currentRoman,
+                    ),
                 )
             } else {
                 engine.submitRoman(
@@ -1570,6 +1707,7 @@ class SandboxController(
             write = write,
             handwriting = handwriting,
             textEditingSelecting = panel == ImePanel.TEXT_EDITING && textEditing.selecting,
+            undo = undo,
             theme = snapshot,
         )
         if (next != current) _state.value = next
