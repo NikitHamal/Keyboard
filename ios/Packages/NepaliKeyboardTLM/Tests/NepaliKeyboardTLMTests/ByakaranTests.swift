@@ -217,8 +217,8 @@ final class ByakaranTests: XCTestCase {
     func testByk4V2HeaderParsingWithAliasesAndOmittedFields() throws {
         let cfg = ByakaranConfig(
             vocabSize: 16, d: 16, nEnc: 1, nDec: 1,
-            nHeads: 4, nKvHeads: 2, ff: 32, dDecFf: 24, maxLen: 32,
-            padId: 0, bosId: 2, eosId: 3
+            nHeads: 4, nKvHeads: 2, ff: 32, maxLen: 32,
+            padId: 0, bosId: 2, eosId: 3, dDecFf: 24
         )
         let raw = try buildSyntheticV2ModelData(
             cfg: cfg,
@@ -359,8 +359,8 @@ final class ByakaranTests: XCTestCase {
     private func buildSyntheticV2ModelData(
         cfg: ByakaranConfig = ByakaranConfig(
             vocabSize: 16, d: 16, nEnc: 1, nDec: 1,
-            nHeads: 4, nKvHeads: 2, ff: 32, dDecFf: 24, maxLen: 32,
-            padId: 0, bosId: 2, eosId: 3
+            nHeads: 4, nKvHeads: 2, ff: 32, maxLen: 32,
+            padId: 0, bosId: 2, eosId: 3, dDecFf: 24
         ),
         sentBias: Float = 2.0,
         tagBiases: [Float] = [0.0, 4.0, -1.0, -1.0, -1.0],
