@@ -1486,6 +1486,39 @@ class ByakaranModel private constructor(
                     if (changed) out = fixed.joinToString(" ")
                 }
             }
+            val swsYo = src.trim().split(WHITESPACE_SPLIT).filter { it.isNotEmpty() }
+            val dwsYo = out.trim().split(WHITESPACE_SPLIT).filter { it.isNotEmpty() }
+            if (swsYo.size == dwsYo.size) {
+                val has2p = swsYo.any {
+                    val b = it.trimEnd(*NEPALI_GUARD_PUNCT)
+                    b == "तिमी" || b == "तिमीले" || b == "तिमीहरू" || b == "तिमीहरूले" || b == "तिमीहरु" || b == "तिमीहरुले"
+                }
+                val has1p = swsYo.any {
+                    val b = it.trimEnd(*NEPALI_GUARD_PUNCT)
+                    b == "हामी" || b == "हामीले" || b == "हामीहरू" || b == "हामीहरूले" || b == "हामीहरु" || b == "हामीहरुले"
+                }
+                val fixed = ArrayList<String>(dwsYo.size)
+                var changed = false
+                for (i in dwsYo.indices) {
+                    val sb = swsYo[i].trimEnd(*NEPALI_GUARD_PUNCT)
+                    val db = dwsYo[i].trimEnd(*NEPALI_GUARD_PUNCT)
+                    val dp = dwsYo[i].substring(db.length)
+                    val badYoFlip = if (sb.endsWith("यो")) {
+                        val stem = sb.substring(0, sb.length - 2)
+                        (!has2p && db == "${stem}यौ") ||
+                            (!has1p && (db == "${stem}यौँ" || db == "${stem}यौं"))
+                    } else {
+                        false
+                    }
+                    if (badYoFlip) {
+                        fixed.add("$sb$dp")
+                        changed = true
+                    } else {
+                        fixed.add(dwsYo[i])
+                    }
+                }
+                if (changed) out = fixed.joinToString(" ")
+            }
             return out
         }
     }

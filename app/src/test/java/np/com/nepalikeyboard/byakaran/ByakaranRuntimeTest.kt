@@ -770,5 +770,19 @@ class ByakaranRuntimeTest {
                 "मैलेलाइ खाना खानु छु।",
             ),
         )
+        assertEquals(
+            "आज घाम पूर्वबाट उदायो",
+            ByakaranModel.restoreUnambiguousNepaliGuards(
+                "आज घाम पूर्वबाट उदायो",
+                "आज घाम पूर्वबाट उदायौ",
+            ),
+        )
+        assertEquals(
+            "तिमी हिजो घर गयौ।",
+            ByakaranModel.restoreUnambiguousNepaliGuards(
+                "तिमी हिजो घर गयो।",
+                "तिमी हिजो घर गयौ।",
+            ),
+        )
     }
 }

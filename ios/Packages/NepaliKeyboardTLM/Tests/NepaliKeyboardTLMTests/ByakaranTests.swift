@@ -523,5 +523,19 @@ final class ByakaranTests: XCTestCase {
             ),
             "मलाई खाना खानु छ।"
         )
+        XCTAssertEqual(
+            ByakaranModel.restoreUnambiguousNepaliGuards(
+                src: "आज घाम पूर्वबाट उदायो",
+                candidate: "आज घाम पूर्वबाट उदायौ"
+            ),
+            "आज घाम पूर्वबाट उदायो"
+        )
+        XCTAssertEqual(
+            ByakaranModel.restoreUnambiguousNepaliGuards(
+                src: "तिमी हिजो घर गयो।",
+                candidate: "तिमी हिजो घर गयौ।"
+            ),
+            "तिमी हिजो घर गयौ।"
+        )
     }
 }

@@ -1529,6 +1529,40 @@ public final class ByakaranModel: @unchecked Sendable {
                 }
             }
         }
+        let swsYo = src.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        let dwsYo = out.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        if swsYo.count == dwsYo.count {
+            let pron2p: Set<String> = ["तिमी", "तिमीले", "तिमीहरू", "तिमीहरूले", "तिमीहरु", "तिमीहरुले"]
+            let pron1p: Set<String> = ["हामी", "हामीले", "हामीहरू", "हामीहरूले", "हामीहरु", "हामीहरुले"]
+            let has2p = swsYo.contains { pron2p.contains(splitTrailingPunct($0).0) }
+            let has1p = swsYo.contains { pron1p.contains(splitTrailingPunct($0).0) }
+            var fixed: [String] = []
+            fixed.reserveCapacity(dwsYo.count)
+            var changed = false
+            for i in 0..<dwsYo.count {
+                let (sb, _) = splitTrailingPunct(swsYo[i])
+                let (db, dp) = splitTrailingPunct(dwsYo[i])
+                var badYoFlip = false
+                let sbUtf8 = Array(sb.utf8)
+                let yoUtf8 = Array("यो".utf8)
+                if sbUtf8.count >= yoUtf8.count && Array(sbUtf8.suffix(yoUtf8.count)) == yoUtf8 {
+                    let stem = String(decoding: sbUtf8.prefix(sbUtf8.count - yoUtf8.count), as: UTF8.self)
+                    if (!has2p && db == stem + "यौ")
+                        || (!has1p && (db == stem + "यौँ" || db == stem + "यौं")) {
+                        badYoFlip = true
+                    }
+                }
+                if badYoFlip {
+                    fixed.append(sb + dp)
+                    changed = true
+                } else {
+                    fixed.append(dwsYo[i])
+                }
+            }
+            if changed {
+                out = fixed.joined(separator: " ")
+            }
+        }
         return out
     }
 
