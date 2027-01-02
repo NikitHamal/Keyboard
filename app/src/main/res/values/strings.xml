@@ -449,7 +449,7 @@
     <string name="voice_import_error_read">Could not read the selected file. Please try again.</string>
     <string name="voice_offline_panel_body">Voice model not installed. Import model.q8_0.gguf in Settings to enable offline voice typing.</string>
     <string name="nav_byakaran">Byakaran v0.1</string>
-    <string name="byakaran_settings_summary">On-device Nepali grammar &amp; spelling model (~28 MB)</string>
+    <string name="byakaran_settings_summary">On-device Nepali grammar &amp; spelling model (~45 MB)</string>
     <string name="byakaran_settings_summary_offline">Offline Nepali grammar &amp; spelling model, local file import</string>
     <string name="byakaran_model_card_title">Byakaran v0.1 grammar model</string>
     <string name="byakaran_model_card_subtitle">%1$s · 100%% offline on this phone</string>
@@ -457,7 +457,7 @@
     <string name="byakaran_model_status_not_downloaded">Not downloaded yet. Fix uses built-in rules until downloaded.</string>
     <string name="byakaran_model_status_not_installed">Not installed yet. Import byakaran_v0.1_q4_b128_embq8.byk4 and tokenizer.json from your device.</string>
     <string name="byakaran_model_downloading">Downloading Byakaran v0.1… %1$d / %2$d MB</string>
-    <string name="byakaran_model_download_action">Download Byakaran v0.1 (~28 MB)</string>
+    <string name="byakaran_model_download_action">Download Byakaran v0.1 (~45 MB)</string>
     <string name="byakaran_download_failed">Could not download Byakaran v0.1. Check your connection.</string>
     <string name="byakaran_model_importing">Importing and verifying file… %1$s</string>
     <string name="byakaran_import_model_action">Import model (.byk4)</string>

@@ -79,6 +79,29 @@ object Byk4Ops {
         }
     }
 
+    /** Numerically stable log-softmax over `logits[0 until len]`, written into `out[0 until len]`. */
+    fun logSoftmax(logits: FloatArray, out: FloatArray, len: Int = logits.size) {
+        if (len <= 0) return
+        var maxVal = Float.NEGATIVE_INFINITY
+        for (i in 0 until len) {
+            val v = logits[i]
+            if (v > maxVal) maxVal = v
+        }
+        if (!maxVal.isFinite()) {
+            val uniform = (-kotlin.math.ln(len.toDouble())).toFloat()
+            for (i in 0 until len) out[i] = uniform
+            return
+        }
+        var sumExp = 0.0
+        for (i in 0 until len) {
+            sumExp += exp((logits[i] - maxVal).toDouble())
+        }
+        val logZ = maxVal.toDouble() + kotlin.math.ln(sumExp)
+        for (i in 0 until len) {
+            out[i] = (logits[i].toDouble() - logZ).toFloat()
+        }
+    }
+
     fun sigmoid(x: Float): Float =
         if (x >= 0.0f) {
             (1.0 / (1.0 + exp((-x).toDouble()))).toFloat()

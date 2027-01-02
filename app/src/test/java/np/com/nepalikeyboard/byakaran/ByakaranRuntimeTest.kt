@@ -370,6 +370,279 @@ class ByakaranRuntimeTest {
         }
     }
 
+    @Test
+    fun `byk4 v2 header parsing handles d_model d_ff d_dec_ff and omitted emb_quant and block_size`() {
+        val cfg = ByakaranConfig(
+            vocabSize = 16,
+            d = 16,
+            nEnc = 1,
+            nDec = 1,
+            nHeads = 4,
+            nKvHeads = 2,
+            ff = 32,
+            maxLen = 32,
+            padId = 0,
+            bosId = 2,
+            eosId = 3,
+            dDecFf = 24,
+        )
+        val raw = buildSyntheticByk4V2Model(
+            cfg = cfg,
+            omitEmbQuant = true,
+            omitBlockSize = true,
+        )
+        val parsed = Byk4File.fromBytes(raw)
+        assertEquals(Byk4File.FORMAT_VERSION_V2, parsed.header.formatVersion)
+        assertEquals(Byk4File.FORMAT_NAME_V2, parsed.header.format)
+        assertEquals("ByakaranSpan", parsed.header.arch)
+        assertEquals("v0.1", parsed.header.modelVersion)
+        assertEquals(EmbQuant.Q8_0, parsed.header.embQuant)
+        assertEquals(16, parsed.header.config.d)
+        assertEquals(32, parsed.header.config.ff)
+        assertEquals(24, parsed.header.config.dDecFf)
+        assertEquals(8, parsed.header.config.kvDim)
+        assertEquals(GateMode.SPAN_TAGGER_1PASS, parsed.header.gatePolicy.mode)
+        assertEquals(0.7f, parsed.header.gatePolicy.sentThreshold, 1e-6f)
+        assertEquals(2.0f, parsed.header.gatePolicy.spanMargin!!, 1e-6f)
+        assertEquals(8, parsed.header.gatePolicy.maxSpanTokens)
+        assertEquals(1, parsed.header.gatePolicy.passes)
+
+        // Omitted block_size defaults from dtype
+        assertEquals(32, parsed.requireTensorMeta("tok_emb.weight").blockSize)
+        assertEquals(128, parsed.requireTensorMeta("enc_layers.0.attn.q_proj.weight").blockSize)
+        assertEquals(1, parsed.requireTensorMeta("enc_layers.0.attn.k_proj.weight").blockSize)
+        assertEquals(Byk4DType.FP16, parsed.requireTensorMeta("enc_layers.0.attn.k_proj.weight").dtype)
+        assertEquals(Byk4DType.FP16, parsed.requireTensorMeta("enc_layers.0.attn.v_proj.weight").dtype)
+
+        // Omitted mode in v2 gate_presets inherits span_tagger_1pass
+        val ultra = parsed.header.gatePresets["ultra_safe_97"]!!
+        assertEquals(GateMode.SPAN_TAGGER_1PASS, ultra.mode)
+        assertEquals(0.92f, ultra.sentThreshold, 1e-6f)
+        assertEquals(4.0f, ultra.spanMargin!!, 1e-6f)
+        assertEquals(8, ultra.maxSpanTokens)
+    }
+
+    @Test
+    fun `extractSpansFromTags and applySpanEdits handle all 5 tags orphan REPLACE_I and boundary clamp`() {
+        val src = intArrayOf(2, 10, 11, 12, 13, 14, 15, 3) // [BOS, 10, 11, 12, 13, 14, 15, EOS]
+        // Tags before clamp:
+        // idx 0 (BOS): DELETE -> clamped to KEEP (0)
+        // idx 1 (10): REPLACE_B (1)
+        // idx 2 (11): REPLACE_I (2) -> span (1, 1, 3)
+        // idx 3 (12): DELETE (3)
+        // idx 4 (13): INSERT_AFTER (4) -> span (4, 4, 5)
+        // idx 5 (14): orphan REPLACE_I (2) -> treated as REPLACE_B -> span (1, 5, 6)
+        // idx 6 (15): KEEP (0)
+        // idx 7 (EOS): REPLACE_B (1) -> clamped to KEEP (0)
+        val tags = intArrayOf(3, 1, 2, 3, 4, 2, 0, 1)
+        ByakaranModel.clampBoundaryTags(tags, src, padId = 0)
+        assertEquals(ByakaranModel.TAG_KEEP, tags[0])
+        assertEquals(ByakaranModel.TAG_KEEP, tags[7])
+
+        val spans = ByakaranModel.extractSpansFromTags(tags)
+        assertEquals(
+            listOf(
+                ByakaranModel.SpanEdit(op = ByakaranModel.TAG_REPLACE_B, start = 1, end = 3),
+                ByakaranModel.SpanEdit(op = ByakaranModel.TAG_INSERT_AFTER, start = 4, end = 5),
+                ByakaranModel.SpanEdit(op = ByakaranModel.TAG_REPLACE_B, start = 5, end = 6),
+            ),
+            spans,
+        )
+
+        val replacements = mapOf(
+            (ByakaranModel.TAG_REPLACE_B to 1) to intArrayOf(20, 21),
+            (ByakaranModel.TAG_INSERT_AFTER to 4) to intArrayOf(30),
+            (ByakaranModel.TAG_REPLACE_B to 5) to IntArray(0), // empty fallback -> keep src[5] = 14
+        )
+        val edited = ByakaranModel.applySpanEdits(src, tags, replacements, padId = 0)
+        assertEquals(listOf(20, 21, 13, 30, 14, 15), edited.toList())
+
+        // Boundary INSERT_AFTER at index 0 (after BOS) is preserved and inserts at start without emitting BOS
+        val bosInsertSrc = intArrayOf(2, 10, 3)
+        val bosInsertTags = intArrayOf(4, 0, 4)
+        ByakaranModel.clampBoundaryTags(bosInsertTags, bosInsertSrc, padId = 0)
+        assertEquals(ByakaranModel.TAG_INSERT_AFTER, bosInsertTags[0])
+        assertEquals(ByakaranModel.TAG_KEEP, bosInsertTags[2])
+        val bosSpans = ByakaranModel.extractSpansFromTags(bosInsertTags)
+        assertEquals(listOf(ByakaranModel.SpanEdit(op = ByakaranModel.TAG_INSERT_AFTER, start = 0, end = 1)), bosSpans)
+        val bosEdited = ByakaranModel.applySpanEdits(
+            bosInsertSrc,
+            bosInsertTags,
+            mapOf((ByakaranModel.TAG_INSERT_AFTER to 0) to intArrayOf(99)),
+            padId = 0,
+        )
+        assertEquals(listOf(99, 10), bosEdited.toList())
+    }
+
+    @Test
+    fun `byk4 v2 mixed-dtype encoder sent_err_head early exit margin gate and kv-cached span decoder`() {
+        val modelBytes = buildSyntheticByk4V2Model(
+            sentBias = 3.0f,
+            tagBiases = floatArrayOf(0.0f, 5.0f, -2.0f, -2.0f, -2.0f), // strong REPLACE_B margin (~5.0 > 2.0)
+        )
+        val model = ByakaranModel.fromBytes(modelBytes)
+        assertTrue(model.isSpanV2)
+        assertEquals(Byk4File.FORMAT_VERSION_V2, model.formatVersion)
+
+        // Legacy preset names map gracefully on v2 models
+        assertEquals(0.85f, model.resolveGatePolicy(CorrectionOptions(preset = "high_prec_90")).sentThreshold, 1e-6f)
+        assertEquals(0.85f, model.resolveGatePolicy(CorrectionOptions(preset = "strict_95")).sentThreshold, 1e-6f)
+        assertEquals(0.92f, model.resolveGatePolicy(CorrectionOptions(preset = "max_safe_98")).sentThreshold, 1e-6f)
+
+        val inputIds = intArrayOf(2, 4, 5, 3)
+
+        // 1. High sent_threshold triggers early exit before tagging/decoding
+        val early = model.correctIds(
+            srcIds = inputIds,
+            opts = CorrectionOptions(
+                gateOverride = GatePolicy(GateMode.SPAN_TAGGER_1PASS, sentThreshold = 0.999f, spanMargin = 2.0f),
+            ),
+        )
+        assertTrue(early.earlyExit)
+        assertEquals(1, early.passes)
+        assertEquals(listOf(4, 5), early.outIds.toList())
+
+        // 2. High span_margin suppresses all tag edits -> early exit with unchanged content
+        val suppressed = model.correctIds(
+            srcIds = inputIds,
+            opts = CorrectionOptions(
+                gateOverride = GatePolicy(GateMode.SPAN_TAGGER_1PASS, sentThreshold = 0.1f, spanMargin = 20.0f),
+            ),
+        )
+        assertTrue(suppressed.earlyExit)
+        assertEquals(listOf(4, 5), suppressed.outIds.toList())
+
+        // 3. Passing sent_threshold + span_margin runs Stage B KV-cached span infill decoder
+        val decoded = model.correctIds(
+            srcIds = inputIds,
+            opts = CorrectionOptions(
+                gateOverride = GatePolicy(
+                    mode = GateMode.SPAN_TAGGER_1PASS,
+                    sentThreshold = 0.1f,
+                    spanMargin = 1.0f,
+                    maxSpanTokens = 4,
+                    passes = 1,
+                ),
+                maxPasses = 2, // v2 always runs 1 pass
+            ),
+        )
+        assertFalse(decoded.earlyExit)
+        assertEquals(1, decoded.passes)
+        assertTrue(decoded.sentProb > 0.5f)
+        assertEquals(2, decoded.tokErrProbs.size)
+        assertTrue(decoded.outIds.isNotEmpty())
+        // Masked PAD/BOS/EOS must never appear in generated span tokens
+        for (id in decoded.outIds) {
+            assertTrue("Unexpected special id $id in output", id != 0 && id != 2 && id != 3)
+        }
+    }
+
+    private fun buildSyntheticByk4V2Model(
+        cfg: ByakaranConfig = ByakaranConfig(
+            vocabSize = 16,
+            d = 16,
+            nEnc = 1,
+            nDec = 1,
+            nHeads = 4,
+            nKvHeads = 2,
+            ff = 32,
+            maxLen = 32,
+            padId = 0,
+            bosId = 2,
+            eosId = 3,
+            dDecFf = 24,
+        ),
+        sentBias: Float = 2.0f,
+        tagBiases: FloatArray = floatArrayOf(0.0f, 4.0f, -1.0f, -1.0f, -1.0f),
+        omitEmbQuant: Boolean = true,
+        omitBlockSize: Boolean = true,
+    ): ByteArray {
+        val d = cfg.d
+        val v = cfg.vocabSize
+        val ff = cfg.ff
+        val decFf = cfg.dDecFf
+        val kvDim = cfg.kvDim
+
+        val b = Byk4Builder(
+            modelVersion = "v0.1",
+            embQuant = if (omitEmbQuant) null else EmbQuant.Q8_0,
+            config = cfg,
+            gatePolicy = ByakaranModel.DEFAULT_V2_GATE_PRESETS["balanced"]!!,
+            gatePresets = ByakaranModel.DEFAULT_V2_GATE_PRESETS,
+            formatVersion = Byk4File.FORMAT_VERSION_V2,
+            arch = "ByakaranSpan",
+            omitBlockSize = omitBlockSize,
+            useV2ConfigKeys = true,
+        )
+        fun addFp16(name: String, shape: List<Int>, values: FloatArray) {
+            b.addTensor(name, shape, Byk4DType.FP16, Byk4Quant.quantizeFp16(values))
+        }
+        fun addQ4(name: String, shape: List<Int>, values: FloatArray) {
+            b.addTensor(name, shape, Byk4DType.Q4_B128, Byk4Quant.quantizeQ4B128(values))
+        }
+
+        val onesD = FloatArray(d) { 1f }
+        val smallVD = FloatArray(v * d) { i -> ((i % 7) - 3) * 0.05f }
+        // Make token 7 have higher positive embedding so greedy decoder picks non-special token cleanly
+        for (j in 0 until d) smallVD[7 * d + j] = 0.5f
+        val smallDD = FloatArray(d * d) { i -> if (i / d == i % d) 0.1f else 0.01f }
+        val smallKvD = FloatArray(kvDim * d) { i -> if (i % d == i / d) 0.1f else 0.01f }
+        val small2FFD = FloatArray(2 * ff * d) { 0.01f }
+        val smallDF = FloatArray(d * ff) { 0.01f }
+        val small2DecFFD = FloatArray(2 * decFf * d) { 0.01f }
+        val smallDDecF = FloatArray(d * decFf) { 0.01f }
+
+        b.addTensor("tok_emb.weight", listOf(v, d), Byk4DType.Q8_0, Byk4Quant.quantizeQ8_0(smallVD))
+
+        // Encoder layer 0 (mixed dtypes: q4_b128 for q/o/ffn, fp16 for k_proj/v_proj!)
+        addFp16("enc_layers.0.n1.weight", listOf(d), onesD)
+        addQ4("enc_layers.0.attn.q_proj.weight", listOf(d, d), smallDD)
+        addFp16("enc_layers.0.attn.k_proj.weight", listOf(kvDim, d), smallKvD)
+        addFp16("enc_layers.0.attn.v_proj.weight", listOf(kvDim, d), smallKvD)
+        addQ4("enc_layers.0.attn.o_proj.weight", listOf(d, d), smallDD)
+        addFp16("enc_layers.0.n2.weight", listOf(d), onesD)
+        addQ4("enc_layers.0.ffn.w12.weight", listOf(2 * ff, d), small2FFD)
+        addQ4("enc_layers.0.ffn.w3.weight", listOf(d, ff), smallDF)
+        addFp16("enc_norm.weight", listOf(d), onesD)
+
+        // v2 Tagger & sentence gate heads
+        val tagHidden = d / 2
+        addFp16("tag_head.0.weight", listOf(tagHidden, d), FloatArray(tagHidden * d) { 0.01f })
+        addFp16("tag_head.0.bias", listOf(tagHidden), FloatArray(tagHidden))
+        addFp16("tag_head.2.weight", listOf(5, tagHidden), FloatArray(5 * tagHidden) { 0.01f })
+        addFp16("tag_head.2.bias", listOf(5), tagBiases)
+
+        addFp16("sent_pool_q.weight", listOf(1, d), FloatArray(d) { 0.1f })
+        val sentHidden = d / 2
+        addFp16("sent_err_head.0.weight", listOf(sentHidden, 2 * d), FloatArray(sentHidden * 2 * d) { 0.02f })
+        addFp16("sent_err_head.0.bias", listOf(sentHidden), FloatArray(sentHidden))
+        addFp16("sent_err_head.2.weight", listOf(1, sentHidden), FloatArray(sentHidden) { 0.1f })
+        addFp16("sent_err_head.2.bias", listOf(1), floatArrayOf(sentBias))
+
+        // Span conditioning
+        addQ4("span_proj.weight", listOf(d, 5 * d), FloatArray(d * 5 * d) { 0.02f })
+        addFp16("span_op_emb.weight", listOf(5, d), FloatArray(5 * d) { 0.05f })
+        addFp16("span_norm.weight", listOf(d), onesD)
+
+        // Decoder layer 0 (mixed dtypes: fp16 k_proj/v_proj, q4_b128 q/o/ffn with d_dec_ff)
+        addFp16("dec_layers.0.n1.weight", listOf(d), onesD)
+        addQ4("dec_layers.0.self_attn.q_proj.weight", listOf(d, d), smallDD)
+        addFp16("dec_layers.0.self_attn.k_proj.weight", listOf(kvDim, d), smallKvD)
+        addFp16("dec_layers.0.self_attn.v_proj.weight", listOf(kvDim, d), smallKvD)
+        addQ4("dec_layers.0.self_attn.o_proj.weight", listOf(d, d), smallDD)
+        addFp16("dec_layers.0.n2.weight", listOf(d), onesD)
+        addQ4("dec_layers.0.cross_attn.q_proj.weight", listOf(d, d), smallDD)
+        addFp16("dec_layers.0.cross_attn.k_proj.weight", listOf(kvDim, d), smallKvD)
+        addFp16("dec_layers.0.cross_attn.v_proj.weight", listOf(kvDim, d), smallKvD)
+        addQ4("dec_layers.0.cross_attn.o_proj.weight", listOf(d, d), smallDD)
+        addFp16("dec_layers.0.n3.weight", listOf(d), onesD)
+        addQ4("dec_layers.0.ffn.w12.weight", listOf(2 * decFf, d), small2DecFFD)
+        addQ4("dec_layers.0.ffn.w3.weight", listOf(d, decFf), smallDDecF)
+        addFp16("dec_norm.weight", listOf(d), onesD)
+
+        return b.finish()
+    }
+
     private fun buildSyntheticByk4Model(): ByteArray {
         val d = 16
         val v = 16

@@ -431,7 +431,7 @@
     <string name="voice_import_error_read">छानिएको फाइल पढ्न सकिएन। कृपया फेरि प्रयास गर्नुहोस्।</string>
     <string name="voice_offline_panel_body">आवाज मोडेल स्थापना भएको छैन। अफलाइन आवाज टाइप खोल्न सेटिङमा गई model.q8_0.gguf आयात गर्नुहोस्।</string>
     <string name="nav_byakaran">व्याकरण v0.1</string>
-    <string name="byakaran_settings_summary">फोनमै चल्ने नेपाली व्याकरण तथा हिज्जे मोडेल (~२८ MB)</string>
+    <string name="byakaran_settings_summary">फोनमै चल्ने नेपाली व्याकरण तथा हिज्जे मोडेल (~४५ MB)</string>
     <string name="byakaran_settings_summary_offline">अफलाइन नेपाली व्याकरण तथा हिज्जे मोडेल, स्थानीय फाइल आयात</string>
     <string name="byakaran_model_card_title">व्याकरण v0.1 मोडेल</string>
     <string name="byakaran_model_card_subtitle">%1$s · यो फोनमा १००%% अफलाइन</string>
@@ -439,7 +439,7 @@
     <string name="byakaran_model_status_not_downloaded">अहिलेसम्म डाउनलोड भएको छैन। डाउनलोड नभएसम्म आधारभूत नियम प्रयोग हुन्छ।</string>
     <string name="byakaran_model_status_not_installed">अहिलेसम्म स्थापना भएको छैन। आफ्नो फोनबाट byakaran_v0.1_q4_b128_embq8.byk4 र tokenizer.json आयात गर्नुहोस्।</string>
     <string name="byakaran_model_downloading">व्याकरण v0.1 डाउनलोड हुँदैछ… %1$d / %2$d MB</string>
-    <string name="byakaran_model_download_action">व्याकरण v0.1 डाउनलोड (~२८ MB)</string>
+    <string name="byakaran_model_download_action">व्याकरण v0.1 डाउनलोड (~४५ MB)</string>
     <string name="byakaran_download_failed">व्याकरण v0.1 डाउनलोड गर्न सकिएन। इन्टरनेट जाँच गर्नुहोस्।</string>
     <string name="byakaran_model_importing">फाइल आयात र प्रमाणित हुँदैछ… %1$s</string>
     <string name="byakaran_import_model_action">मोडेल आयात (.byk4)</string>

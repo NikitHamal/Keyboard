@@ -42,6 +42,7 @@ public enum ByakaranGateMode: String, Sendable {
     case sentOnly = "sent_only"
     case andDecode = "and_decode"
     case orDecode = "or_decode"
+    case spanTagger1Pass = "span_tagger_1pass"
 }
 
 public struct ByakaranGatePolicy: Equatable, Sendable {
@@ -49,22 +50,31 @@ public struct ByakaranGatePolicy: Equatable, Sendable {
     public let sentThreshold: Float
     public let maxTokThreshold: Float?
     public let weight: Float?
+    public let spanMargin: Float?
+    public let maxSpanTokens: Int?
+    public let passes: Int?
 
     public init(
         mode: ByakaranGateMode,
         sentThreshold: Float,
         maxTokThreshold: Float? = nil,
-        weight: Float? = nil
+        weight: Float? = nil,
+        spanMargin: Float? = nil,
+        maxSpanTokens: Int? = nil,
+        passes: Int? = nil
     ) {
         self.mode = mode
         self.sentThreshold = sentThreshold
         self.maxTokThreshold = maxTokThreshold
         self.weight = weight
+        self.spanMargin = spanMargin
+        self.maxSpanTokens = maxSpanTokens
+        self.passes = passes
     }
 
     public func shouldDecode(sentProb: Float, maxTokProb: Float) -> Bool {
         switch mode {
-        case .sentOnly:
+        case .sentOnly, .spanTagger1Pass:
             return sentProb >= sentThreshold
         case .andDecode:
             return sentProb >= sentThreshold && maxTokProb >= (maxTokThreshold ?? 0.0)
@@ -115,6 +125,7 @@ public struct ByakaranConfig: Codable, Equatable, Sendable {
     public let nHeads: Int
     public let nKvHeads: Int
     public let ff: Int
+    public let dDecFf: Int
     public let maxLen: Int
     public let padId: Int
     public let bosId: Int
@@ -126,11 +137,14 @@ public struct ByakaranConfig: Codable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case vocabSize = "vocab_size"
         case d
+        case dModel = "d_model"
         case nEnc = "n_enc"
         case nDec = "n_dec"
         case nHeads = "n_heads"
         case nKvHeads = "n_kv_heads"
         case ff
+        case dFf = "d_ff"
+        case dDecFf = "d_dec_ff"
         case maxLen = "max_len"
         case padId = "pad_id"
         case bosId = "bos_id"
@@ -148,7 +162,8 @@ public struct ByakaranConfig: Codable, Equatable, Sendable {
         maxLen: Int,
         padId: Int,
         bosId: Int,
-        eosId: Int
+        eosId: Int,
+        dDecFf: Int? = nil
     ) {
         self.vocabSize = vocabSize
         self.d = d
@@ -157,14 +172,61 @@ public struct ByakaranConfig: Codable, Equatable, Sendable {
         self.nHeads = nHeads
         self.nKvHeads = nKvHeads
         self.ff = ff
+        self.dDecFf = dDecFf ?? ff
         self.maxLen = maxLen
         self.padId = padId
         self.bosId = bosId
         self.eosId = eosId
     }
 
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        vocabSize = try c.decode(Int.self, forKey: .vocabSize)
+        if let dm = try c.decodeIfPresent(Int.self, forKey: .dModel) {
+            d = dm
+        } else if let dv = try c.decodeIfPresent(Int.self, forKey: .d) {
+            d = dv
+        } else {
+            throw Byk4Error.invalidFormat("Missing config 'd' / 'd_model'")
+        }
+        nEnc = try c.decode(Int.self, forKey: .nEnc)
+        nDec = try c.decode(Int.self, forKey: .nDec)
+        nHeads = try c.decode(Int.self, forKey: .nHeads)
+        nKvHeads = try c.decode(Int.self, forKey: .nKvHeads)
+        if let df = try c.decodeIfPresent(Int.self, forKey: .dFf) {
+            ff = df
+        } else if let fv = try c.decodeIfPresent(Int.self, forKey: .ff) {
+            ff = fv
+        } else {
+            throw Byk4Error.invalidFormat("Missing config 'ff' / 'd_ff'")
+        }
+        dDecFf = (try c.decodeIfPresent(Int.self, forKey: .dDecFf)) ?? ff
+        maxLen = try c.decode(Int.self, forKey: .maxLen)
+        padId = try c.decode(Int.self, forKey: .padId)
+        bosId = try c.decode(Int.self, forKey: .bosId)
+        eosId = try c.decode(Int.self, forKey: .eosId)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(vocabSize, forKey: .vocabSize)
+        try c.encode(d, forKey: .d)
+        try c.encode(nEnc, forKey: .nEnc)
+        try c.encode(nDec, forKey: .nDec)
+        try c.encode(nHeads, forKey: .nHeads)
+        try c.encode(nKvHeads, forKey: .nKvHeads)
+        try c.encode(ff, forKey: .ff)
+        if dDecFf != ff {
+            try c.encode(dDecFf, forKey: .dDecFf)
+        }
+        try c.encode(maxLen, forKey: .maxLen)
+        try c.encode(padId, forKey: .padId)
+        try c.encode(bosId, forKey: .bosId)
+        try c.encode(eosId, forKey: .eosId)
+    }
+
     public func validate() throws {
-        guard vocabSize > 0, d > 0, nHeads > 0, nKvHeads > 0 else {
+        guard vocabSize > 0, d > 0, nHeads > 0, nKvHeads > 0, ff > 0, dDecFf > 0 else {
             throw Byk4Error.invalidFormat("Config dimensions must be positive")
         }
         guard d % nHeads == 0, nHeads % nKvHeads == 0, headDim % 2 == 0 else {
@@ -184,6 +246,8 @@ public struct Byk4TensorMeta: Sendable {
 
 public struct Byk4Header: Sendable {
     public let format: String
+    public let formatVersion: Int
+    public let arch: String?
     public let modelVersion: String
     public let embQuant: Byk4DType
     public let config: ByakaranConfig
@@ -268,6 +332,61 @@ public enum Byk4Quant {
             }
         }
         return out
+    }
+
+    public static func dequantQ8_0(_ data: Data, baseOffset: Int, count: Int) -> [Float] {
+        var out = [Float](repeating: 0, count: count)
+        data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+            var off = baseOffset
+            var pos = 0
+            while pos < count {
+                let scale = readF16Le(base, off)
+                let take = min(count - pos, 32)
+                let qBase = off + 2
+                for j in 0..<take {
+                    out[pos + j] = Float(Int8(bitPattern: base[qBase + j])) * scale
+                }
+                off += 34
+                pos += take
+            }
+        }
+        return out
+    }
+
+    public static func dequantQ4B128(_ data: Data, baseOffset: Int, count: Int) -> [Float] {
+        var out = [Float](repeating: 0, count: count)
+        data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+            var off = baseOffset
+            var pos = 0
+            while pos < count {
+                let scale = readF16Le(base, off)
+                let take = min(count - pos, 128)
+                let pBase = off + 2
+                var produced = 0
+                for j in 0..<64 {
+                    if produced >= take { break }
+                    let b = Int(base[pBase + j])
+                    out[pos + produced] = Float((b & 0x0F) - 8) * scale
+                    produced += 1
+                    if produced >= take { break }
+                    out[pos + produced] = Float(((b >> 4) & 0x0F) - 8) * scale
+                    produced += 1
+                }
+                off += 66
+                pos += take
+            }
+        }
+        return out
+    }
+
+    public static func dequantTensor(_ data: Data, baseOffset: Int, dtype: Byk4DType, count: Int) -> [Float] {
+        switch dtype {
+        case .fp16: return dequantFp16(data, baseOffset: baseOffset, count: count)
+        case .q8_0: return dequantQ8_0(data, baseOffset: baseOffset, count: count)
+        case .q4B128: return dequantQ4B128(data, baseOffset: baseOffset, count: count)
+        }
     }
 
     public static func embedRow(
@@ -506,6 +625,10 @@ public enum Byk4Quant {
 public final class Byk4File: @unchecked Sendable {
     public static let magic: [UInt8] = [0x42, 0x59, 0x4B, 0x34] // "BYK4"
     public static let formatVersion: UInt32 = 1
+    public static let formatVersionV1: UInt32 = 1
+    public static let formatVersionV2: UInt32 = 2
+    public static let formatNameV1 = "byakaran_q4_b128_v1"
+    public static let formatNameV2 = "byakaran_span_q4_b128_v2"
     public static let alignment = 32
 
     public let header: Byk4Header
@@ -518,6 +641,10 @@ public final class Byk4File: @unchecked Sendable {
         self.payloadBaseOffset = payloadBaseOffset
         self.data = data
         self.tensorMap = tensorMap
+    }
+
+    public func tensorMeta(_ name: String) -> Byk4TensorMeta? {
+        tensorMap[name]
     }
 
     public func requireTensorMeta(_ name: String) throws -> Byk4TensorMeta {
@@ -548,7 +675,7 @@ public final class Byk4File: @unchecked Sendable {
             throw Byk4Error.invalidFormat("Invalid BYK4 magic")
         }
         let version = readU32Le(data, 4)
-        guard version == formatVersion else {
+        guard version == formatVersionV1 || version == formatVersionV2 else {
             throw Byk4Error.invalidFormat("Unsupported BYK4 format version \(version)")
         }
         let headerLen = Int(readU32Le(data, 8))
@@ -565,6 +692,10 @@ public final class Byk4File: @unchecked Sendable {
             throw Byk4Error.invalidFormat("Header JSON is not an object")
         }
         let format = (root["format"] as? String) ?? ""
+        if version == formatVersionV2 && format != formatNameV2 {
+            throw Byk4Error.invalidFormat("Unsupported BYK4 v2 format '\(format)' (expected '\(formatNameV2)')")
+        }
+        let arch = root["arch"] as? String
         let modelVersion = (root["model_version"] as? String) ?? "v0.1"
         let embQuantStr = (root["emb_quant"] as? String) ?? "q8_0"
         guard let embQuant = Byk4DType(rawValue: embQuantStr) else {
@@ -578,11 +709,22 @@ public final class Byk4File: @unchecked Sendable {
         let config = try JSONDecoder().decode(ByakaranConfig.self, from: cfgData)
         try config.validate()
 
-        let gatePolicy = try parseGatePolicy(root["gate_policy"])
+        let defaultMode: ByakaranGateMode = (version == formatVersionV2) ? .spanTagger1Pass : .sentOnly
+        let gatePolicy = try parseGatePolicy(
+            root["gate_policy"],
+            defaultMode: defaultMode,
+            defaultMaxSpanTokens: (version == formatVersionV2) ? 8 : nil,
+            defaultPasses: (version == formatVersionV2) ? 1 : nil
+        )
         var gatePresets: [String: ByakaranGatePolicy] = [:]
         if let presetsObj = root["gate_presets"] as? [String: Any] {
             for (k, v) in presetsObj {
-                gatePresets[k] = try parseGatePolicy(v)
+                gatePresets[k] = try parseGatePolicy(
+                    v,
+                    defaultMode: gatePolicy.mode,
+                    defaultMaxSpanTokens: gatePolicy.maxSpanTokens,
+                    defaultPasses: gatePolicy.passes
+                )
             }
         }
 
@@ -596,12 +738,12 @@ public final class Byk4File: @unchecked Sendable {
                   let shapeNums = item["shape"] as? [NSNumber],
                   let dtypeStr = item["dtype"] as? String,
                   let dtype = Byk4DType(rawValue: dtypeStr),
-                  let blockSize = (item["block_size"] as? NSNumber)?.intValue,
                   let offset = (item["offset"] as? NSNumber)?.intValue,
                   let nbytes = (item["nbytes"] as? NSNumber)?.intValue else {
                 throw Byk4Error.invalidFormat("Malformed tensor entry")
             }
-            guard payloadBase + offset + nbytes <= data.count else {
+            let blockSize = (item["block_size"] as? NSNumber)?.intValue ?? dtype.blockSize
+            guard offset >= 0, nbytes >= 0, payloadBase + offset + nbytes <= data.count else {
                 throw Byk4Error.invalidFormat("Tensor '\(name)' exceeds file size")
             }
             let meta = Byk4TensorMeta(
@@ -618,6 +760,8 @@ public final class Byk4File: @unchecked Sendable {
 
         let header = Byk4Header(
             format: format,
+            formatVersion: Int(version),
+            arch: arch,
             modelVersion: modelVersion,
             embQuant: embQuant,
             config: config,
@@ -628,18 +772,33 @@ public final class Byk4File: @unchecked Sendable {
         return Byk4File(header: header, payloadBaseOffset: payloadBase, data: data, tensorMap: tensorMap)
     }
 
-    private static func parseGatePolicy(_ raw: Any?) throws -> ByakaranGatePolicy {
+    private static func parseGatePolicy(
+        _ raw: Any?,
+        defaultMode: ByakaranGateMode,
+        defaultMaxSpanTokens: Int?,
+        defaultPasses: Int?
+    ) throws -> ByakaranGatePolicy {
         guard let obj = raw as? [String: Any],
-              let modeStr = obj["mode"] as? String,
-              let mode = ByakaranGateMode(rawValue: modeStr),
               let sentTh = (obj["sent_threshold"] as? NSNumber)?.floatValue else {
             throw Byk4Error.invalidFormat("Invalid gate_policy")
+        }
+        let mode: ByakaranGateMode
+        if let modeStr = obj["mode"] as? String {
+            guard let parsedMode = ByakaranGateMode(rawValue: modeStr) else {
+                throw Byk4Error.invalidFormat("Unsupported gate mode '\(modeStr)'")
+            }
+            mode = parsedMode
+        } else {
+            mode = defaultMode
         }
         return ByakaranGatePolicy(
             mode: mode,
             sentThreshold: sentTh,
             maxTokThreshold: (obj["max_tok_threshold"] as? NSNumber)?.floatValue,
-            weight: (obj["weight"] as? NSNumber)?.floatValue
+            weight: (obj["weight"] as? NSNumber)?.floatValue,
+            spanMargin: (obj["span_margin"] as? NSNumber)?.floatValue,
+            maxSpanTokens: (obj["max_span_tokens"] as? NSNumber)?.intValue ?? defaultMaxSpanTokens,
+            passes: (obj["passes"] as? NSNumber)?.intValue ?? defaultPasses
         )
     }
 
@@ -708,9 +867,31 @@ public struct ByakaranTextResult: Sendable {
     public let diffReport: ByakaranWordDiffReport?
 }
 
-/// Pure-Swift Byakaran v0.1 Transformer encoder-decoder with Dual-Head Error Detector,
-/// KV-cached greedy decoder, Pointer-Generator copy gate, and optional 2-pass refinement.
+public struct ByakaranSpanEdit: Equatable, Sendable {
+    public let op: Int
+    public let start: Int
+    public let end: Int
+
+    public init(op: Int, start: Int, end: Int) {
+        self.op = op
+        self.start = start
+        self.end = end
+    }
+}
+
+/// Pure-Swift Byakaran v0.1 Transformer runtime supporting:
+/// - `.byk4` v1: Copy-Gated Seq2Seq with Dual-Head Error Detector and optional 2-pass refinement.
+/// - `.byk4` v2: Span-Only Encoder Tagger + Local Span Infill Micro-Decoder (1-pass).
 public final class ByakaranModel: @unchecked Sendable {
+    public static let defaultMaxSpanTokens = 8
+    public static let defaultSpanMargin: Float = 2.0
+    public static let tagKeep = 0
+    public static let tagReplaceB = 1
+    public static let tagReplaceI = 2
+    public static let tagDelete = 3
+    public static let tagInsertAfter = 4
+    public static let numTags = 5
+
     public static let defaultV01GatePresets: [String: ByakaranGatePolicy] = [
         "balanced": ByakaranGatePolicy(mode: .sentOnly, sentThreshold: 0.35),
         "high_prec_90": ByakaranGatePolicy(mode: .sentOnly, sentThreshold: 0.8),
@@ -718,6 +899,40 @@ public final class ByakaranModel: @unchecked Sendable {
         "ultra_safe_97": ByakaranGatePolicy(mode: .sentOnly, sentThreshold: 0.98),
         "max_safe_98": ByakaranGatePolicy(mode: .weighted, sentThreshold: 0.99, maxTokThreshold: 0.99, weight: 0.5),
     ]
+
+    public static let defaultV2GatePresets: [String: ByakaranGatePolicy] = [
+        "balanced": ByakaranGatePolicy(mode: .spanTagger1Pass, sentThreshold: 0.7, spanMargin: 2.0, maxSpanTokens: 8, passes: 1),
+        "max_recall": ByakaranGatePolicy(mode: .spanTagger1Pass, sentThreshold: 0.6, spanMargin: 1.5, maxSpanTokens: 8, passes: 1),
+        "high_prec_95": ByakaranGatePolicy(mode: .spanTagger1Pass, sentThreshold: 0.85, spanMargin: 3.0, maxSpanTokens: 8, passes: 1),
+        "ultra_safe_97": ByakaranGatePolicy(mode: .spanTagger1Pass, sentThreshold: 0.92, spanMargin: 4.0, maxSpanTokens: 8, passes: 1),
+    ]
+
+    private static let v2PresetAliases: [String: String] = [
+        "high_prec_90": "high_prec_95",
+        "strict_95": "high_prec_95",
+        "max_safe_98": "ultra_safe_97",
+    ]
+
+    private struct V1Heads {
+        let tokErrHead: Fp16Linear
+        let sentErr0: Fp16Linear
+        let sentErr2: Fp16Linear
+        let copyQ: Fp16Linear
+        let copyK: Fp16Linear
+        let copyGate: Fp16Linear
+    }
+
+    private struct V2Heads {
+        let tagHead0: Fp16Linear
+        let tagHead2: Fp16Linear
+        let sentPoolQ: [Float]
+        let sentErr0: Fp16Linear
+        let sentErr2: Fp16Linear
+        let spanProj: QuantWeight
+        let spanProjBias: [Float]?
+        let spanOpEmb: [Float]
+        let spanNorm: [Float]
+    }
 
     private struct QuantWeight {
         let baseOffset: Int
@@ -775,44 +990,35 @@ public final class ByakaranModel: @unchecked Sendable {
     private let tokEmb: QuantWeight
     private let encLayers: [EncLayer]
     private let encNorm: [Float]
-    private let tokErrHead: Fp16Linear
-    private let sentErr0: Fp16Linear
-    private let sentErr2: Fp16Linear
     private let decLayers: [DecLayer]
     private let decNorm: [Float]
-    private let copyQ: Fp16Linear
-    private let copyK: Fp16Linear
-    private let copyGate: Fp16Linear
     private let invFreq: [Float]
+    private let v1Heads: V1Heads?
+    private let v2Heads: V2Heads?
+
+    public var formatVersion: Int { file.header.formatVersion }
+    public var isSpanV2: Bool { v2Heads != nil }
 
     private init(
         file: Byk4File,
         tokEmb: QuantWeight,
         encLayers: [EncLayer],
         encNorm: [Float],
-        tokErrHead: Fp16Linear,
-        sentErr0: Fp16Linear,
-        sentErr2: Fp16Linear,
         decLayers: [DecLayer],
         decNorm: [Float],
-        copyQ: Fp16Linear,
-        copyK: Fp16Linear,
-        copyGate: Fp16Linear,
-        invFreq: [Float]
+        invFreq: [Float],
+        v1Heads: V1Heads?,
+        v2Heads: V2Heads?
     ) {
         self.file = file
         self.tokEmb = tokEmb
         self.encLayers = encLayers
         self.encNorm = encNorm
-        self.tokErrHead = tokErrHead
-        self.sentErr0 = sentErr0
-        self.sentErr2 = sentErr2
         self.decLayers = decLayers
         self.decNorm = decNorm
-        self.copyQ = copyQ
-        self.copyK = copyK
-        self.copyGate = copyGate
         self.invFreq = invFreq
+        self.v1Heads = v1Heads
+        self.v2Heads = v2Heads
     }
 
     public static func loadMapped(url: URL) throws -> ByakaranModel {
@@ -828,78 +1034,92 @@ public final class ByakaranModel: @unchecked Sendable {
         let d = cfg.d
         let kvDim = cfg.kvDim
         let ff = cfg.ff
+        let decFf = cfg.dDecFf
 
-        func loadQ(_ name: String, _ rows: Int, _ cols: Int, _ expected: Byk4DType) throws -> QuantWeight {
+        func loadQ(_ name: String, _ rows: Int, _ cols: Int, _ expected: Byk4DType? = nil) throws -> QuantWeight {
             let meta = try file.requireTensorMeta(name)
-            guard meta.shape == [rows, cols], meta.dtype == expected else {
-                throw Byk4Error.invalidFormat("Tensor '\(name)' shape/dtype mismatch")
+            guard meta.shape == [rows, cols] else {
+                throw Byk4Error.invalidFormat("Tensor '\(name)' shape mismatch: expected [\(rows), \(cols)], got \(meta.shape)")
+            }
+            if let exp = expected, meta.dtype != exp {
+                throw Byk4Error.invalidFormat("Tensor '\(name)' dtype mismatch: expected \(exp.rawValue), got \(meta.dtype.rawValue)")
+            }
+            let minBytes = meta.dtype.expectedNbytes(rows * cols)
+            guard meta.nbytes >= minBytes else {
+                throw Byk4Error.invalidFormat("Tensor '\(name)' nbytes (\(meta.nbytes)) < expected (\(minBytes))")
             }
             return QuantWeight(baseOffset: file.tensorBaseOffset(meta), rows: rows, cols: cols, dtype: meta.dtype)
         }
 
         func loadVec(_ name: String, _ len: Int) throws -> [Float] {
             let meta = try file.requireTensorMeta(name)
-            guard meta.dtype == .fp16 else { throw Byk4Error.invalidFormat("Expected fp16 for '\(name)'") }
-            return Byk4Quant.dequantFp16(file.data, baseOffset: file.tensorBaseOffset(meta), count: len)
+            let total = meta.shape.reduce(1, *)
+            guard total == len else {
+                throw Byk4Error.invalidFormat("Tensor '\(name)' shape mismatch: expected \(len) elems, got \(meta.shape)")
+            }
+            let minBytes = meta.dtype.expectedNbytes(len)
+            guard meta.nbytes >= minBytes else {
+                throw Byk4Error.invalidFormat("Tensor '\(name)' too short: \(meta.nbytes) < \(minBytes)")
+            }
+            return Byk4Quant.dequantTensor(file.data, baseOffset: file.tensorBaseOffset(meta), dtype: meta.dtype, count: len)
         }
 
         func loadLin(_ wName: String, _ bName: String?, _ expRows: Int?, _ expCols: Int) throws -> Fp16Linear {
             let meta = try file.requireTensorMeta(wName)
-            guard meta.dtype == .fp16, meta.shape.count == 2, meta.shape[1] == expCols else {
-                throw Byk4Error.invalidFormat("Linear '\(wName)' shape/dtype mismatch")
+            guard meta.shape.count == 2, meta.shape[1] == expCols else {
+                throw Byk4Error.invalidFormat("Linear '\(wName)' shape mismatch: expected [*, \(expCols)], got \(meta.shape)")
             }
             let rows = meta.shape[0]
             if let er = expRows, er != rows {
-                throw Byk4Error.invalidFormat("Linear '\(wName)' rows mismatch")
+                throw Byk4Error.invalidFormat("Linear '\(wName)' rows mismatch: expected \(er), got \(rows)")
             }
-            let w = Byk4Quant.dequantFp16(file.data, baseOffset: file.tensorBaseOffset(meta), count: rows * expCols)
+            let nElems = rows * expCols
+            let minBytes = meta.dtype.expectedNbytes(nElems)
+            guard meta.nbytes >= minBytes else {
+                throw Byk4Error.invalidFormat("Linear '\(wName)' too short: \(meta.nbytes) < \(minBytes)")
+            }
+            let w = Byk4Quant.dequantTensor(file.data, baseOffset: file.tensorBaseOffset(meta), dtype: meta.dtype, count: nElems)
             let b = try bName.map { try loadVec($0, rows) }
             return Fp16Linear(weight: w, bias: b, rows: rows, cols: expCols)
         }
 
-        let tokEmb = try loadQ("tok_emb.weight", cfg.vocabSize, d, file.header.embQuant)
+        let tokEmb = try loadQ("tok_emb.weight", cfg.vocabSize, d)
         var encLayers: [EncLayer] = []
         for i in 0..<cfg.nEnc {
             let p = "enc_layers.\(i)"
             encLayers.append(EncLayer(
                 n1: try loadVec("\(p).n1.weight", d),
-                qProj: try loadQ("\(p).attn.q_proj.weight", d, d, .q4B128),
-                kProj: try loadQ("\(p).attn.k_proj.weight", kvDim, d, .q4B128),
-                vProj: try loadQ("\(p).attn.v_proj.weight", kvDim, d, .q4B128),
-                oProj: try loadQ("\(p).attn.o_proj.weight", d, d, .q4B128),
+                qProj: try loadQ("\(p).attn.q_proj.weight", d, d),
+                kProj: try loadQ("\(p).attn.k_proj.weight", kvDim, d),
+                vProj: try loadQ("\(p).attn.v_proj.weight", kvDim, d),
+                oProj: try loadQ("\(p).attn.o_proj.weight", d, d),
                 n2: try loadVec("\(p).n2.weight", d),
-                w12: try loadQ("\(p).ffn.w12.weight", 2 * ff, d, .q4B128),
-                w3: try loadQ("\(p).ffn.w3.weight", d, ff, .q4B128)
+                w12: try loadQ("\(p).ffn.w12.weight", 2 * ff, d),
+                w3: try loadQ("\(p).ffn.w3.weight", d, ff)
             ))
         }
         let encNorm = try loadVec("enc_norm.weight", d)
-        let tokErrHead = try loadLin("tok_err_head.weight", "tok_err_head.bias", 1, d)
-        let sentErr0 = try loadLin("sent_err_head.0.weight", "sent_err_head.0.bias", nil, 3 * d)
-        let sentErr2 = try loadLin("sent_err_head.2.weight", "sent_err_head.2.bias", 1, sentErr0.rows)
 
         var decLayers: [DecLayer] = []
         for i in 0..<cfg.nDec {
             let p = "dec_layers.\(i)"
             decLayers.append(DecLayer(
                 n1: try loadVec("\(p).n1.weight", d),
-                selfQ: try loadQ("\(p).self_attn.q_proj.weight", d, d, .q4B128),
-                selfK: try loadQ("\(p).self_attn.k_proj.weight", kvDim, d, .q4B128),
-                selfV: try loadQ("\(p).self_attn.v_proj.weight", kvDim, d, .q4B128),
-                selfO: try loadQ("\(p).self_attn.o_proj.weight", d, d, .q4B128),
+                selfQ: try loadQ("\(p).self_attn.q_proj.weight", d, d),
+                selfK: try loadQ("\(p).self_attn.k_proj.weight", kvDim, d),
+                selfV: try loadQ("\(p).self_attn.v_proj.weight", kvDim, d),
+                selfO: try loadQ("\(p).self_attn.o_proj.weight", d, d),
                 n2: try loadVec("\(p).n2.weight", d),
-                crossQ: try loadQ("\(p).cross_attn.q_proj.weight", d, d, .q4B128),
-                crossK: try loadQ("\(p).cross_attn.k_proj.weight", kvDim, d, .q4B128),
-                crossV: try loadQ("\(p).cross_attn.v_proj.weight", kvDim, d, .q4B128),
-                crossO: try loadQ("\(p).cross_attn.o_proj.weight", d, d, .q4B128),
+                crossQ: try loadQ("\(p).cross_attn.q_proj.weight", d, d),
+                crossK: try loadQ("\(p).cross_attn.k_proj.weight", kvDim, d),
+                crossV: try loadQ("\(p).cross_attn.v_proj.weight", kvDim, d),
+                crossO: try loadQ("\(p).cross_attn.o_proj.weight", d, d),
                 n3: try loadVec("\(p).n3.weight", d),
-                w12: try loadQ("\(p).ffn.w12.weight", 2 * ff, d, .q4B128),
-                w3: try loadQ("\(p).ffn.w3.weight", d, ff, .q4B128)
+                w12: try loadQ("\(p).ffn.w12.weight", 2 * decFf, d),
+                w3: try loadQ("\(p).ffn.w3.weight", d, decFf)
             ))
         }
         let decNorm = try loadVec("dec_norm.weight", d)
-        let copyQ = try loadLin("copy_q.weight", nil, d, d)
-        let copyK = try loadLin("copy_k.weight", nil, d, d)
-        let copyGate = try loadLin("copy_gate.weight", "copy_gate.bias", 1, 2 * d)
 
         let half = cfg.headDim / 2
         var invFreq = [Float](repeating: 0, count: half)
@@ -907,20 +1127,67 @@ public final class ByakaranModel: @unchecked Sendable {
             invFreq[i] = Float(1.0 / pow(10000.0, Double(2 * i) / Double(cfg.headDim)))
         }
 
+        if file.header.formatVersion == Int(Byk4File.formatVersionV2) {
+            let tagHead0 = try loadLin("tag_head.0.weight", "tag_head.0.bias", nil, d)
+            let tagHead2 = try loadLin("tag_head.2.weight", "tag_head.2.bias", numTags, tagHead0.rows)
+            let sentPoolQ = try loadVec("sent_pool_q.weight", d)
+            let sentErr0 = try loadLin("sent_err_head.0.weight", "sent_err_head.0.bias", nil, 2 * d)
+            let sentErr2 = try loadLin("sent_err_head.2.weight", "sent_err_head.2.bias", 1, sentErr0.rows)
+            let spanProj = try loadQ("span_proj.weight", d, 5 * d)
+            let spanProjBias: [Float]? = file.tensorMeta("span_proj.bias") != nil
+                ? try loadVec("span_proj.bias", d)
+                : nil
+            let spanOpEmb = try loadVec("span_op_emb.weight", numTags * d)
+            let spanNorm = try loadVec("span_norm.weight", d)
+            let v2Heads = V2Heads(
+                tagHead0: tagHead0,
+                tagHead2: tagHead2,
+                sentPoolQ: sentPoolQ,
+                sentErr0: sentErr0,
+                sentErr2: sentErr2,
+                spanProj: spanProj,
+                spanProjBias: spanProjBias,
+                spanOpEmb: spanOpEmb,
+                spanNorm: spanNorm
+            )
+            return ByakaranModel(
+                file: file,
+                tokEmb: tokEmb,
+                encLayers: encLayers,
+                encNorm: encNorm,
+                decLayers: decLayers,
+                decNorm: decNorm,
+                invFreq: invFreq,
+                v1Heads: nil,
+                v2Heads: v2Heads
+            )
+        }
+
+        let tokErrHead = try loadLin("tok_err_head.weight", "tok_err_head.bias", 1, d)
+        let sentErr0 = try loadLin("sent_err_head.0.weight", "sent_err_head.0.bias", nil, 3 * d)
+        let sentErr2 = try loadLin("sent_err_head.2.weight", "sent_err_head.2.bias", 1, sentErr0.rows)
+        let copyQ = try loadLin("copy_q.weight", nil, d, d)
+        let copyK = try loadLin("copy_k.weight", nil, d, d)
+        let copyGate = try loadLin("copy_gate.weight", "copy_gate.bias", 1, 2 * d)
+        let v1Heads = V1Heads(
+            tokErrHead: tokErrHead,
+            sentErr0: sentErr0,
+            sentErr2: sentErr2,
+            copyQ: copyQ,
+            copyK: copyK,
+            copyGate: copyGate
+        )
+
         return ByakaranModel(
             file: file,
             tokEmb: tokEmb,
             encLayers: encLayers,
             encNorm: encNorm,
-            tokErrHead: tokErrHead,
-            sentErr0: sentErr0,
-            sentErr2: sentErr2,
             decLayers: decLayers,
             decNorm: decNorm,
-            copyQ: copyQ,
-            copyK: copyK,
-            copyGate: copyGate,
-            invFreq: invFreq
+            invFreq: invFreq,
+            v1Heads: v1Heads,
+            v2Heads: nil
         )
     }
 
@@ -928,7 +1195,13 @@ public final class ByakaranModel: @unchecked Sendable {
         if let ov = opts.gateOverride { return ov }
         if let preset = opts.preset {
             if let p = file.header.gatePresets[preset] { return p }
-            if let p = Self.defaultV01GatePresets[preset] { return p }
+            if isSpanV2 {
+                let mapped = Self.v2PresetAliases[preset] ?? preset
+                if let p = file.header.gatePresets[mapped] { return p }
+                if let p = Self.defaultV2GatePresets[mapped] { return p }
+            } else {
+                if let p = Self.defaultV01GatePresets[preset] { return p }
+            }
         }
         return file.header.gatePolicy
     }
@@ -996,6 +1269,10 @@ public final class ByakaranModel: @unchecked Sendable {
             )
         }
 
+        if isSpanV2 {
+            return runSpanV2Pass(srcIds: srcIds, policy: policy)
+        }
+
         let maxPasses = min(2, max(1, opts.maxPasses))
         let pass1 = runSinglePass(srcIds: srcIds, policy: policy, maxNewTokens: opts.maxNewTokens)
         if maxPasses >= 2 && !pass1.earlyExit {
@@ -1025,11 +1302,13 @@ public final class ByakaranModel: @unchecked Sendable {
         opts: ByakaranCorrectionOptions = ByakaranCorrectionOptions()
     ) -> ByakaranTextResult {
         let cfg = file.header.config
+        let maxInput = min(ByakaranTokenizer.defaultMaxInputTokens, max(1, cfg.maxLen - 2))
+        let inputText = isSpanV2 ? ByakaranGuard.normalizeNe(text) : text
         let srcIds = tokenizer.encodeWrapped(
-            text,
+            inputText,
             bosId: cfg.bosId,
             eosId: cfg.eosId,
-            maxInputTokens: max(1, cfg.maxLen - 2)
+            maxInputTokens: maxInput
         )
         let idRes = correctIds(srcIds, opts: opts)
 
@@ -1040,19 +1319,19 @@ public final class ByakaranModel: @unchecked Sendable {
             dstSpans = []
         } else {
             let pair = tokenizer.decodeWithSpans(idRes.outIds, skipSpecial: true)
-            decoded = pair.0
+            decoded = isSpanV2 ? ByakaranGuard.normalizeNe(pair.0) : pair.0
             dstSpans = pair.1
         }
 
         let verified: String
         let diffReport: ByakaranWordDiffReport?
         if opts.verifyWordDiffs {
-            if idRes.earlyExit || decoded == text {
+            if idRes.earlyExit || decoded == inputText {
                 diffReport = ByakaranWordDiffReport.unchanged(decoded)
                 verified = decoded
             } else {
                 let contentSrcIds = stripSpecialIds(srcIds)
-                let srcSpans = tokenizer.tokenByteSpansInText(text, contentIds: contentSrcIds)
+                let srcSpans = tokenizer.tokenByteSpansInText(inputText, contentIds: contentSrcIds)
                 let signals = ByakaranSpanSignals(
                     srcTokenSpans: srcSpans,
                     tokErrProbs: idRes.tokErrProbs,
@@ -1067,7 +1346,7 @@ public final class ByakaranModel: @unchecked Sendable {
                     maxSpanCopyProb: opts.maxSpanCopyProb
                 )
                 let report = ByakaranDiffVerify.verifyWordDiffs(
-                    srcText: text,
+                    srcText: inputText,
                     dstText: decoded,
                     opts: verifyOpts,
                     signals: signals
@@ -1089,6 +1368,454 @@ public final class ByakaranModel: @unchecked Sendable {
             passes: idRes.passes,
             diffReport: diffReport
         )
+    }
+
+    // MARK: - Span-Only v2 helpers & inference
+
+    public static func clampBoundaryTags(_ predTags: inout [Int], srcIds: [Int], padId: Int) {
+        let l = predTags.count
+        guard l > 0 else { return }
+        if predTags[0] != tagKeep && predTags[0] != tagInsertAfter {
+            predTags[0] = tagKeep
+        }
+        predTags[l - 1] = tagKeep
+        for i in 0..<l {
+            if i < srcIds.count && srcIds[i] == padId {
+                predTags[i] = tagKeep
+            }
+        }
+    }
+
+    public static func extractSpansFromTags(_ predTags: [Int]) -> [ByakaranSpanEdit] {
+        let l = predTags.count
+        var spans: [ByakaranSpanEdit] = []
+        var i = 0
+        while i < l {
+            let tag = predTags[i]
+            if (tag == tagReplaceB || tag == tagReplaceI) && i > 0 && i < l - 1 {
+                var j = i + 1
+                while j < l - 1 && predTags[j] == tagReplaceI {
+                    j += 1
+                }
+                spans.append(ByakaranSpanEdit(op: tagReplaceB, start: i, end: j))
+                i = j
+            } else if tag == tagInsertAfter && i < l - 1 {
+                spans.append(ByakaranSpanEdit(op: tagInsertAfter, start: i, end: i + 1))
+                i += 1
+            } else {
+                i += 1
+            }
+        }
+        return spans
+    }
+
+    public static func applySpanEdits(
+        srcIds: [Int],
+        predTags: [Int],
+        replacements: [Int: [Int]],
+        padId: Int
+    ) -> [Int] {
+        // Key encoding: (op << 24) | start
+        let l = srcIds.count
+        var out: [Int] = []
+        out.reserveCapacity(l)
+        var i = 0
+        while i < l {
+            let tag = predTags[i]
+            switch tag {
+            case tagKeep:
+                if i > 0 && i < l - 1 && srcIds[i] != padId {
+                    out.append(srcIds[i])
+                }
+                i += 1
+            case tagDelete:
+                i += 1
+            case tagInsertAfter:
+                if i > 0 && i < l - 1 && srcIds[i] != padId {
+                    out.append(srcIds[i])
+                }
+                if i < l - 1, let rep = replacements[(tagInsertAfter << 24) | i] {
+                    out.append(contentsOf: rep)
+                }
+                i += 1
+            case tagReplaceB, tagReplaceI:
+                if i > 0 && i < l - 1 {
+                    var j = i + 1
+                    while j < l - 1 && predTags[j] == tagReplaceI {
+                        j += 1
+                    }
+                    if let rep = replacements[(tagReplaceB << 24) | i], !rep.isEmpty {
+                        out.append(contentsOf: rep)
+                    } else {
+                        for k in i..<j where srcIds[k] != padId {
+                            out.append(srcIds[k])
+                        }
+                    }
+                    i = j
+                } else {
+                    i += 1
+                }
+            default:
+                if i > 0 && i < l - 1 && srcIds[i] != padId {
+                    out.append(srcIds[i])
+                }
+                i += 1
+            }
+        }
+        return out
+    }
+
+    private func runSpanV2Pass(srcIds: [Int], policy: ByakaranGatePolicy) -> ByakaranIdResult {
+        guard let heads = v2Heads else {
+            return ByakaranIdResult(
+                outIds: stripSpecialIds(srcIds),
+                sentProb: 0,
+                maxTokProb: 0,
+                tokErrProbs: [],
+                stepPCopy: [],
+                stepTop1Margin: [],
+                earlyExit: true,
+                passes: 1
+            )
+        }
+        let cfg = file.header.config
+        let l = srcIds.count
+        let d = cfg.d
+
+        // Stage A.1: Bidirectional encoder + enc_norm
+        let enc = encode(srcIds)
+
+        // Stage A.2: Sentence-level error probability via attention pooling + mean pooling
+        var attnW = [Float](repeating: 0, count: l)
+        var validCount = 0
+        for t in 0..<l {
+            if srcIds[t] == cfg.padId {
+                attnW[t] = -Float.infinity
+            } else {
+                var dot: Float = 0
+                let hOff = t * d
+                for j in 0..<d { dot += enc[hOff + j] * heads.sentPoolQ[j] }
+                attnW[t] = dot
+                validCount += 1
+            }
+        }
+        if validCount == 0 {
+            return ByakaranIdResult(
+                outIds: stripSpecialIds(srcIds),
+                sentProb: 0,
+                maxTokProb: 0,
+                tokErrProbs: [],
+                stepPCopy: [],
+                stepTop1Margin: [],
+                earlyExit: true,
+                passes: 1
+            )
+        }
+        Self.softmaxInplace(&attnW, l)
+
+        var feat2d = [Float](repeating: 0, count: 2 * d)
+        for t in 0..<l {
+            if srcIds[t] == cfg.padId { continue }
+            let w = attnW[t]
+            let hOff = t * d
+            for j in 0..<d {
+                let hv = enc[hOff + j]
+                feat2d[j] += w * hv
+                feat2d[d + j] += hv
+            }
+        }
+        let invN = 1.0 / Float(validCount)
+        for j in 0..<d { feat2d[d + j] *= invN }
+
+        var sentHidden = [Float](repeating: 0, count: heads.sentErr0.rows)
+        heads.sentErr0.forward(feat2d, xOff: 0, out: &sentHidden, outOff: 0)
+        for j in 0..<sentHidden.count { sentHidden[j] = Self.silu(sentHidden[j]) }
+        var sentLogit = [Float](repeating: 0, count: 1)
+        heads.sentErr2.forward(sentHidden, xOff: 0, out: &sentLogit, outOff: 0)
+        let sentProb = Self.sigmoid(sentLogit[0])
+
+        // Stage A.3: Early exit if sent_prob < sent_threshold
+        if sentProb < policy.sentThreshold {
+            return ByakaranIdResult(
+                outIds: stripSpecialIds(srcIds),
+                sentProb: sentProb,
+                maxTokProb: 0,
+                tokErrProbs: [],
+                stepPCopy: [],
+                stepTop1Margin: [],
+                earlyExit: true,
+                passes: 1
+            )
+        }
+
+        // Stage A.4: Per-token tagger with margin gate
+        let spanMargin = policy.spanMargin ?? Self.defaultSpanMargin
+        var predTags = [Int](repeating: Self.tagKeep, count: l)
+        var tagHidden = [Float](repeating: 0, count: heads.tagHead0.rows)
+        var tagLogits = [Float](repeating: 0, count: Self.numTags)
+        var logP = [Float](repeating: 0, count: Self.numTags)
+        var tokErrProbs: [Float] = []
+        tokErrProbs.reserveCapacity(l)
+        var maxTokProb: Float = 0
+
+        for t in 0..<l {
+            heads.tagHead0.forward(enc, xOff: t * d, out: &tagHidden, outOff: 0)
+            for j in 0..<tagHidden.count { tagHidden[j] = Self.silu(tagHidden[j]) }
+            heads.tagHead2.forward(tagHidden, xOff: 0, out: &tagLogits, outOff: 0)
+            Self.logSoftmax(tagLogits, out: &logP, len: Self.numTags)
+
+            var bestC = 1
+            var bestLogP = logP[1]
+            for c in 2..<Self.numTags {
+                if logP[c] > bestLogP {
+                    bestLogP = logP[c]
+                    bestC = c
+                }
+            }
+            let margin = bestLogP - logP[Self.tagKeep]
+            predTags[t] = (margin > spanMargin) ? bestC : Self.tagKeep
+
+            let id = srcIds[t]
+            if id != cfg.padId && id != cfg.bosId && id != cfg.eosId {
+                let pErr = max(0.0, min(1.0, Float(1.0 - exp(Double(logP[Self.tagKeep])))))
+                tokErrProbs.append(pErr)
+                if pErr > maxTokProb { maxTokProb = pErr }
+            }
+        }
+
+        // Stage A.5: Boundary clamp
+        Self.clampBoundaryTags(&predTags, srcIds: srcIds, padId: cfg.padId)
+
+        // Stage A.6: Extract infill spans
+        let spans = Self.extractSpansFromTags(predTags)
+        var hasDeletes = false
+        if l > 2 {
+            for i in 1..<(l - 1) where predTags[i] == Self.tagDelete {
+                hasDeletes = true
+                break
+            }
+        }
+
+        if spans.isEmpty && !hasDeletes {
+            return ByakaranIdResult(
+                outIds: stripSpecialIds(srcIds),
+                sentProb: sentProb,
+                maxTokProb: maxTokProb,
+                tokErrProbs: tokErrProbs,
+                stepPCopy: [],
+                stepTop1Margin: [],
+                earlyExit: true,
+                passes: 1
+            )
+        }
+
+        // Stage B: Local span infill micro-decoder
+        let replacements: [Int: [Int]]
+        if !spans.isEmpty {
+            let maxSpanTokens = min(cfg.maxLen, max(1, policy.maxSpanTokens ?? Self.defaultMaxSpanTokens))
+            replacements = decodeSpansV2(srcIds: srcIds, enc: enc, spans: spans, heads: heads, maxSpanTokens: maxSpanTokens)
+        } else {
+            replacements = [:]
+        }
+
+        let outIds = Self.applySpanEdits(srcIds: srcIds, predTags: predTags, replacements: replacements, padId: cfg.padId)
+        return ByakaranIdResult(
+            outIds: outIds,
+            sentProb: sentProb,
+            maxTokProb: maxTokProb,
+            tokErrProbs: tokErrProbs,
+            stepPCopy: [],
+            stepTop1Margin: [],
+            earlyExit: false,
+            passes: 1
+        )
+    }
+
+    private func decodeSpansV2(
+        srcIds: [Int],
+        enc: [Float],
+        spans: [ByakaranSpanEdit],
+        heads: V2Heads,
+        maxSpanTokens: Int
+    ) -> [Int: [Int]] {
+        let cfg = file.header.config
+        let l = srcIds.count
+        let d = cfg.d
+        let vSize = cfg.vocabSize
+        let nHeads = cfg.nHeads
+        let nKv = cfg.nKvHeads
+        let headDim = cfg.headDim
+        let kvDim = cfg.kvDim
+        let decFf = cfg.dDecFf
+        let headsPerKv = nHeads / nKv
+        let invScale = 1.0 / sqrt(Float(headDim))
+
+        // Precompute cross-attention K/V once per decoder layer
+        var crossK = Array(repeating: [Float](repeating: 0, count: l * kvDim), count: cfg.nDec)
+        var crossV = Array(repeating: [Float](repeating: 0, count: l * kvDim), count: cfg.nDec)
+        for li in 0..<cfg.nDec {
+            let layer = decLayers[li]
+            for t in 0..<l {
+                linearQ(layer.crossK, enc, t * d, &crossK[li], t * kvDim)
+                linearQ(layer.crossV, enc, t * d, &crossV[li], t * kvDim)
+            }
+        }
+
+        var selfK = Array(repeating: [Float](repeating: 0, count: maxSpanTokens * kvDim), count: cfg.nDec)
+        var selfV = Array(repeating: [Float](repeating: 0, count: maxSpanTokens * kvDim), count: cfg.nDec)
+
+        var spanFeat = [Float](repeating: 0, count: 5 * d)
+        var spanProjOut = [Float](repeating: 0, count: d)
+        var cond = [Float](repeating: 0, count: d)
+        var x = [Float](repeating: 0, count: d)
+        var norm = [Float](repeating: 0, count: d)
+        var q = [Float](repeating: 0, count: d)
+        var attnOut = [Float](repeating: 0, count: d)
+        var projOut = [Float](repeating: 0, count: d)
+        var selfScores = [Float](repeating: 0, count: maxSpanTokens)
+        var crossScores = [Float](repeating: 0, count: l)
+        var ffn12 = [Float](repeating: 0, count: 2 * decFf)
+        var ffnAct = [Float](repeating: 0, count: decFf)
+        var logits = [Float](repeating: 0, count: vSize)
+
+        var replacements: [Int: [Int]] = [:]
+        replacements.reserveCapacity(spans.count)
+
+        for span in spans {
+            let sIdx = max(0, min(l - 1, span.start))
+            let eLast = max(0, min(l - 1, span.end - 1))
+            let lIdxPos = max(0, min(l - 1, span.start - 1))
+            let rIdx = max(0, min(l - 1, span.end))
+
+            for j in 0..<d {
+                spanFeat[j] = enc[sIdx * d + j]
+                spanFeat[d + j] = enc[eLast * d + j]
+                spanFeat[2 * d + j] = 0
+                spanFeat[3 * d + j] = enc[lIdxPos * d + j]
+                spanFeat[4 * d + j] = enc[rIdx * d + j]
+            }
+            let spanEndClamped = min(l, span.end)
+            let spanStartClamped = max(0, min(spanEndClamped, span.start))
+            if spanStartClamped < spanEndClamped {
+                for t in spanStartClamped..<spanEndClamped {
+                    let hOff = t * d
+                    for j in 0..<d { spanFeat[2 * d + j] += enc[hOff + j] }
+                }
+                let invC = 1.0 / Float(spanEndClamped - spanStartClamped)
+                for j in 0..<d { spanFeat[2 * d + j] *= invC }
+            } else {
+                for j in 0..<d { spanFeat[2 * d + j] = enc[sIdx * d + j] }
+            }
+
+            linearQ(heads.spanProj, spanFeat, 0, &spanProjOut, 0)
+            let opOff = max(0, min(Self.numTags - 1, span.op)) * d
+            for j in 0..<d {
+                spanProjOut[j] += (heads.spanProjBias?[j] ?? 0) + heads.spanOpEmb[opOff + j]
+            }
+            Self.rmsnorm(spanProjOut, 0, heads.spanNorm, &cond, 0, d)
+
+            var generated: [Int] = []
+            generated.reserveCapacity(maxSpanTokens)
+            var prevTok = cfg.bosId
+
+            for step in 0..<maxSpanTokens {
+                if step == 0 {
+                    for j in 0..<d { x[j] = cond[j] }
+                } else {
+                    lookupEmb(prevTok, &x, 0)
+                }
+
+                for li in 0..<cfg.nDec {
+                    let layer = decLayers[li]
+                    // (a) Causal self-attention with RoPE at pos = step
+                    Self.rmsnorm(x, 0, layer.n1, &norm, 0, d)
+                    linearQ(layer.selfQ, norm, 0, &q, 0)
+                    linearQ(layer.selfK, norm, 0, &selfK[li], step * kvDim)
+                    linearQ(layer.selfV, norm, 0, &selfV[li], step * kvDim)
+                    for hi in 0..<nHeads { applyRope(&q, hi * headDim, step) }
+                    for kvi in 0..<nKv { applyRope(&selfK[li], step * kvDim + kvi * headDim, step) }
+
+                    for i in 0..<d { attnOut[i] = 0 }
+                    let seqLen = step + 1
+                    for hi in 0..<nHeads {
+                        let kvi = hi / headsPerKv
+                        let qOff = hi * headDim
+                        for u in 0..<seqLen {
+                            let kOff = u * kvDim + kvi * headDim
+                            var dot: Float = 0
+                            for j in 0..<headDim { dot += q[qOff + j] * selfK[li][kOff + j] }
+                            selfScores[u] = dot * invScale
+                        }
+                        Self.softmaxInplace(&selfScores, seqLen)
+                        for u in 0..<seqLen {
+                            let p = selfScores[u]
+                            let vOff = u * kvDim + kvi * headDim
+                            for j in 0..<headDim { attnOut[qOff + j] += p * selfV[li][vOff + j] }
+                        }
+                    }
+                    linearQ(layer.selfO, attnOut, 0, &projOut, 0)
+                    for j in 0..<d { x[j] += projOut[j] }
+
+                    // (b) Cross-attention (no RoPE, cached K/V)
+                    Self.rmsnorm(x, 0, layer.n2, &norm, 0, d)
+                    linearQ(layer.crossQ, norm, 0, &q, 0)
+                    for i in 0..<d { attnOut[i] = 0 }
+                    for hi in 0..<nHeads {
+                        let kvi = hi / headsPerKv
+                        let qOff = hi * headDim
+                        for u in 0..<l {
+                            if srcIds[u] == cfg.padId {
+                                crossScores[u] = -Float.infinity
+                            } else {
+                                let kOff = u * kvDim + kvi * headDim
+                                var dot: Float = 0
+                                for j in 0..<headDim { dot += q[qOff + j] * crossK[li][kOff + j] }
+                                crossScores[u] = dot * invScale
+                            }
+                        }
+                        Self.softmaxInplace(&crossScores, l)
+                        for u in 0..<l {
+                            let p = crossScores[u]
+                            let vOff = u * kvDim + kvi * headDim
+                            for j in 0..<headDim { attnOut[qOff + j] += p * crossV[li][vOff + j] }
+                        }
+                    }
+                    linearQ(layer.crossO, attnOut, 0, &projOut, 0)
+                    for j in 0..<d { x[j] += projOut[j] }
+
+                    // (c) SwiGLU FFN
+                    Self.rmsnorm(x, 0, layer.n3, &norm, 0, d)
+                    linearQ(layer.w12, norm, 0, &ffn12, 0)
+                    for j in 0..<decFf { ffnAct[j] = Self.silu(ffn12[j]) * ffn12[decFf + j] }
+                    linearQ(layer.w3, ffnAct, 0, &projOut, 0)
+                    for j in 0..<d { x[j] += projOut[j] }
+                }
+
+                Self.rmsnorm(x, 0, decNorm, &norm, 0, d)
+                linearQ(tokEmb, norm, 0, &logits, 0)
+
+                if cfg.padId >= 0 && cfg.padId < vSize { logits[cfg.padId] = -1e4 }
+                if cfg.bosId >= 0 && cfg.bosId < vSize { logits[cfg.bosId] = -1e4 }
+                if step == 0 && cfg.eosId >= 0 && cfg.eosId < vSize { logits[cfg.eosId] = -1e4 }
+
+                var bestId = 0
+                var bestLogit = -Float.infinity
+                for idx in 0..<vSize {
+                    let val = logits[idx]
+                    if val > bestLogit {
+                        bestLogit = val
+                        bestId = idx
+                    }
+                }
+                if bestId == cfg.eosId { break }
+                generated.append(bestId)
+                prevTok = bestId
+            }
+
+            replacements[(span.op << 24) | span.start] = generated
+        }
+
+        return replacements
     }
 
     // MARK: - Math helpers
@@ -1130,6 +1857,11 @@ public final class ByakaranModel: @unchecked Sendable {
         guard len > 0 else { return }
         var m = x[0]
         for i in 1..<len { if x[i] > m { m = x[i] } }
+        guard m.isFinite else {
+            let u = 1.0 / Float(len)
+            for i in 0..<len { x[i] = u }
+            return
+        }
         var sum: Float = 0
         for i in 0..<len {
             let e = exp(x[i] - m)
@@ -1138,6 +1870,25 @@ public final class ByakaranModel: @unchecked Sendable {
         }
         let inv = sum > 0 ? 1.0 / sum : 0
         for i in 0..<len { x[i] *= inv }
+    }
+
+    private static func logSoftmax(_ logits: [Float], out: inout [Float], len: Int) {
+        guard len > 0 else { return }
+        var m = logits[0]
+        for i in 1..<len { if logits[i] > m { m = logits[i] } }
+        guard m.isFinite else {
+            let u = -Float(log(Double(len)))
+            for i in 0..<len { out[i] = u }
+            return
+        }
+        var sumExp: Double = 0
+        for i in 0..<len {
+            sumExp += exp(Double(logits[i] - m))
+        }
+        let logZ = Double(m) + log(sumExp)
+        for i in 0..<len {
+            out[i] = Float(Double(logits[i]) - logZ)
+        }
     }
 
     private func linearQ(_ w: QuantWeight, _ x: [Float], _ xOff: Int, _ out: inout [Float], _ outOff: Int) {
@@ -1204,10 +1955,14 @@ public final class ByakaranModel: @unchecked Sendable {
                     let kvi = hi / headsPerKv
                     let qOff = t * d + hi * headDim
                     for u in 0..<s {
-                        let kOff = u * kvDim + kvi * headDim
-                        var dot: Float = 0
-                        for j in 0..<headDim { dot += q[qOff + j] * k[kOff + j] }
-                        scores[u] = dot * invScale
+                        if srcIds[u] == cfg.padId {
+                            scores[u] = -Float.infinity
+                        } else {
+                            let kOff = u * kvDim + kvi * headDim
+                            var dot: Float = 0
+                            for j in 0..<headDim { dot += q[qOff + j] * k[kOff + j] }
+                            scores[u] = dot * invScale
+                        }
                     }
                     Self.softmaxInplace(&scores, s)
                     let outHeadOff = hi * headDim
@@ -1240,6 +1995,7 @@ public final class ByakaranModel: @unchecked Sendable {
     // MARK: - Dual-head error detector
 
     private func detectErrors(enc: [Float], srcIds: [Int]) -> (Float, Float, [Float]) {
+        guard let heads = v1Heads else { return (0, 0, []) }
         let cfg = file.header.config
         let s = srcIds.count
         let d = cfg.d
@@ -1254,7 +2010,7 @@ public final class ByakaranModel: @unchecked Sendable {
 
         for t in 0..<s {
             let id = srcIds[t]
-            tokErrHead.forward(enc, xOff: t * d, out: &single, outOff: 0)
+            heads.tokErrHead.forward(enc, xOff: t * d, out: &single, outOff: 0)
             let logit = single[0]
             tokLogits[t] = logit
             if id != cfg.padId {
@@ -1305,11 +2061,11 @@ public final class ByakaranModel: @unchecked Sendable {
             feat[2 * d + j] = errPool[j]
         }
 
-        var hidden = [Float](repeating: 0, count: sentErr0.rows)
-        sentErr0.forward(feat, xOff: 0, out: &hidden, outOff: 0)
+        var hidden = [Float](repeating: 0, count: heads.sentErr0.rows)
+        heads.sentErr0.forward(feat, xOff: 0, out: &hidden, outOff: 0)
         for j in 0..<hidden.count { hidden[j] = Self.silu(hidden[j]) }
         var sentLogit = [Float](repeating: 0, count: 1)
-        sentErr2.forward(hidden, xOff: 0, out: &sentLogit, outOff: 0)
+        heads.sentErr2.forward(hidden, xOff: 0, out: &sentLogit, outOff: 0)
         return (Self.sigmoid(sentLogit[0]), maxTok, tokProbs)
     }
 
@@ -1322,6 +2078,9 @@ public final class ByakaranModel: @unchecked Sendable {
     }
 
     private func decodeGreedy(enc: [Float], srcIds: [Int], maxNewTokens: Int) -> DecodeOut {
+        guard let heads = v1Heads else {
+            return DecodeOut(outIds: stripSpecialIds(srcIds), stepPCopy: [], stepTop1Margin: [])
+        }
         let cfg = file.header.config
         let s = srcIds.count
         let d = cfg.d
@@ -1330,7 +2089,7 @@ public final class ByakaranModel: @unchecked Sendable {
         let nKv = cfg.nKvHeads
         let headDim = cfg.headDim
         let kvDim = cfg.kvDim
-        let ff = cfg.ff
+        let ff = cfg.dDecFf
         let headsPerKv = nHeads / nKv
         let invScale = 1.0 / sqrt(Float(headDim))
         let invCopyScale = 1.0 / sqrt(Float(d))
@@ -1350,7 +2109,7 @@ public final class ByakaranModel: @unchecked Sendable {
         // Precompute copy keys
         var copyKeys = [Float](repeating: 0, count: s * d)
         for t in 0..<s {
-            copyK.forward(enc, xOff: t * d, out: &copyKeys, outOff: t * d)
+            heads.copyK.forward(enc, xOff: t * d, out: &copyKeys, outOff: t * d)
         }
 
         // Self-attention KV cache
@@ -1449,7 +2208,7 @@ public final class ByakaranModel: @unchecked Sendable {
             Self.softmaxInplace(&logits, vSize)
 
             // Pointer-Generator copy gate in f32
-            copyQ.forward(norm, xOff: 0, out: &copyQuery, outOff: 0)
+            heads.copyQ.forward(norm, xOff: 0, out: &copyQuery, outOff: 0)
             for t in 0..<s {
                 var dot: Float = 0
                 let kOff = t * d
@@ -1467,7 +2226,7 @@ public final class ByakaranModel: @unchecked Sendable {
                 gateIn[j] = norm[j]
                 gateIn[d + j] = copyCtx[j]
             }
-            copyGate.forward(gateIn, xOff: 0, out: &gateOut, outOff: 0)
+            heads.copyGate.forward(gateIn, xOff: 0, out: &gateOut, outOff: 0)
             let pCopy = Self.sigmoid(gateOut[0])
             let pGen = 1.0 - pCopy
 
@@ -1504,28 +2263,40 @@ public final class ByakaranModel: @unchecked Sendable {
     }
 }
 
-/// Builder for creating valid `.byk4` v1 binary buffers in Swift unit tests.
+/// Builder for creating valid `.byk4` (v1 or v2) binary buffers in Swift unit tests.
 public final class Byk4Builder {
     private let modelVersion: String
-    private let embQuant: Byk4DType
+    private let embQuant: Byk4DType?
     private let config: ByakaranConfig
     private let gatePolicy: ByakaranGatePolicy
     private let gatePresets: [String: ByakaranGatePolicy]
+    private let formatVersion: UInt32
+    private let arch: String?
+    private let omitBlockSize: Bool
+    private let useV2ConfigKeys: Bool
     private var tensors: [[String: Any]] = []
     private var payload = Data()
 
     public init(
         modelVersion: String = "v0.1",
-        embQuant: Byk4DType = .q8_0,
+        embQuant: Byk4DType? = .q8_0,
         config: ByakaranConfig,
         gatePolicy: ByakaranGatePolicy = ByakaranGatePolicy(mode: .sentOnly, sentThreshold: 0.35),
-        gatePresets: [String: ByakaranGatePolicy] = ByakaranModel.defaultV01GatePresets
+        gatePresets: [String: ByakaranGatePolicy] = ByakaranModel.defaultV01GatePresets,
+        formatVersion: UInt32 = Byk4File.formatVersionV1,
+        arch: String? = nil,
+        omitBlockSize: Bool = false,
+        useV2ConfigKeys: Bool? = nil
     ) {
         self.modelVersion = modelVersion
         self.embQuant = embQuant
         self.config = config
         self.gatePolicy = gatePolicy
         self.gatePresets = gatePresets
+        self.formatVersion = formatVersion
+        self.arch = arch
+        self.omitBlockSize = omitBlockSize
+        self.useV2ConfigKeys = useV2ConfigKeys ?? (formatVersion == Byk4File.formatVersionV2)
     }
 
     public func addTensor(name: String, shape: [Int], dtype: Byk4DType, data: Data) {
@@ -1535,43 +2306,82 @@ public final class Byk4Builder {
         }
         let offset = payload.count
         payload.append(data)
-        tensors.append([
+        var entry: [String: Any] = [
             "name": name,
             "shape": shape,
             "dtype": dtype.rawValue,
-            "block_size": dtype.blockSize,
             "offset": offset,
             "nbytes": data.count,
-        ])
+        ]
+        if !omitBlockSize {
+            entry["block_size"] = dtype.blockSize
+        }
+        tensors.append(entry)
     }
 
     public func finish() throws -> Data {
-        func policyDict(_ p: ByakaranGatePolicy) -> [String: Any] {
-            var d: [String: Any] = ["mode": p.mode.rawValue, "sent_threshold": p.sentThreshold]
+        func policyDict(_ p: ByakaranGatePolicy, omitMode: Bool) -> [String: Any] {
+            var d: [String: Any] = ["sent_threshold": p.sentThreshold]
+            if !omitMode { d["mode"] = p.mode.rawValue }
             if let m = p.maxTokThreshold { d["max_tok_threshold"] = m }
             if let w = p.weight { d["weight"] = w }
+            if let sm = p.spanMargin { d["span_margin"] = sm }
+            if let ms = p.maxSpanTokens { d["max_span_tokens"] = ms }
+            if let ps = p.passes { d["passes"] = ps }
             return d
         }
-        let cfgObj = try JSONSerialization.jsonObject(with: JSONEncoder().encode(config))
+        let cfgObj: [String: Any]
+        if useV2ConfigKeys {
+            var c: [String: Any] = [
+                "vocab_size": config.vocabSize,
+                "d_model": config.d,
+                "n_enc": config.nEnc,
+                "n_dec": config.nDec,
+                "n_heads": config.nHeads,
+                "n_kv_heads": config.nKvHeads,
+                "d_ff": config.ff,
+                "max_len": config.maxLen,
+                "pad_id": config.padId,
+                "bos_id": config.bosId,
+                "eos_id": config.eosId,
+            ]
+            if config.dDecFf != config.ff {
+                c["d_dec_ff"] = config.dDecFf
+            }
+            cfgObj = c
+        } else {
+            cfgObj = (try JSONSerialization.jsonObject(with: JSONEncoder().encode(config)) as? [String: Any]) ?? [:]
+        }
         var presetsDict: [String: Any] = [:]
-        for (k, v) in gatePresets { presetsDict[k] = policyDict(v) }
+        let isV2 = formatVersion == Byk4File.formatVersionV2
+        for (k, v) in gatePresets {
+            presetsDict[k] = policyDict(v, omitMode: isV2)
+        }
 
-        let headerDict: [String: Any] = [
-            "format": "byk4",
+        var headerDict: [String: Any] = [
+            "format": isV2 ? Byk4File.formatNameV2 : "byk4",
             "model_version": modelVersion,
-            "emb_quant": embQuant.rawValue,
             "weight_tying": ["lm_head.weight": "tok_emb.weight"],
             "config": cfgObj,
-            "gate_policy": policyDict(gatePolicy),
+            "gate_policy": policyDict(gatePolicy, omitMode: false),
             "gate_presets": presetsDict,
             "tensors": tensors,
         ]
+        if isV2 {
+            headerDict["format_version"] = Int(formatVersion)
+        }
+        if let arch = arch {
+            headerDict["arch"] = arch
+        }
+        if let embQuant = embQuant {
+            headerDict["emb_quant"] = embQuant.rawValue
+        }
         let headerJson = try JSONSerialization.data(withJSONObject: headerDict)
         let payloadBase = Byk4File.alignUp(12 + headerJson.count, Byk4File.alignment)
 
         var out = Data(capacity: payloadBase + payload.count)
         out.append(contentsOf: Byk4File.magic)
-        var ver = Byk4File.formatVersion.littleEndian
+        var ver = formatVersion.littleEndian
         withUnsafeBytes(of: &ver) { out.append(contentsOf: $0) }
         var hLen = UInt32(headerJson.count).littleEndian
         withUnsafeBytes(of: &hLen) { out.append(contentsOf: $0) }

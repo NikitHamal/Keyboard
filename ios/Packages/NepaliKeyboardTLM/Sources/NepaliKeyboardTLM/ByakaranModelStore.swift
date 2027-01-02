@@ -44,8 +44,8 @@ public enum ByakaranModelStore {
 
     public static let modelFileName = "byakaran_v0.1_q4_b128_embq8.byk4"
     public static let modelURL = URL(string: baseURLString + modelFileName)!
-    public static let modelSizeBytes: Int64 = 26_812_288
-    public static let modelSha256 = "1a1e99f51dd9dd9082eb9fe731a9ebdf2e1998e059a24885b192815cb502c39b"
+    public static let modelSizeBytes: Int64 = 44_315_456
+    public static let modelSha256 = "491c73e0c003b132d031dd778210bef9ced7ddbca03c30638ecd825eeef6ab3c"
 
     public static let tokenizerFileName = "tokenizer.json"
     public static let tokenizerURL = URL(string: baseURLString + tokenizerFileName)!

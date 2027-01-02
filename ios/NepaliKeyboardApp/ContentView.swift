@@ -147,7 +147,7 @@ struct ContentView: View {
                     .background(Capsule().fill(Color.teal.opacity(0.15)))
             }
 
-            Text("Download the optional on-device Nepali neural grammar & spelling model (~28 MB) and choose your correction precision preset.")
+            Text("Download the optional on-device Nepali neural grammar & spelling model (~45 MB) and choose your correction precision preset.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
 

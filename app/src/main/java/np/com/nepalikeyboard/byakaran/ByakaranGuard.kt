@@ -26,7 +26,11 @@ object ByakaranGuard {
 
     private val TRAILING_PUNCT = charArrayOf('।', ',', '?', '!', ';', ':')
 
-    fun byakaranGuard(text: String): String {
+    /**
+     * Canonical Nepali text normalization (`normalize_ne`):
+     * Unicode NFC normalize, collapse whitespace runs (`\s+` -> `" "`), and strip edges.
+     */
+    fun normalizeNe(text: String): String {
         val nfc = Normalizer.normalize(text, Normalizer.Form.NFC)
         val collapsed = StringBuilder(nfc.length)
         var inWs = false
@@ -41,6 +45,11 @@ object ByakaranGuard {
                 collapsed.append(ch)
             }
         }
+        return collapsed.toString()
+    }
+
+    fun byakaranGuard(text: String): String {
+        val collapsed = normalizeNe(text)
         if (collapsed.isEmpty()) return ""
 
         val normalized = if (collapsed[collapsed.length - 1] == '|') {
@@ -48,7 +57,7 @@ object ByakaranGuard {
             while (end > 0 && collapsed[end - 1] == '|') end--
             collapsed.substring(0, end) + "।"
         } else {
-            collapsed.toString()
+            collapsed
         }
 
         val tokens = normalized.split(' ')
