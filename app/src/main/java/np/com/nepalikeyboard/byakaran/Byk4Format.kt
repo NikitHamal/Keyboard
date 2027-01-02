@@ -12,7 +12,8 @@ enum class GateMode(val wireName: String) {
     WEIGHTED("weighted"),
     SENT_ONLY("sent_only"),
     AND_DECODE("and_decode"),
-    OR_DECODE("or_decode");
+    OR_DECODE("or_decode"),
+    SPAN_TAGGER_1PASS("span_tagger_1pass");
 
     companion object {
         fun fromWireName(name: String): GateMode = when (name) {
@@ -20,6 +21,7 @@ enum class GateMode(val wireName: String) {
             "sent_only" -> SENT_ONLY
             "and_decode" -> AND_DECODE
             "or_decode" -> OR_DECODE
+            "span_tagger_1pass" -> SPAN_TAGGER_1PASS
             else -> throw Byk4Exception("Unsupported gate mode '$name'")
         }
     }
@@ -30,9 +32,12 @@ data class GatePolicy(
     val sentThreshold: Float,
     val maxTokThreshold: Float? = null,
     val weight: Float? = null,
+    val spanMargin: Float? = null,
+    val maxSpanTokens: Int? = null,
+    val passes: Int? = null,
 ) {
     fun shouldDecode(sentProb: Float, maxTokProb: Float): Boolean = when (mode) {
-        GateMode.SENT_ONLY -> sentProb >= sentThreshold
+        GateMode.SENT_ONLY, GateMode.SPAN_TAGGER_1PASS -> sentProb >= sentThreshold
         GateMode.AND_DECODE -> {
             val tokTh = maxTokThreshold ?: 0.0f
             sentProb >= sentThreshold && maxTokProb >= tokTh
@@ -61,25 +66,25 @@ enum class EmbQuant(val wireName: String, val dtype: Byk4DType) {
     }
 }
 
-@Serializable
 data class ByakaranConfig(
-    @SerialName("vocab_size") val vocabSize: Int,
+    val vocabSize: Int,
     val d: Int,
-    @SerialName("n_enc") val nEnc: Int,
-    @SerialName("n_dec") val nDec: Int,
-    @SerialName("n_heads") val nHeads: Int,
-    @SerialName("n_kv_heads") val nKvHeads: Int,
+    val nEnc: Int,
+    val nDec: Int,
+    val nHeads: Int,
+    val nKvHeads: Int,
     val ff: Int,
-    @SerialName("max_len") val maxLen: Int,
-    @SerialName("pad_id") val padId: Int,
-    @SerialName("bos_id") val bosId: Int,
-    @SerialName("eos_id") val eosId: Int,
+    val maxLen: Int,
+    val padId: Int,
+    val bosId: Int,
+    val eosId: Int,
+    val dDecFf: Int = ff,
 ) {
     val headDim: Int get() = d / nHeads
     val kvDim: Int get() = nKvHeads * headDim
 
     fun validate() {
-        if (vocabSize <= 0 || d <= 0 || nHeads <= 0 || nKvHeads <= 0) {
+        if (vocabSize <= 0 || d <= 0 || nHeads <= 0 || nKvHeads <= 0 || ff <= 0 || dDecFf <= 0) {
             throw Byk4Exception("Byakaran config dimensions must be positive")
         }
         if (d % nHeads != 0) {
@@ -105,6 +110,8 @@ data class TensorMeta(
 
 data class Byk4Header(
     val format: String,
+    val formatVersion: Int,
+    val arch: String?,
     val modelVersion: String,
     val embQuant: EmbQuant,
     val weightTying: Map<String, String>,
@@ -115,17 +122,66 @@ data class Byk4Header(
 )
 
 @Serializable
+private data class WireByakaranConfig(
+    @SerialName("vocab_size") val vocabSize: Int,
+    val d: Int? = null,
+    @SerialName("d_model") val dModel: Int? = null,
+    @SerialName("n_enc") val nEnc: Int,
+    @SerialName("n_dec") val nDec: Int,
+    @SerialName("n_heads") val nHeads: Int,
+    @SerialName("n_kv_heads") val nKvHeads: Int,
+    val ff: Int? = null,
+    @SerialName("d_ff") val dFf: Int? = null,
+    @SerialName("d_dec_ff") val dDecFf: Int? = null,
+    @SerialName("max_len") val maxLen: Int,
+    @SerialName("pad_id") val padId: Int,
+    @SerialName("bos_id") val bosId: Int,
+    @SerialName("eos_id") val eosId: Int,
+) {
+    fun toDomain(): ByakaranConfig {
+        val resolvedD = dModel ?: d ?: throw Byk4Exception("Missing config 'd' / 'd_model'")
+        val resolvedFf = dFf ?: ff ?: throw Byk4Exception("Missing config 'ff' / 'd_ff'")
+        val resolvedDecFf = dDecFf ?: resolvedFf
+        return ByakaranConfig(
+            vocabSize = vocabSize,
+            d = resolvedD,
+            nEnc = nEnc,
+            nDec = nDec,
+            nHeads = nHeads,
+            nKvHeads = nKvHeads,
+            ff = resolvedFf,
+            maxLen = maxLen,
+            padId = padId,
+            bosId = bosId,
+            eosId = eosId,
+            dDecFf = resolvedDecFf,
+        )
+    }
+}
+
+@Serializable
 private data class WireGatePolicy(
-    val mode: String,
+    val mode: String? = null,
+    @SerialName("default_preset") val defaultPreset: String? = null,
     @SerialName("sent_threshold") val sentThreshold: Float,
     @SerialName("max_tok_threshold") val maxTokThreshold: Float? = null,
     val weight: Float? = null,
+    @SerialName("span_margin") val spanMargin: Float? = null,
+    @SerialName("max_span_tokens") val maxSpanTokens: Int? = null,
+    val passes: Int? = null,
 ) {
-    fun toDomain(): GatePolicy = GatePolicy(
-        mode = GateMode.fromWireName(mode),
+    fun toDomain(
+        defaultMode: GateMode,
+        defaultMaxSpanTokens: Int? = null,
+        defaultPasses: Int? = null,
+    ): GatePolicy = GatePolicy(
+        mode = mode?.let { GateMode.fromWireName(it) } ?: defaultMode,
         sentThreshold = sentThreshold,
         maxTokThreshold = maxTokThreshold,
         weight = weight,
+        spanMargin = spanMargin,
+        maxSpanTokens = maxSpanTokens ?: defaultMaxSpanTokens,
+        passes = passes ?: defaultPasses,
     )
 }
 
@@ -134,7 +190,7 @@ private data class WireTensorMeta(
     val name: String,
     val shape: List<Int>,
     val dtype: String,
-    @SerialName("block_size") val blockSize: Int,
+    @SerialName("block_size") val blockSize: Int? = null,
     val offset: Int,
     val nbytes: Int,
 )
@@ -142,17 +198,19 @@ private data class WireTensorMeta(
 @Serializable
 private data class WireByk4Header(
     val format: String,
-    @SerialName("model_version") val modelVersion: String,
-    @SerialName("emb_quant") val embQuant: String,
+    @SerialName("format_version") val formatVersion: Int? = null,
+    val arch: String? = null,
+    @SerialName("model_version") val modelVersion: String = "v0.1",
+    @SerialName("emb_quant") val embQuant: String? = null,
     @SerialName("weight_tying") val weightTying: Map<String, String> = emptyMap(),
-    val config: ByakaranConfig,
+    val config: WireByakaranConfig,
     @SerialName("gate_policy") val gatePolicy: WireGatePolicy,
     @SerialName("gate_presets") val gatePresets: Map<String, WireGatePolicy> = emptyMap(),
     val tensors: List<WireTensorMeta>,
 )
 
 /**
- * Zero-copy view of a parsed `.byk4` v1 binary file backed by a byte array.
+ * Zero-copy view of a parsed `.byk4` (v1 or v2) binary file backed by a byte array.
  */
 class Byk4File private constructor(
     val header: Byk4Header,
@@ -170,10 +228,17 @@ class Byk4File private constructor(
     companion object {
         val MAGIC = byteArrayOf('B'.code.toByte(), 'Y'.code.toByte(), 'K'.code.toByte(), '4'.code.toByte())
         const val FORMAT_VERSION = 1
+        const val FORMAT_VERSION_V1 = 1
+        const val FORMAT_VERSION_V2 = 2
         const val FORMAT_NAME = "byakaran_q4_b128_v1"
+        const val FORMAT_NAME_V1 = "byakaran_q4_b128_v1"
+        const val FORMAT_NAME_V2 = "byakaran_span_q4_b128_v2"
         const val ALIGNMENT = 32
 
-        private val json = Json { ignoreUnknownKeys = true }
+        private val json = Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = false
+        }
 
         fun alignUp(value: Int, align: Int = ALIGNMENT): Int =
             ((value + align - 1) / align) * align
@@ -195,8 +260,8 @@ class Byk4File private constructor(
                 }
             }
             val version = readU32Le(bytes, 4).toInt()
-            if (version != FORMAT_VERSION) {
-                throw Byk4Exception("Unsupported byk4 format_version: $version (expected $FORMAT_VERSION)")
+            if (version != FORMAT_VERSION_V1 && version != FORMAT_VERSION_V2) {
+                throw Byk4Exception("Unsupported byk4 format_version: $version (expected $FORMAT_VERSION_V1 or $FORMAT_VERSION_V2)")
             }
             val headerLen = readU32Le(bytes, 8).toInt()
             if (headerLen < 0 || 12L + headerLen.toLong() > bytes.size.toLong()) {
@@ -210,10 +275,12 @@ class Byk4File private constructor(
                 throw Byk4Exception("Invalid byk4 header JSON: ${e.message}", e)
             }
 
-            if (wire.format != FORMAT_NAME) {
-                throw Byk4Exception("Unsupported byk4 format '${wire.format}' (expected '$FORMAT_NAME')")
+            val expectedFormat = if (version == FORMAT_VERSION_V2) FORMAT_NAME_V2 else FORMAT_NAME_V1
+            if (wire.format != expectedFormat) {
+                throw Byk4Exception("Unsupported byk4 format '${wire.format}' (expected '$expectedFormat')")
             }
-            wire.config.validate()
+            val domainConfig = wire.config.toDomain()
+            domainConfig.validate()
 
             val payloadBaseOffset = alignUp(headerEnd, ALIGNMENT)
             if (bytes.size < payloadBaseOffset) {
@@ -228,12 +295,13 @@ class Byk4File private constructor(
                 if (wt.offset < 0 || wt.nbytes < 0 || end > bytes.size.toLong()) {
                     throw Byk4Exception("Tensor '${wt.name}' exceeds file bounds ($end > ${bytes.size})")
                 }
+                val dtype = Byk4DType.fromWireName(wt.dtype)
                 tensors.add(
                     TensorMeta(
                         name = wt.name,
                         shape = wt.shape.toIntArray(),
-                        dtype = Byk4DType.fromWireName(wt.dtype),
-                        blockSize = wt.blockSize,
+                        dtype = dtype,
+                        blockSize = wt.blockSize ?: dtype.blockSize,
                         offset = wt.offset,
                         nbytes = wt.nbytes,
                     ),
@@ -241,14 +309,30 @@ class Byk4File private constructor(
                 index[wt.name] = i
             }
 
+            val defaultMode = if (version == FORMAT_VERSION_V2) GateMode.SPAN_TAGGER_1PASS else GateMode.SENT_ONLY
+            val gatePolicy = wire.gatePolicy.toDomain(
+                defaultMode = defaultMode,
+                defaultMaxSpanTokens = if (version == FORMAT_VERSION_V2) 8 else null,
+                defaultPasses = if (version == FORMAT_VERSION_V2) 1 else null,
+            )
+            val gatePresets = wire.gatePresets.mapValues { (_, preset) ->
+                preset.toDomain(
+                    defaultMode = gatePolicy.mode,
+                    defaultMaxSpanTokens = gatePolicy.maxSpanTokens,
+                    defaultPasses = gatePolicy.passes,
+                )
+            }
+
             val header = Byk4Header(
                 format = wire.format,
+                formatVersion = version,
+                arch = wire.arch,
                 modelVersion = wire.modelVersion,
-                embQuant = EmbQuant.fromWireName(wire.embQuant),
+                embQuant = EmbQuant.fromWireName(wire.embQuant ?: EmbQuant.Q8_0.wireName),
                 weightTying = wire.weightTying,
-                config = wire.config,
-                gatePolicy = wire.gatePolicy.toDomain(),
-                gatePresets = wire.gatePresets.mapValues { it.value.toDomain() },
+                config = domainConfig,
+                gatePolicy = gatePolicy,
+                gatePresets = gatePresets,
                 tensors = tensors,
             )
             return Byk4File(header, payloadBaseOffset, bytes, index)
@@ -256,13 +340,17 @@ class Byk4File private constructor(
     }
 }
 
-/** Builder for creating valid `.byk4` v1 binary buffers (used in unit tests). */
+/** Builder for creating valid `.byk4` (v1 or v2) binary buffers (used in unit tests). */
 internal class Byk4Builder(
     private val modelVersion: String,
-    private val embQuant: EmbQuant,
+    private val embQuant: EmbQuant?,
     private val config: ByakaranConfig,
     private val gatePolicy: GatePolicy,
     private val gatePresets: Map<String, GatePolicy>,
+    private val formatVersion: Int = Byk4File.FORMAT_VERSION_V1,
+    private val arch: String? = null,
+    private val omitBlockSize: Boolean = false,
+    private val useV2ConfigKeys: Boolean = formatVersion == Byk4File.FORMAT_VERSION_V2,
 ) {
     private val tensors = ArrayList<WireTensorMeta>()
     private val payload = ByteArrayOutputStream()
@@ -277,7 +365,7 @@ internal class Byk4Builder(
                 name = name,
                 shape = shape,
                 dtype = dtype.wireName,
-                blockSize = dtype.blockSize,
+                blockSize = if (omitBlockSize) null else dtype.blockSize,
                 offset = offset,
                 nbytes = data.size,
             ),
@@ -285,35 +373,78 @@ internal class Byk4Builder(
     }
 
     fun finish(): ByteArray {
+        val formatName = if (formatVersion == Byk4File.FORMAT_VERSION_V2) {
+            Byk4File.FORMAT_NAME_V2
+        } else {
+            Byk4File.FORMAT_NAME_V1
+        }
+        val wireConfig = if (useV2ConfigKeys) {
+            WireByakaranConfig(
+                vocabSize = config.vocabSize,
+                dModel = config.d,
+                nEnc = config.nEnc,
+                nDec = config.nDec,
+                nHeads = config.nHeads,
+                nKvHeads = config.nKvHeads,
+                dFf = config.ff,
+                dDecFf = if (config.dDecFf != config.ff) config.dDecFf else null,
+                maxLen = config.maxLen,
+                padId = config.padId,
+                bosId = config.bosId,
+                eosId = config.eosId,
+            )
+        } else {
+            WireByakaranConfig(
+                vocabSize = config.vocabSize,
+                d = config.d,
+                nEnc = config.nEnc,
+                nDec = config.nDec,
+                nHeads = config.nHeads,
+                nKvHeads = config.nKvHeads,
+                ff = config.ff,
+                maxLen = config.maxLen,
+                padId = config.padId,
+                bosId = config.bosId,
+                eosId = config.eosId,
+            )
+        }
         val wireHeader = WireByk4Header(
-            format = Byk4File.FORMAT_NAME,
+            format = formatName,
+            formatVersion = if (formatVersion == Byk4File.FORMAT_VERSION_V2) formatVersion else null,
+            arch = arch,
             modelVersion = modelVersion,
-            embQuant = embQuant.wireName,
+            embQuant = embQuant?.wireName,
             weightTying = mapOf("lm_head.weight" to "tok_emb.weight"),
-            config = config,
-            gatePolicy = gatePolicy.toWire(),
-            gatePresets = gatePresets.mapValues { it.value.toWire() },
+            config = wireConfig,
+            gatePolicy = gatePolicy.toWire(omitMode = false),
+            gatePresets = gatePresets.mapValues {
+                it.value.toWire(omitMode = formatVersion == Byk4File.FORMAT_VERSION_V2)
+            },
             tensors = tensors,
         )
-        val headerJson = Json.encodeToString(wireHeader).toByteArray(Charsets.UTF_8)
+        val encoder = Json { encodeDefaults = false }
+        val headerJson = encoder.encodeToString(wireHeader).toByteArray(Charsets.UTF_8)
         val headerLen = headerJson.size
         val payloadBase = Byk4File.alignUp(12 + headerLen, Byk4File.ALIGNMENT)
         val payloadBytes = payload.toByteArray()
 
         val out = ByteArray(payloadBase + payloadBytes.size)
         System.arraycopy(Byk4File.MAGIC, 0, out, 0, 4)
-        writeU32Le(out, 4, Byk4File.FORMAT_VERSION)
+        writeU32Le(out, 4, formatVersion)
         writeU32Le(out, 8, headerLen)
         System.arraycopy(headerJson, 0, out, 12, headerLen)
         System.arraycopy(payloadBytes, 0, out, payloadBase, payloadBytes.size)
         return out
     }
 
-    private fun GatePolicy.toWire() = WireGatePolicy(
-        mode = mode.wireName,
+    private fun GatePolicy.toWire(omitMode: Boolean) = WireGatePolicy(
+        mode = if (omitMode) null else mode.wireName,
         sentThreshold = sentThreshold,
         maxTokThreshold = maxTokThreshold,
         weight = weight,
+        spanMargin = spanMargin,
+        maxSpanTokens = maxSpanTokens,
+        passes = passes,
     )
 
     private fun writeU32Le(dst: ByteArray, off: Int, value: Int) {

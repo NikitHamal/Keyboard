@@ -16,7 +16,9 @@ public enum ByakaranGuard {
 
     private static let trailingPunctScalars: Set<Unicode.Scalar> = Set("।,?!;:".unicodeScalars)
 
-    public static func byakaranGuard(_ text: String) -> String {
+    /// Canonical Nepali text normalization (`normalize_ne`):
+    /// Unicode NFC normalize, collapse whitespace runs (`\s+` -> `" "`), and strip edges.
+    public static func normalizeNe(_ text: String) -> String {
         let nfc = text.precomposedStringWithCanonicalMapping
         var collapsed = ""
         collapsed.reserveCapacity(nfc.count)
@@ -34,6 +36,11 @@ public enum ByakaranGuard {
                 collapsed.append(ch)
             }
         }
+        return collapsed
+    }
+
+    public static func byakaranGuard(_ text: String) -> String {
+        let collapsed = normalizeNe(text)
         guard !collapsed.isEmpty else { return "" }
 
         let normalized: String

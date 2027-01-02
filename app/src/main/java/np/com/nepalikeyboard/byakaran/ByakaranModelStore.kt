@@ -42,8 +42,8 @@ object ByakaranModelStore {
 
     const val MODEL_FILE = "byakaran_v0.1_q4_b128_embq8.byk4"
     const val MODEL_URL = "${BASE_URL}$MODEL_FILE"
-    const val MODEL_SIZE_BYTES = 26_812_288L
-    const val MODEL_SHA256 = "1a1e99f51dd9dd9082eb9fe731a9ebdf2e1998e059a24885b192815cb502c39b"
+    const val MODEL_SIZE_BYTES = 44_315_456L
+    const val MODEL_SHA256 = "491c73e0c003b132d031dd778210bef9ced7ddbca03c30638ecd825eeef6ab3c"
 
     const val TOKENIZER_FILE = "tokenizer.json"
     const val TOKENIZER_URL = "${BASE_URL}$TOKENIZER_FILE"

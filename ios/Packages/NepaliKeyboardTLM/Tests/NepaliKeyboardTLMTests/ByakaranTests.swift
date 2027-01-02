@@ -214,6 +214,232 @@ final class ByakaranTests: XCTestCase {
         XCTAssertEqual(service.fixText("विध्यार्थी  परिक्षा|"), "विद्यार्थी परीक्षा।")
     }
 
+    func testByk4V2HeaderParsingWithAliasesAndOmittedFields() throws {
+        let cfg = ByakaranConfig(
+            vocabSize: 16, d: 16, nEnc: 1, nDec: 1,
+            nHeads: 4, nKvHeads: 2, ff: 32, maxLen: 32,
+            padId: 0, bosId: 2, eosId: 3, dDecFf: 24
+        )
+        let raw = try buildSyntheticV2ModelData(
+            cfg: cfg,
+            omitEmbQuant: true,
+            omitBlockSize: true
+        )
+        let parsed = try Byk4File.fromData(raw)
+        XCTAssertEqual(parsed.header.formatVersion, Int(Byk4File.formatVersionV2))
+        XCTAssertEqual(parsed.header.format, Byk4File.formatNameV2)
+        XCTAssertEqual(parsed.header.arch, "ByakaranSpan")
+        XCTAssertEqual(parsed.header.modelVersion, "v0.1")
+        XCTAssertEqual(parsed.header.embQuant, .q8_0)
+        XCTAssertEqual(parsed.header.config.d, 16)
+        XCTAssertEqual(parsed.header.config.ff, 32)
+        XCTAssertEqual(parsed.header.config.dDecFf, 24)
+        XCTAssertEqual(parsed.header.config.kvDim, 8)
+        XCTAssertEqual(parsed.header.gatePolicy.mode, .spanTagger1Pass)
+        XCTAssertEqual(parsed.header.gatePolicy.sentThreshold, 0.7, accuracy: 1e-6)
+        XCTAssertEqual(parsed.header.gatePolicy.spanMargin ?? -1, 2.0, accuracy: 1e-6)
+        XCTAssertEqual(parsed.header.gatePolicy.maxSpanTokens, 8)
+        XCTAssertEqual(parsed.header.gatePolicy.passes, 1)
+
+        // Omitted block_size defaults from dtype
+        XCTAssertEqual(try parsed.requireTensorMeta("tok_emb.weight").blockSize, 32)
+        XCTAssertEqual(try parsed.requireTensorMeta("enc_layers.0.attn.q_proj.weight").blockSize, 128)
+        XCTAssertEqual(try parsed.requireTensorMeta("enc_layers.0.attn.k_proj.weight").blockSize, 1)
+        XCTAssertEqual(try parsed.requireTensorMeta("enc_layers.0.attn.k_proj.weight").dtype, .fp16)
+        XCTAssertEqual(try parsed.requireTensorMeta("enc_layers.0.attn.v_proj.weight").dtype, .fp16)
+
+        // Omitted mode in v2 gate_presets inherits span_tagger_1pass
+        let ultra = try XCTUnwrap(parsed.header.gatePresets["ultra_safe_97"])
+        XCTAssertEqual(ultra.mode, .spanTagger1Pass)
+        XCTAssertEqual(ultra.sentThreshold, 0.92, accuracy: 1e-6)
+        XCTAssertEqual(ultra.spanMargin ?? -1, 4.0, accuracy: 1e-6)
+        XCTAssertEqual(ultra.maxSpanTokens, 8)
+    }
+
+    func testExtractSpansAndApplySpanEditsAllTagsAndBoundaryClamp() {
+        let src = [2, 10, 11, 12, 13, 14, 15, 3]
+        var tags = [3, 1, 2, 3, 4, 2, 0, 1]
+        ByakaranModel.clampBoundaryTags(&tags, srcIds: src, padId: 0)
+        XCTAssertEqual(tags[0], ByakaranModel.tagKeep)
+        XCTAssertEqual(tags[7], ByakaranModel.tagKeep)
+
+        let spans = ByakaranModel.extractSpansFromTags(tags)
+        XCTAssertEqual(spans, [
+            ByakaranSpanEdit(op: ByakaranModel.tagReplaceB, start: 1, end: 3),
+            ByakaranSpanEdit(op: ByakaranModel.tagInsertAfter, start: 4, end: 5),
+            ByakaranSpanEdit(op: ByakaranModel.tagReplaceB, start: 5, end: 6),
+        ])
+
+        let replacements: [Int: [Int]] = [
+            (ByakaranModel.tagReplaceB << 24) | 1: [20, 21],
+            (ByakaranModel.tagInsertAfter << 24) | 4: [30],
+            (ByakaranModel.tagReplaceB << 24) | 5: [], // empty fallback -> keep src[5] = 14
+        ]
+        let edited = ByakaranModel.applySpanEdits(srcIds: src, predTags: tags, replacements: replacements, padId: 0)
+        XCTAssertEqual(edited, [20, 21, 13, 30, 14, 15])
+
+        // Boundary INSERT_AFTER at index 0 (after BOS) is preserved and inserts at start without emitting BOS
+        let bosInsertSrc = [2, 10, 3]
+        var bosInsertTags = [4, 0, 4]
+        ByakaranModel.clampBoundaryTags(&bosInsertTags, srcIds: bosInsertSrc, padId: 0)
+        XCTAssertEqual(bosInsertTags[0], ByakaranModel.tagInsertAfter)
+        XCTAssertEqual(bosInsertTags[2], ByakaranModel.tagKeep)
+        let bosSpans = ByakaranModel.extractSpansFromTags(bosInsertTags)
+        XCTAssertEqual(bosSpans, [ByakaranSpanEdit(op: ByakaranModel.tagInsertAfter, start: 0, end: 1)])
+        let bosEdited = ByakaranModel.applySpanEdits(
+            srcIds: bosInsertSrc,
+            predTags: bosInsertTags,
+            replacements: [(ByakaranModel.tagInsertAfter << 24) | 0: [99]],
+            padId: 0
+        )
+        XCTAssertEqual(bosEdited, [99, 10])
+    }
+
+    func testByk4V2MixedDtypeEncoderGatesAndKvCachedSpanDecoder() throws {
+        let modelData = try buildSyntheticV2ModelData(
+            sentBias: 3.0,
+            tagBiases: [0.0, 5.0, -2.0, -2.0, -2.0]
+        )
+        let model = try ByakaranModel.fromData(modelData)
+        XCTAssertTrue(model.isSpanV2)
+        XCTAssertEqual(model.formatVersion, Int(Byk4File.formatVersionV2))
+
+        // Legacy preset names map gracefully on v2 models
+        XCTAssertEqual(model.resolveGatePolicy(ByakaranCorrectionOptions(preset: "high_prec_90")).sentThreshold, 0.85, accuracy: 1e-6)
+        XCTAssertEqual(model.resolveGatePolicy(ByakaranCorrectionOptions(preset: "strict_95")).sentThreshold, 0.85, accuracy: 1e-6)
+        XCTAssertEqual(model.resolveGatePolicy(ByakaranCorrectionOptions(preset: "max_safe_98")).sentThreshold, 0.92, accuracy: 1e-6)
+
+        let inputIds = [2, 4, 5, 3]
+
+        // 1. High sent_threshold triggers early exit before tagging/decoding
+        let early = model.correctIds(
+            inputIds,
+            opts: ByakaranCorrectionOptions(
+                gateOverride: ByakaranGatePolicy(mode: .spanTagger1Pass, sentThreshold: 0.999, spanMargin: 2.0)
+            )
+        )
+        XCTAssertTrue(early.earlyExit)
+        XCTAssertEqual(early.passes, 1)
+        XCTAssertEqual(early.outIds, [4, 5])
+
+        // 2. High span_margin suppresses all tag edits -> early exit with unchanged content
+        let suppressed = model.correctIds(
+            inputIds,
+            opts: ByakaranCorrectionOptions(
+                gateOverride: ByakaranGatePolicy(mode: .spanTagger1Pass, sentThreshold: 0.1, spanMargin: 20.0)
+            )
+        )
+        XCTAssertTrue(suppressed.earlyExit)
+        XCTAssertEqual(suppressed.outIds, [4, 5])
+
+        // 3. Passing sent_threshold + span_margin runs Stage B KV-cached span infill decoder
+        let decoded = model.correctIds(
+            inputIds,
+            opts: ByakaranCorrectionOptions(
+                gateOverride: ByakaranGatePolicy(
+                    mode: .spanTagger1Pass,
+                    sentThreshold: 0.1,
+                    spanMargin: 1.0,
+                    maxSpanTokens: 4,
+                    passes: 1
+                ),
+                maxPasses: 2 // v2 always runs 1 pass
+            )
+        )
+        XCTAssertFalse(decoded.earlyExit)
+        XCTAssertEqual(decoded.passes, 1)
+        XCTAssertGreaterThan(decoded.sentProb, 0.5)
+        XCTAssertEqual(decoded.tokErrProbs.count, 2)
+        XCTAssertFalse(decoded.outIds.isEmpty)
+        for id in decoded.outIds {
+            XCTAssertTrue(id != 0 && id != 2 && id != 3, "Unexpected special id \(id) in output")
+        }
+    }
+
+    private func buildSyntheticV2ModelData(
+        cfg: ByakaranConfig = ByakaranConfig(
+            vocabSize: 16, d: 16, nEnc: 1, nDec: 1,
+            nHeads: 4, nKvHeads: 2, ff: 32, maxLen: 32,
+            padId: 0, bosId: 2, eosId: 3, dDecFf: 24
+        ),
+        sentBias: Float = 2.0,
+        tagBiases: [Float] = [0.0, 4.0, -1.0, -1.0, -1.0],
+        omitEmbQuant: Bool = true,
+        omitBlockSize: Bool = true
+    ) throws -> Data {
+        let d = cfg.d, v = cfg.vocabSize, ff = cfg.ff, decFf = cfg.dDecFf, kvDim = cfg.kvDim
+        let b = Byk4Builder(
+            modelVersion: "v0.1",
+            embQuant: omitEmbQuant ? nil : .q8_0,
+            config: cfg,
+            gatePolicy: ByakaranModel.defaultV2GatePresets["balanced"]!,
+            gatePresets: ByakaranModel.defaultV2GatePresets,
+            formatVersion: Byk4File.formatVersionV2,
+            arch: "ByakaranSpan",
+            omitBlockSize: omitBlockSize,
+            useV2ConfigKeys: true
+        )
+        let onesD = [Float](repeating: 1, count: d)
+        var smallVD = (0..<(v * d)).map { Float(($0 % 7) - 3) * 0.05 }
+        for j in 0..<d { smallVD[7 * d + j] = 0.5 }
+        let smallDD = (0..<(d * d)).map { Float($0 / d == $0 % d ? 0.1 : 0.01) }
+        let smallKvD = (0..<(kvDim * d)).map { Float($0 % d == $0 / d ? 0.1 : 0.01) }
+        let small2FFD = [Float](repeating: 0.01, count: 2 * ff * d)
+        let smallDF = [Float](repeating: 0.01, count: d * ff)
+        let small2DecFFD = [Float](repeating: 0.01, count: 2 * decFf * d)
+        let smallDDecF = [Float](repeating: 0.01, count: d * decFf)
+
+        b.addTensor(name: "tok_emb.weight", shape: [v, d], dtype: .q8_0, data: Byk4Quant.quantizeQ8_0(smallVD))
+
+        // Encoder layer 0 (mixed dtypes: fp16 k_proj/v_proj, q4_b128 q/o/ffn)
+        b.addTensor(name: "enc_layers.0.n1.weight", shape: [d], dtype: .fp16, data: Byk4Quant.quantizeFp16(onesD))
+        b.addTensor(name: "enc_layers.0.attn.q_proj.weight", shape: [d, d], dtype: .q4B128, data: Byk4Quant.quantizeQ4B128(smallDD))
+        b.addTensor(name: "enc_layers.0.attn.k_proj.weight", shape: [kvDim, d], dtype: .fp16, data: Byk4Quant.quantizeFp16(smallKvD))
+        b.addTensor(name: "enc_layers.0.attn.v_proj.weight", shape: [kvDim, d], dtype: .fp16, data: Byk4Quant.quantizeFp16(smallKvD))
+        b.addTensor(name: "enc_layers.0.attn.o_proj.weight", shape: [d, d], dtype: .q4B128, data: Byk4Quant.quantizeQ4B128(smallDD))
+        b.addTensor(name: "enc_layers.0.n2.weight", shape: [d], dtype: .fp16, data: Byk4Quant.quantizeFp16(onesD))
+        b.addTensor(name: "enc_layers.0.ffn.w12.weight", shape: [2 * ff, d], dtype: .q4B128, data: Byk4Quant.quantizeQ4B128(small2FFD))
+        b.addTensor(name: "enc_layers.0.ffn.w3.weight", shape: [d, ff], dtype: .q4B128, data: Byk4Quant.quantizeQ4B128(smallDF))
+        b.addTensor(name: "enc_norm.weight", shape: [d], dtype: .fp16, data: Byk4Quant.quantizeFp16(onesD))
+
+        // v2 Tagger & sentence gate heads
+        let tagHidden = d / 2
+        b.addTensor(name: "tag_head.0.weight", shape: [tagHidden, d], dtype: .fp16, data: Byk4Quant.quantizeFp16([Float](repeating: 0.01, count: tagHidden * d)))
+        b.addTensor(name: "tag_head.0.bias", shape: [tagHidden], dtype: .fp16, data: Byk4Quant.quantizeFp16([Float](repeating: 0, count: tagHidden)))
+        b.addTensor(name: "tag_head.2.weight", shape: [5, tagHidden], dtype: .fp16, data: Byk4Quant.quantizeFp16([Float](repeating: 0.01, count: 5 * tagHidden)))
+        b.addTensor(name: "tag_head.2.bias", shape: [5], dtype: .fp16, data: Byk4Quant.quantizeFp16(tagBiases))
+
+        b.addTensor(name: "sent_pool_q.weight", shape: [1, d], dtype: .fp16, data: Byk4Quant.quantizeFp16([Float](repeating: 0.1, count: d)))
+        let sentHidden = d / 2
+        b.addTensor(name: "sent_err_head.0.weight", shape: [sentHidden, 2 * d], dtype: .fp16, data: Byk4Quant.quantizeFp16([Float](repeating: 0.02, count: sentHidden * 2 * d)))
+        b.addTensor(name: "sent_err_head.0.bias", shape: [sentHidden], dtype: .fp16, data: Byk4Quant.quantizeFp16([Float](repeating: 0, count: sentHidden)))
+        b.addTensor(name: "sent_err_head.2.weight", shape: [1, sentHidden], dtype: .fp16, data: Byk4Quant.quantizeFp16([Float](repeating: 0.1, count: sentHidden)))
+        b.addTensor(name: "sent_err_head.2.bias", shape: [1], dtype: .fp16, data: Byk4Quant.quantizeFp16([sentBias]))
+
+        // Span conditioning
+        b.addTensor(name: "span_proj.weight", shape: [d, 5 * d], dtype: .q4B128, data: Byk4Quant.quantizeQ4B128([Float](repeating: 0.02, count: d * 5 * d)))
+        b.addTensor(name: "span_op_emb.weight", shape: [5, d], dtype: .fp16, data: Byk4Quant.quantizeFp16([Float](repeating: 0.05, count: 5 * d)))
+        b.addTensor(name: "span_norm.weight", shape: [d], dtype: .fp16, data: Byk4Quant.quantizeFp16(onesD))
+
+        // Decoder layer 0 (mixed dtypes: fp16 k_proj/v_proj, q4_b128 q/o/ffn with d_dec_ff)
+        b.addTensor(name: "dec_layers.0.n1.weight", shape: [d], dtype: .fp16, data: Byk4Quant.quantizeFp16(onesD))
+        b.addTensor(name: "dec_layers.0.self_attn.q_proj.weight", shape: [d, d], dtype: .q4B128, data: Byk4Quant.quantizeQ4B128(smallDD))
+        b.addTensor(name: "dec_layers.0.self_attn.k_proj.weight", shape: [kvDim, d], dtype: .fp16, data: Byk4Quant.quantizeFp16(smallKvD))
+        b.addTensor(name: "dec_layers.0.self_attn.v_proj.weight", shape: [kvDim, d], dtype: .fp16, data: Byk4Quant.quantizeFp16(smallKvD))
+        b.addTensor(name: "dec_layers.0.self_attn.o_proj.weight", shape: [d, d], dtype: .q4B128, data: Byk4Quant.quantizeQ4B128(smallDD))
+        b.addTensor(name: "dec_layers.0.n2.weight", shape: [d], dtype: .fp16, data: Byk4Quant.quantizeFp16(onesD))
+        b.addTensor(name: "dec_layers.0.cross_attn.q_proj.weight", shape: [d, d], dtype: .q4B128, data: Byk4Quant.quantizeQ4B128(smallDD))
+        b.addTensor(name: "dec_layers.0.cross_attn.k_proj.weight", shape: [kvDim, d], dtype: .fp16, data: Byk4Quant.quantizeFp16(smallKvD))
+        b.addTensor(name: "dec_layers.0.cross_attn.v_proj.weight", shape: [kvDim, d], dtype: .fp16, data: Byk4Quant.quantizeFp16(smallKvD))
+        b.addTensor(name: "dec_layers.0.cross_attn.o_proj.weight", shape: [d, d], dtype: .q4B128, data: Byk4Quant.quantizeQ4B128(smallDD))
+        b.addTensor(name: "dec_layers.0.n3.weight", shape: [d], dtype: .fp16, data: Byk4Quant.quantizeFp16(onesD))
+        b.addTensor(name: "dec_layers.0.ffn.w12.weight", shape: [2 * decFf, d], dtype: .q4B128, data: Byk4Quant.quantizeQ4B128(small2DecFFD))
+        b.addTensor(name: "dec_layers.0.ffn.w3.weight", shape: [d, decFf], dtype: .q4B128, data: Byk4Quant.quantizeQ4B128(smallDDecF))
+        b.addTensor(name: "dec_norm.weight", shape: [d], dtype: .fp16, data: Byk4Quant.quantizeFp16(onesD))
+
+        return try b.finish()
+    }
+
     private func buildSyntheticModelData() throws -> Data {
         let d = 16, v = 16, ff = 32, kvDim = 16
         let cfg = ByakaranConfig(

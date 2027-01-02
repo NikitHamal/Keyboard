@@ -61,7 +61,7 @@ struct ByakaranSettingsView: View {
                         Button {
                             startDownload()
                         } label: {
-                            Label("Download Byakaran v0.1 (~28 MB)", systemImage: "arrow.down.circle.fill")
+                            Label("Download Byakaran v0.1 (~45 MB)", systemImage: "arrow.down.circle.fill")
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
