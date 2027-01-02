@@ -1402,12 +1402,27 @@ public final class ByakaranModel: @unchecked Sendable {
         return (String(word[..<idx]), String(word[idx...]))
     }
 
+    private static func utf8Contains(_ haystack: String, _ needle: String) -> Bool {
+        let h = Array(haystack.utf8)
+        let n = Array(needle.utf8)
+        if n.isEmpty { return true }
+        if n.count > h.count { return false }
+        for i in 0...(h.count - n.count) {
+            var ok = true
+            for j in 0..<n.count {
+                if h[i + j] != n[j] { ok = false; break }
+            }
+            if ok { return true }
+        }
+        return false
+    }
+
     private static func isPaaniWaterOrRainCue(_ tok: String) -> Bool {
-        paaniCuePrefixes.contains { tok.hasPrefix($0) }
+        paaniCuePrefixes.contains { tok.utf8.starts(with: $0.utf8) }
     }
 
     private static func hasDativeExperiencerPredicate(_ text: String) -> Bool {
-        dativeExperiencerCues.contains { text.contains($0) }
+        dativeExperiencerCues.contains { utf8Contains(text, $0) }
     }
 
     internal static func restoreUnambiguousPaani(src: String, candidate: String) -> String {
