@@ -493,4 +493,35 @@ final class ByakaranTests: XCTestCase {
         b.addTensor(name: "copy_gate.bias", shape: [1], dtype: .fp16, data: Byk4Quant.quantizeFp16([0.0]))
         return try b.finish()
     }
+
+    func testUnambiguousPaaniAndDativeMalaiGuards() {
+        XCTAssertEqual(
+            ByakaranModel.restoreUnambiguousPaani(
+                src: "आज पानी परेको छ।",
+                candidate: "आज पनि परेको छ।"
+            ),
+            "आज पानी परेको छ।"
+        )
+        XCTAssertEqual(
+            ByakaranModel.restoreUnambiguousPaani(
+                src: "पानि पिउनु पर्छ।",
+                candidate: "पनि पिउनु पर्छ।"
+            ),
+            "पानी पिउनु पर्छ।"
+        )
+        XCTAssertEqual(
+            ByakaranModel.restoreUnambiguousNepaliGuards(
+                src: "मलाई नेपाली भाषा धेरै मन पर्छ।",
+                candidate: "मेरो नेपाली भाषा धेरै मन पर्छ।"
+            ),
+            "मलाई नेपाली भाषा धेरै मन पर्छ।"
+        )
+        XCTAssertEqual(
+            ByakaranModel.restoreUnambiguousNepaliGuards(
+                src: "मलाइ खाना खानु छ।",
+                candidate: "मैलेलाइ खाना खानु छु।"
+            ),
+            "मलाई खाना खानु छ।"
+        )
+    }
 }

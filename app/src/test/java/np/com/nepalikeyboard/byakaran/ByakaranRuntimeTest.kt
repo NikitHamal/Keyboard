@@ -745,4 +745,30 @@ class ByakaranRuntimeTest {
         for (i in bs.indices) map[bs[i]] = cs[i].toChar()
         return map
     }
+
+    @Test
+    fun unambiguousPaaniAndDativeMalaiGuards() {
+        assertEquals(
+            "आज पानी परेको छ।",
+            ByakaranModel.restoreUnambiguousPaani("आज पानी परेको छ।", "आज पनि परेको छ।"),
+        )
+        assertEquals(
+            "पानी पिउनु पर्छ।",
+            ByakaranModel.restoreUnambiguousPaani("पानि पिउनु पर्छ।", "पनि पिउनु पर्छ।"),
+        )
+        assertEquals(
+            "मलाई नेपाली भाषा धेरै मन पर्छ।",
+            ByakaranModel.restoreUnambiguousNepaliGuards(
+                "मलाई नेपाली भाषा धेरै मन पर्छ।",
+                "मेरो नेपाली भाषा धेरै मन पर्छ।",
+            ),
+        )
+        assertEquals(
+            "मलाई खाना खानु छ।",
+            ByakaranModel.restoreUnambiguousNepaliGuards(
+                "मलाइ खाना खानु छ।",
+                "मैलेलाइ खाना खानु छु।",
+            ),
+        )
+    }
 }

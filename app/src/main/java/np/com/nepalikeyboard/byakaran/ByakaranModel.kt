@@ -279,7 +279,8 @@ class ByakaranModel private constructor(
             diffReport = null
         }
 
-        val finalText = if (opts.applyGuard) ByakaranGuard.byakaranGuard(verified) else verified
+        val guarded = restoreUnambiguousNepaliGuards(text, restoreUnambiguousPaani(text, verified))
+        val finalText = if (opts.applyGuard) ByakaranGuard.byakaranGuard(guarded) else guarded
         return TextCorrectionResult(
             text = finalText,
             srcIds = srcIds,
@@ -1364,6 +1365,128 @@ class ByakaranModel private constructor(
             val weight = Byk4Quant.dequantTensor(file.data, file.tensorBaseOffset(meta), meta.dtype, nElems)
             val bias = bName?.let { loadFloatVec(file, it, rows) }
             return Fp16Linear(weight, bias, rows, expectedCols)
+        }
+
+        private val PAANI_CUE_PREFIXES = arrayOf(
+            "पर्", "परे", "पर्यो", "पिउ", "पिए", "पिय", "खा", "तातो", "चिसो",
+            "शुद्ध", "सफा", "ग्लास", "बोतल", "धारा", "खोला", "नदी", "वर्षा",
+            "झरी", "कुवा", "इनार", "ट्याङ्की", "उमाल", "बग", "हल्का", "भारी",
+        )
+
+        private val DATIVE_EXPERIENCER_CUES = arrayOf(
+            "मन पर्", "मन लाग", "चाहि", "थाहा", "खानु छ", "जानु छ", "गर्नु छ",
+            "भोक लाग", "तिर्खा लाग", "निद्रा लाग", "डर लाग", "दुःख लाग", "रमाइलो लाग",
+        )
+
+        private val NEPALI_GUARD_PUNCT = charArrayOf('।', ',', '?', '!', ';', ':')
+        private val WHITESPACE_SPLIT = Regex("\\s+")
+
+        private fun isPaaniWaterOrRainCue(tok: String): Boolean =
+            PAANI_CUE_PREFIXES.any { tok.startsWith(it) }
+
+        private fun hasDativeExperiencerPredicate(text: String): Boolean =
+            DATIVE_EXPERIENCER_CUES.any { text.contains(it) }
+
+        internal fun restoreUnambiguousPaani(src: String, candidate: String): String {
+            val hasMisspelled = src.contains("पानि")
+            val hasValidPaani = src.contains("पानी")
+            if (!hasMisspelled && !hasValidPaani) return candidate
+
+            val srcWords = src.trim().split(WHITESPACE_SPLIT).filter { it.isNotEmpty() }
+            val dstWords = candidate.trim().split(WHITESPACE_SPLIT).filter { it.isNotEmpty() }
+            if (srcWords.size == dstWords.size) {
+                val fixed = ArrayList<String>(dstWords.size)
+                var changed = false
+                for (i in dstWords.indices) {
+                    val sw = srcWords[i]
+                    val dw = dstWords[i]
+                    val sb = sw.trimEnd(*NEPALI_GUARD_PUNCT)
+                    val db = dw.trimEnd(*NEPALI_GUARD_PUNCT)
+                    val dp = dw.substring(db.length)
+                    val restoreMisspelled = sb == "पानि" && (db == "पनि" || db == "पानि")
+                    val restoreValid = sb == "पानी" && db == "पनि" && (
+                        (i > 0 && isPaaniWaterOrRainCue(srcWords[i - 1].trimEnd(*NEPALI_GUARD_PUNCT))) ||
+                        (i + 1 < srcWords.size && isPaaniWaterOrRainCue(srcWords[i + 1].trimEnd(*NEPALI_GUARD_PUNCT)))
+                    )
+                    if (restoreMisspelled || restoreValid) {
+                        fixed.add("पानी$dp")
+                        changed = true
+                    } else {
+                        fixed.add(dw)
+                    }
+                }
+                if (changed) return fixed.joinToString(" ")
+            } else if (hasMisspelled &&
+                srcWords.any { it.trimEnd(*NEPALI_GUARD_PUNCT) == "पानि" } &&
+                !candidate.contains("पानी")
+            ) {
+                val fixed = ArrayList<String>(dstWords.size)
+                var changed = false
+                for (dw in dstWords) {
+                    val db = dw.trimEnd(*NEPALI_GUARD_PUNCT)
+                    val dp = dw.substring(db.length)
+                    if (!changed && (db == "पनि" || db == "पानि")) {
+                        fixed.add("पानी$dp")
+                        changed = true
+                    } else {
+                        fixed.add(dw)
+                    }
+                }
+                if (changed) return fixed.joinToString(" ")
+            }
+            return candidate
+        }
+
+        internal fun restoreUnambiguousNepaliGuards(src: String, candidate: String): String {
+            var out = candidate
+            if (src.contains("मलाई") && out.contains("मेरो") && hasDativeExperiencerPredicate(src)) {
+                val sws = src.trim().split(WHITESPACE_SPLIT).filter { it.isNotEmpty() }
+                val dws = out.trim().split(WHITESPACE_SPLIT).filter { it.isNotEmpty() }
+                if (sws.size == dws.size) {
+                    val fixed = ArrayList<String>(dws.size)
+                    var changed = false
+                    for (i in dws.indices) {
+                        val sb = sws[i].trimEnd(*NEPALI_GUARD_PUNCT)
+                        val db = dws[i].trimEnd(*NEPALI_GUARD_PUNCT)
+                        val dp = dws[i].substring(db.length)
+                        if (sb == "मलाई" && db == "मेरो") {
+                            fixed.add("मलाई$dp")
+                            changed = true
+                        } else {
+                            fixed.add(dws[i])
+                        }
+                    }
+                    if (changed) out = fixed.joinToString(" ")
+                }
+            }
+            if (src.contains("मलाइ")) {
+                val sws = src.trim().split(WHITESPACE_SPLIT).filter { it.isNotEmpty() }
+                val dws = out.trim().split(WHITESPACE_SPLIT).filter { it.isNotEmpty() }
+                if (sws.size == dws.size) {
+                    val fixed = ArrayList<String>(dws.size)
+                    var changed = false
+                    var fixedMalai = false
+                    for (i in dws.indices) {
+                        val sb = sws[i].trimEnd(*NEPALI_GUARD_PUNCT)
+                        val db = dws[i].trimEnd(*NEPALI_GUARD_PUNCT)
+                        val dp = dws[i].substring(db.length)
+                        if (sb == "मलाइ" && (db == "मलाइ" || db == "मैलेलाइ" || db == "मैलेलाई")) {
+                            fixed.add("मलाई$dp")
+                            changed = true
+                            fixedMalai = true
+                        } else if (fixedMalai && sb == "छ" && db == "छु" &&
+                            (src.contains("खानु छ") || src.contains("जानु छ") || src.contains("गर्नु छ"))
+                        ) {
+                            fixed.add("छ$dp")
+                            changed = true
+                        } else {
+                            fixed.add(dws[i])
+                        }
+                    }
+                    if (changed) out = fixed.joinToString(" ")
+                }
+            }
+            return out
         }
     }
 }

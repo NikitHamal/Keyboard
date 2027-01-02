@@ -137,6 +137,71 @@ final class Phase4ContextualSpatialGlideTests: XCTestCase {
         XCTAssertEqual(goHome.first?.0, "जान")
     }
 
+    func testContextualRerankerDisambiguatesKataKamPast3pAndKtiKta() {
+        let kataCands: [(String, Double)] = [("कथा", 0.0), ("कता", -0.8)]
+        let whereGo = ContextualReranker.rerankCandidates(
+            kataCands,
+            leftContext: ["तिमी"],
+            rightContext: "जान",
+            roman: "kata"
+        )
+        XCTAssertEqual(whereGo.first?.0, "कता")
+
+        let storyTell = ContextualReranker.rerankCandidates(
+            [("कता", 0.0), ("कथा", -0.8)],
+            leftContext: ["राम्रो"],
+            rightContext: "सुनाऊ",
+            roman: "katha"
+        )
+        XCTAssertEqual(storyTell.first?.0, "कथा")
+
+        let kamCands: [(String, Double)] = [("काम", 0.0), ("कम", -1.0)]
+        let lessMoney = ContextualReranker.rerankCandidates(
+            kamCands,
+            leftContext: ["पैसा"],
+            rightContext: "पर्‍यो",
+            roman: "kam"
+        )
+        XCTAssertEqual(lessMoney.first?.0, "कम")
+
+        let workDone = ContextualReranker.rerankCandidates(
+            [("कम", 0.0), ("काम", -0.8)],
+            leftContext: ["मेरो"],
+            rightContext: "सकियो",
+            roman: "kam"
+        )
+        XCTAssertEqual(workDone.first?.0, "काम")
+
+        let pastCands: [(String, Double)] = [("आएँ", 0.0), ("आए", -0.8)]
+        let pluralPast = ContextualReranker.rerankCandidates(
+            pastCands,
+            leftContext: ["पाँच", "जना", "मान्छे"],
+            roman: "aaye"
+        )
+        XCTAssertEqual(pluralPast.first?.0, "आए")
+
+        let firstPersonPast = ContextualReranker.rerankCandidates(
+            [("आए", 0.0), ("आएँ", -0.8)],
+            leftContext: ["म", "घर"],
+            roman: "aaye"
+        )
+        XCTAssertEqual(firstPersonPast.first?.0, "आएँ")
+
+        let ktiBoost = ContextualReranker.rerankCandidates(
+            [("कति", 0.0), ("केटी", -1.0)],
+            leftContext: ["यो"],
+            roman: "kti"
+        )
+        XCTAssertEqual(ktiBoost.first?.0, "केटी")
+
+        let ktaBoost = ContextualReranker.rerankCandidates(
+            [("कता", 0.0), ("केटा", -1.0)],
+            leftContext: ["यो"],
+            roman: "kta"
+        )
+        XCTAssertEqual(ktaBoost.first?.0, "केटा")
+    }
+
     func testCtx1BinaryRoundTripAndValidation() throws {
         let data = Ctx1Table.serialize(
             unigramNext: [

@@ -135,6 +135,35 @@ public enum ContextualReranker {
     private static let subj3p: Set<String> = [
         "उनीहरू", "तिनीहरू", "तपाईंहरू", "सबै", "मानिसहरू", "विद्यार्थीहरू", "बच्चाहरू", "नेताहरू", "साथीहरू", "उनी", "उहाँ",
     ]
+    private static let kamLessLeft: Set<String> = [
+        "पैसा", "बजेट", "समय", "मूल्य", "दाम", "भार", "तौल", "उमेर", "तापक्रम", "संख्या",
+        "खर्च", "दूरी", "लम्बाइ", "उचाइ", "शक्ति", "क्षमता", "सम्भावना", "अलि", "एकदम", "धेरै",
+    ]
+    private static let kamLessRight: Set<String> = [
+        "पर्‍यो", "पर्यो", "पर्छ", "भयो", "हुन्छ", "छ", "छैन", "गर्नु", "गर्न", "गरेको", "हुँदै", "मात्र", "मात्रा",
+    ]
+    private static let kaamWorkLeft: Set<String> = [
+        "मेरो", "तिम्रो", "हाम्रो", "तपाईंको", "उसको", "उनको", "अफिसको", "घरको", "नयाँ", "ठूलो", "जरुरी", "सरकारी",
+    ]
+    private static let kaamWorkRight: Set<String> = [
+        "सकियो", "बाँकी", "बाकी", "गर्न", "गर्नु", "गर्छु", "गरेँ", "गरे", "गर्दै", "छ", "पाएँ", "खोज्दै",
+    ]
+    private static let past3pPluralPairs: [(String, String)] = [
+        ("आए", "आएँ"),
+        ("गए", "गएँ"),
+        ("खाए", "खाएँ"),
+        ("भए", "भएँ"),
+        ("बसे", "बसेँ"),
+    ]
+    private static let kataWhereRight: Set<String> = [
+        "जान", "जाने", "गए", "गयो", "गयौ", "गयौं", "गयौँ", "गएँ", "गएको", "गएकी",
+        "जान्छु", "जान्छौ", "जान्छ", "जाँदै", "हिँडेको", "हिँड्यौ", "पुग्यौ", "पुग्यो",
+        "तिर", "बाट", "पट्टि", "आएको",
+    ]
+    private static let kathaStoryCtx: Set<String> = [
+        "सुनाउ", "सुनाऊ", "सुनाउनु", "पढ्न", "पढेँ", "पढ्यो", "लेख्न", "लेख्यो",
+        "राम्रो", "रोचक", "लामो", "छोटो", "लोक", "पुस्तक", "किताब", "भन", "भन्नु",
+    ]
     private static let copulaSet: Set<String> = ["छ", "छु", "छन्", "छौ", "छौँ", "छौं"]
 
     public static func lmSkel(_ s: String) -> String {
@@ -514,6 +543,44 @@ public enum ContextualReranker {
                 delta += (cand == "बस्न") ? 3.0 : -1.5
             }
         }
+        if (cand == "कता" || cand == "कथा") && candSet.contains("कता") && candSet.contains("कथा") {
+            let whereRight = kataWhereRight.contains(nxt)
+            let storyCtx = kathaStoryCtx.contains(prev1) || kathaStoryCtx.contains(nxt) || last2.contains { kathaStoryCtx.contains($0) }
+            if whereRight && !storyCtx {
+                delta += (cand == "कता") ? 4.5 : -2.0
+            } else if storyCtx && !whereRight {
+                delta += (cand == "कथा") ? 3.5 : -1.5
+            }
+        }
+        if cand == "कम" || cand == "काम" {
+            let lessLeft = kamLessLeft.contains(prev1) || last2.contains { kamLessLeft.contains($0) }
+            let lessRight = kamLessRight.contains(nxt)
+            let workLeft = kaamWorkLeft.contains(prev1) || last2.contains { kaamWorkLeft.contains($0) }
+            let workRight = kaamWorkRight.contains(nxt)
+            if lessLeft && lessRight && !workLeft && !workRight {
+                delta += (cand == "कम") ? 6.5 : -3.0
+            } else if (workLeft || workRight) && !(lessLeft && lessRight) {
+                delta += (cand == "काम") ? 3.0 : -1.5
+            }
+        }
+        for (p3, p1) in past3pPluralPairs {
+            if (cand == p3 || cand == p1) && candSet.contains(p3) && candSet.contains(p1) {
+                var subjIs1s = false
+                var subjIs3p = false
+                for w in left.reversed() {
+                    if subj1s.contains(w) { subjIs1s = true; break }
+                    if subj3p.contains(w) || w == "जना" || w == "मान्छे" || w == "साथी" ||
+                        (w.unicodeScalars.count >= 5 && (w.hasSuffix("हरू") || w.hasSuffix("हरु"))) {
+                        subjIs3p = true; break
+                    }
+                }
+                if subjIs3p {
+                    delta += (cand == p3) ? 3.5 : -2.5
+                } else if subjIs1s {
+                    delta += (cand == p1) ? 2.5 : -1.5
+                }
+            }
+        }
         if copulaSet.contains(cand) {
             let copCnt = copulaSet.filter { candSet.contains($0) }.count
             if copCnt >= 2 {
@@ -599,6 +666,9 @@ public enum ContextualReranker {
             if let lmRef = lm {
                 if !prev1.isEmpty { adj += 0.35 * lmRef.lp(prev: prev1, curr: w, alpha: 0.85) }
                 if !nxt.isEmpty { adj += 0.30 * lmRef.lp(prev: w, curr: nxt, alpha: 0.85) }
+            }
+            if (romanL == "kti" && w == "केटी") || (romanL == "kta" && w == "केटा") {
+                adj += 2.5
             }
             scored.append((adj, idx, w))
         }

@@ -1359,7 +1359,11 @@ public final class ByakaranModel: @unchecked Sendable {
             diffReport = nil
         }
 
-        let finalText = opts.applyGuard ? ByakaranGuard.byakaranGuard(verified) : verified
+        let guarded = Self.restoreUnambiguousNepaliGuards(
+            src: text,
+            candidate: Self.restoreUnambiguousPaani(src: text, candidate: verified)
+        )
+        let finalText = opts.applyGuard ? ByakaranGuard.byakaranGuard(guarded) : guarded
         return ByakaranTextResult(
             text: finalText,
             sentProb: idRes.sentProb,
@@ -1368,6 +1372,149 @@ public final class ByakaranModel: @unchecked Sendable {
             passes: idRes.passes,
             diffReport: diffReport
         )
+    }
+
+    // MARK: - Zero-FP Nepali structural guards
+
+    private static let paaniCuePrefixes: [String] = [
+        "पर्", "परे", "पर्यो", "पिउ", "पिए", "पिय", "खा", "तातो", "चिसो",
+        "शुद्ध", "सफा", "ग्लास", "बोतल", "धारा", "खोला", "नदी", "वर्षा",
+        "झरी", "कुवा", "इनार", "ट्याङ्की", "उमाल", "बग", "हल्का", "भारी",
+    ]
+
+    private static let dativeExperiencerCues: [String] = [
+        "मन पर्", "मन लाग", "चाहि", "थाहा", "खानु छ", "जानु छ", "गर्नु छ",
+        "भोक लाग", "तिर्खा लाग", "निद्रा लाग", "डर लाग", "दुःख लाग", "रमाइलो लाग",
+    ]
+
+    private static let nepaliGuardPunct: Set<Character> = ["।", ",", "?", "!", ";", ":"]
+
+    private static func splitTrailingPunct(_ word: String) -> (String, String) {
+        var idx = word.endIndex
+        while idx > word.startIndex {
+            let prev = word.index(before: idx)
+            if nepaliGuardPunct.contains(word[prev]) {
+                idx = prev
+            } else {
+                break
+            }
+        }
+        return (String(word[..<idx]), String(word[idx...]))
+    }
+
+    private static func isPaaniWaterOrRainCue(_ tok: String) -> Bool {
+        paaniCuePrefixes.contains { tok.hasPrefix($0) }
+    }
+
+    private static func hasDativeExperiencerPredicate(_ text: String) -> Bool {
+        dativeExperiencerCues.contains { text.contains($0) }
+    }
+
+    internal static func restoreUnambiguousPaani(src: String, candidate: String) -> String {
+        let hasMisspelled = src.contains("पानि")
+        let hasValidPaani = src.contains("पानी")
+        if !hasMisspelled && !hasValidPaani {
+            return candidate
+        }
+        let srcWords = src.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        let dstWords = candidate.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        if srcWords.count == dstWords.count {
+            var fixed: [String] = []
+            fixed.reserveCapacity(dstWords.count)
+            var changed = false
+            for i in 0..<dstWords.count {
+                let (sb, _) = splitTrailingPunct(srcWords[i])
+                let (db, dp) = splitTrailingPunct(dstWords[i])
+                let restoreMisspelled = (sb == "पानि") && (db == "पनि" || db == "पानि")
+                let restoreValid = (sb == "पानी") && (db == "पनि") && (
+                    (i > 0 && isPaaniWaterOrRainCue(splitTrailingPunct(srcWords[i - 1]).0)) ||
+                    (i + 1 < srcWords.count && isPaaniWaterOrRainCue(splitTrailingPunct(srcWords[i + 1]).0))
+                )
+                if restoreMisspelled || restoreValid {
+                    fixed.append("पानी" + dp)
+                    changed = true
+                } else {
+                    fixed.append(dstWords[i])
+                }
+            }
+            if changed {
+                return fixed.joined(separator: " ")
+            }
+        } else if hasMisspelled
+            && srcWords.contains(where: { splitTrailingPunct($0).0 == "पानि" })
+            && !candidate.contains("पानी") {
+            var fixed: [String] = []
+            fixed.reserveCapacity(dstWords.count)
+            var changed = false
+            for dw in dstWords {
+                let (db, dp) = splitTrailingPunct(dw)
+                if !changed && (db == "पनि" || db == "पानि") {
+                    fixed.append("पानी" + dp)
+                    changed = true
+                } else {
+                    fixed.append(dw)
+                }
+            }
+            if changed {
+                return fixed.joined(separator: " ")
+            }
+        }
+        return candidate
+    }
+
+    internal static func restoreUnambiguousNepaliGuards(src: String, candidate: String) -> String {
+        var out = candidate
+        if src.contains("मलाई") && out.contains("मेरो") && hasDativeExperiencerPredicate(src) {
+            let sws = src.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+            let dws = out.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+            if sws.count == dws.count {
+                var fixed: [String] = []
+                fixed.reserveCapacity(dws.count)
+                var changed = false
+                for i in 0..<dws.count {
+                    let (sb, _) = splitTrailingPunct(sws[i])
+                    let (db, dp) = splitTrailingPunct(dws[i])
+                    if sb == "मलाई" && db == "मेरो" {
+                        fixed.append("मलाई" + dp)
+                        changed = true
+                    } else {
+                        fixed.append(dws[i])
+                    }
+                }
+                if changed {
+                    out = fixed.joined(separator: " ")
+                }
+            }
+        }
+        if src.contains("मलाइ") {
+            let sws = src.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+            let dws = out.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+            if sws.count == dws.count {
+                var fixed: [String] = []
+                fixed.reserveCapacity(dws.count)
+                var changed = false
+                var fixedMalai = false
+                for i in 0..<dws.count {
+                    let (sb, _) = splitTrailingPunct(sws[i])
+                    let (db, dp) = splitTrailingPunct(dws[i])
+                    if sb == "मलाइ" && (db == "मलाइ" || db == "मैलेलाइ" || db == "मैलेलाई") {
+                        fixed.append("मलाई" + dp)
+                        changed = true
+                        fixedMalai = true
+                    } else if fixedMalai && sb == "छ" && db == "छु" &&
+                        (src.contains("खानु छ") || src.contains("जानु छ") || src.contains("गर्नु छ")) {
+                        fixed.append("छ" + dp)
+                        changed = true
+                    } else {
+                        fixed.append(dws[i])
+                    }
+                }
+                if changed {
+                    out = fixed.joined(separator: " ")
+                }
+            }
+        }
+        return out
     }
 
     // MARK: - Span-Only v2 helpers & inference

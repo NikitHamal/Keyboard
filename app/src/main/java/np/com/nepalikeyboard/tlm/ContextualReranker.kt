@@ -137,6 +137,35 @@ object ContextualReranker {
     private val SUBJ_3P = hashSetOf(
         "उनीहरू", "तिनीहरू", "तपाईंहरू", "सबै", "मानिसहरू", "विद्यार्थीहरू", "बच्चाहरू", "नेताहरू", "साथीहरू", "उनी", "उहाँ",
     )
+    private val KAM_LESS_LEFT = hashSetOf(
+        "पैसा", "बजेट", "समय", "मूल्य", "दाम", "भार", "तौल", "उमेर", "तापक्रम", "संख्या",
+        "खर्च", "दूरी", "लम्बाइ", "उचाइ", "शक्ति", "क्षमता", "सम्भावना", "अलि", "एकदम", "धेरै",
+    )
+    private val KAM_LESS_RIGHT = hashSetOf(
+        "पर्‍यो", "पर्यो", "पर्छ", "भयो", "हुन्छ", "छ", "छैन", "गर्नु", "गर्न", "गरेको", "हुँदै", "मात्र", "मात्रा",
+    )
+    private val KAAM_WORK_LEFT = hashSetOf(
+        "मेरो", "तिम्रो", "हाम्रो", "तपाईंको", "उसको", "उनको", "अफिसको", "घरको", "नयाँ", "ठूलो", "जरुरी", "सरकारी",
+    )
+    private val KAAM_WORK_RIGHT = hashSetOf(
+        "सकियो", "बाँकी", "बाकी", "गर्न", "गर्नु", "गर्छु", "गरेँ", "गरे", "गर्दै", "छ", "पाएँ", "खोज्दै",
+    )
+    private val PAST_3P_PLURAL_PAIRS = listOf(
+        "आए" to "आएँ",
+        "गए" to "गएँ",
+        "खाए" to "खाएँ",
+        "भए" to "भएँ",
+        "बसे" to "बसेँ",
+    )
+    private val KATA_WHERE_RIGHT = hashSetOf(
+        "जान", "जाने", "गए", "गयो", "गयौ", "गयौं", "गयौँ", "गएँ", "गएको", "गएकी",
+        "जान्छु", "जान्छौ", "जान्छ", "जाँदै", "हिँडेको", "हिँड्यौ", "पुग्यौ", "पुग्यो",
+        "तिर", "बाट", "पट्टि", "आएको",
+    )
+    private val KATHA_STORY_CTX = hashSetOf(
+        "सुनाउ", "सुनाऊ", "सुनाउनु", "पढ्न", "पढेँ", "पढ्यो", "लेख्न", "लेख्यो",
+        "राम्रो", "रोचक", "लामो", "छोटो", "लोक", "पुस्तक", "किताब", "भन", "भन्नु",
+    )
     private val COPULA_SET = hashSetOf("छ", "छु", "छन्", "छौ", "छौँ", "छौं")
 
     /** Skeleton normalization matching `CompactLM` / `lm_skel`. */
@@ -502,6 +531,46 @@ object ContextualReranker {
                 delta += if (cand == "बस्न") 3.0 else -1.5
             }
         }
+        if ((cand == "कता" || cand == "कथा") && "कता" in candSet && "कथा" in candSet) {
+            val whereRight = nxt in KATA_WHERE_RIGHT
+            val storyCtx = prev1 in KATHA_STORY_CTX || nxt in KATHA_STORY_CTX || anyInLast2(KATHA_STORY_CTX)
+            if (whereRight && !storyCtx) {
+                delta += if (cand == "कता") 4.5 else -2.0
+            } else if (storyCtx && !whereRight) {
+                delta += if (cand == "कथा") 3.5 else -1.5
+            }
+        }
+        if (cand == "कम" || cand == "काम") {
+            val lessLeft = prev1 in KAM_LESS_LEFT || anyInLast2(KAM_LESS_LEFT)
+            val lessRight = nxt in KAM_LESS_RIGHT
+            val workLeft = prev1 in KAAM_WORK_LEFT || anyInLast2(KAAM_WORK_LEFT)
+            val workRight = nxt in KAAM_WORK_RIGHT
+            if (lessLeft && lessRight && !workLeft && !workRight) {
+                delta += if (cand == "कम") 6.5 else -3.0
+            } else if ((workLeft || workRight) && !(lessLeft && lessRight)) {
+                delta += if (cand == "काम") 3.0 else -1.5
+            }
+        }
+        for ((p3, p1) in PAST_3P_PLURAL_PAIRS) {
+            if ((cand == p3 || cand == p1) && p3 in candSet && p1 in candSet) {
+                var subjIs1s = false
+                var subjIs3p = false
+                for (i in left.indices.reversed()) {
+                    val w = left[i]
+                    if (w in SUBJ_1S) { subjIs1s = true; break }
+                    if (w in SUBJ_3P || w == "जना" || w == "मान्छे" || w == "साथी" ||
+                        (w.length >= 5 && (w.endsWith("हरू") || w.endsWith("हरु")))
+                    ) {
+                        subjIs3p = true; break
+                    }
+                }
+                if (subjIs3p) {
+                    delta += if (cand == p3) 3.5 else -2.5
+                } else if (subjIs1s) {
+                    delta += if (cand == p1) 2.5 else -1.5
+                }
+            }
+        }
         if (cand in COPULA_SET) {
             var copCnt = 0
             for (c in COPULA_SET) if (c in candSet) copCnt++
@@ -604,6 +673,9 @@ object ContextualReranker {
             if (lm != null) {
                 if (prev1.isNotEmpty()) adj += 0.35 * lm.lp(prev1, w, 0.85)
                 if (nxt.isNotEmpty()) adj += 0.30 * lm.lp(w, nxt, 0.85)
+            }
+            if ((romanL == "kti" && w == "केटी") || (romanL == "kta" && w == "केटा")) {
+                adj += 2.5
             }
             scored.add(Scored(adj, idx, w))
         }
